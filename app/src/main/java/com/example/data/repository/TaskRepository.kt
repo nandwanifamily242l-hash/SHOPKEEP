@@ -4,20 +4,32 @@ import android.content.Context
 import android.util.Log
 import com.example.R
 import com.example.data.model.AreaPhoto
+import com.example.data.model.BillArticlePhoto
+import com.example.data.model.BillCategory
 import com.example.data.model.ChecklistCategory
 import com.example.data.model.ChecklistItem
 import com.example.data.model.HouseArea
 import com.example.data.model.HouseholdHabit
 import com.example.data.model.HouseholdTask
+import com.example.data.model.MAX_SHARED_BILL_ALLOWED_EMAILS
+import com.example.data.model.SharedBillBundle
+import com.example.data.model.SharedBillLink
 import com.example.data.model.SharedChecklist
 import com.example.data.model.SharedChecklistItem
+import com.example.data.model.ShopBill
+import com.example.data.model.isValidEmailAddress
+import com.example.data.model.normalizeEmailAddress
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
@@ -59,7 +71,11 @@ class TaskRepository(
     private fun photosCol(uid: String = requireUid()) = userDoc(uid).collection("photos")
     private fun checklistItemsCol(uid: String = requireUid()) = userDoc(uid).collection("checklist_items")
     private fun checklistCatsCol(uid: String = requireUid()) = userDoc(uid).collection("checklist_categories")
+    private fun billsCol(uid: String = requireUid()) = userDoc(uid).collection("bills")
+    private fun billArticlesCol(uid: String = requireUid(), billId: String) = billsCol(uid).document(billId).collection("articles")
+    private fun billCategoriesCol(uid: String = requireUid()) = userDoc(uid).collection("bill_categories")
     private fun sharedChecklistsCol() = firestore.collection("shared_checklists")
+    private fun sharedBillsCol() = firestore.collection("shared_bills")
 
     suspend fun syncUserProfile(): Result<Unit> = runCatching {
         val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
@@ -256,7 +272,11 @@ class TaskRepository(
         val now = System.currentTimeMillis()
         val payload = mapOf(
             "title" to photo.title.trim().ifBlank { "Shop Photo" },
+            "partyName" to photo.partyName.trim(),
+            "price" to photo.price.trim(),
+            "purchase" to photo.purchase.trim(),
             "category" to photo.category.trim().ifBlank { "Display Shelves" },
+            "tags" to photo.tags.trim(),
             "notes" to photo.notes.trim(),
             "imageUri" to photo.imageUri,
             "imageBase64" to photo.imageBase64,
@@ -281,7 +301,11 @@ class TaskRepository(
                 val ts = baseTime + savedCount
                 val payload = mapOf(
                     "title" to photo.title.trim().ifBlank { "Shop Photo" },
+                    "partyName" to photo.partyName.trim(),
+                    "price" to photo.price.trim(),
+                    "purchase" to photo.purchase.trim(),
                     "category" to photo.category.trim().ifBlank { "Display Shelves" },
+                    "tags" to photo.tags.trim(),
                     "notes" to photo.notes.trim(),
                     "imageUri" to photo.imageUri,
                     "imageBase64" to photo.imageBase64,
@@ -344,8 +368,12 @@ class TaskRepository(
         val now = System.currentTimeMillis()
         val payload = mapOf(
             "title" to item.title.trim().ifBlank { if (item.imageBase64.isNotBlank()) "Photo Note" else "" },
+            "partyName" to item.partyName.trim(),
+            "price" to item.price.trim(),
+            "purchase" to item.purchase.trim(),
             "quantity" to item.quantity.trim(),
             "category" to item.category.trim().ifBlank { "General Stock" },
+            "tags" to item.tags.trim(),
             "notes" to item.notes.trim(),
             "isChecked" to item.isChecked,
             "isDeleted" to item.isDeleted,
@@ -371,8 +399,12 @@ class TaskRepository(
                 val ts = baseTime + savedCount
                 val payload = mapOf(
                     "title" to item.title.trim().ifBlank { "Photo Note" },
+                    "partyName" to item.partyName.trim(),
+                    "price" to item.price.trim(),
+                    "purchase" to item.purchase.trim(),
                     "quantity" to item.quantity.trim(),
                     "category" to item.category.trim().ifBlank { "General Stock" },
+                    "tags" to item.tags.trim(),
                     "notes" to item.notes.trim(),
                     "isChecked" to item.isChecked,
                     "isDeleted" to false,
@@ -568,6 +600,34 @@ class TaskRepository(
             catBatch.delete(checklistCatsCol(uid).document("hidden_${categoryKey(targetCategory)}"))
         }
         catBatch.commit().await()
+    }
+
+    suspend fun reorderPersonalCategories(orderedNames: List<String>): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleaned = orderedNames
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+        if (cleaned.isEmpty()) return@runCatching
+        val now = System.currentTimeMillis()
+        cleaned.withIndex().chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { (idx, name) ->
+                val docRef = checklistCatsCol(uid).document(categoryKey(name))
+                batch.set(
+                    docRef,
+                    mapOf(
+                        "name" to name,
+                        "isHidden" to false,
+                        "sortOrder" to idx + 1,
+                        "userId" to uid
+                    ),
+                    SetOptions.merge()
+                )
+            }
+            batch.commit().await()
+        }
+        userDoc(uid).set(mapOf("updatedAt" to now), SetOptions.merge()).await()
     }
 
     // --- SHARED COLLABORATIVE CHECKLISTS ---
@@ -768,8 +828,12 @@ class TaskRepository(
                         itemRef,
                         mapOf(
                             "title" to item.title.trim().ifBlank { if (item.imageBase64.isNotBlank()) "Photo Note" else "Stock Item" },
+                            "partyName" to item.partyName.trim(),
+                            "price" to item.price.trim(),
+                            "purchase" to item.purchase.trim(),
                             "quantity" to item.quantity.trim(),
                             "category" to item.category.trim().ifBlank { "General Stock" },
+                            "tags" to item.tags.trim(),
                             "notes" to item.notes.trim(),
                             "isChecked" to item.isChecked,
                             "imageBase64" to item.imageBase64,
@@ -822,8 +886,12 @@ class TaskRepository(
         val now = System.currentTimeMillis()
         val payload = mapOf(
             "title" to item.title.trim().ifBlank { if (item.imageBase64.isNotBlank()) "Photo Note" else "" },
+            "partyName" to item.partyName.trim(),
+            "price" to item.price.trim(),
+            "purchase" to item.purchase.trim(),
             "quantity" to item.quantity.trim(),
             "category" to item.category.trim().ifBlank { "Supplies" },
+            "tags" to item.tags.trim(),
             "notes" to item.notes.trim(),
             "isChecked" to item.isChecked,
             "imageBase64" to item.imageBase64,
@@ -852,8 +920,12 @@ class TaskRepository(
                 val ts = baseTime + savedCount
                 val payload = mapOf(
                     "title" to item.title.trim().ifBlank { "Photo Note" },
+                    "partyName" to item.partyName.trim(),
+                    "price" to item.price.trim(),
+                    "purchase" to item.purchase.trim(),
                     "quantity" to item.quantity.trim(),
                     "category" to item.category.trim().ifBlank { "Supplies" },
+                    "tags" to item.tags.trim(),
                     "notes" to item.notes.trim(),
                     "isChecked" to item.isChecked,
                     "imageBase64" to item.imageBase64,
@@ -867,8 +939,44 @@ class TaskRepository(
             }
             batch.commit().await()
         }
-        boardRef.update("updatedAt", baseTime + savedCount).await()
+        val distinctCategories = items
+            .map { it.category.trim().ifBlank { "Supplies" } }
+            .distinctBy { it.lowercase() }
+        val boardUpdates = mutableMapOf<String, Any>(
+            "updatedAt" to baseTime + savedCount
+        )
+        if (distinctCategories.isNotEmpty()) {
+            boardUpdates["categories"] = FieldValue.arrayUnion(*distinctCategories.toTypedArray())
+        }
+        boardRef.update(boardUpdates).await()
         savedCount
+    }
+
+    suspend fun fetchAllSharedBoardItems(boards: List<SharedChecklist>): Result<Map<String, List<SharedChecklistItem>>> = runCatching {
+        val validCodes = boards
+            .map { it.shareCode.trim().uppercase() }
+            .filter { it.isNotBlank() && it != PUBLIC_DEFAULT_BOARD_ID }
+            .distinct()
+        if (validCodes.isEmpty()) return@runCatching emptyMap()
+
+        coroutineScope {
+            validCodes.map { code ->
+                async {
+                    val items = runCatching {
+                        sharedChecklistsCol()
+                            .document(code)
+                            .collection("items")
+                            .get()
+                            .await()
+                            .documents
+                            .mapNotNull { doc ->
+                                doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)
+                            }
+                    }.getOrElse { emptyList() }
+                    code to items
+                }
+            }.awaitAll().toMap()
+        }
     }
 
     suspend fun deleteSharedItem(shareCode: String, itemId: String): Result<Unit> = runCatching {
@@ -1119,5 +1227,890 @@ class TaskRepository(
             return PUBLIC_DEFAULT_BOARD_ID
         }
         return trimmed.uppercase()
+    }
+
+    // --- BILLS & BILL ARTICLE THUMBNAILS ---
+    fun observeBills(): Flow<List<ShopBill>> = callbackFlow {
+        val uid = auth.currentUser?.uid
+        if (uid == null) {
+            close(IllegalStateException("Unauthenticated"))
+            return@callbackFlow
+        }
+        val listener = billsCol(uid)
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents?.mapNotNull { doc ->
+                    doc.toObjectSafe<ShopBill>()?.copy(id = doc.id)
+                } ?: emptyList()
+                trySend(list)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun fetchAllBillArticles(bills: List<ShopBill>): Result<Map<String, List<BillArticlePhoto>>> = runCatching {
+        val uid = requireUid()
+        if (bills.isEmpty()) return@runCatching emptyMap()
+        coroutineScope {
+            bills.map { bill ->
+                async {
+                    val articles = runCatching {
+                        billArticlesCol(uid, bill.id)
+                            .orderBy("createdAt", Query.Direction.ASCENDING)
+                            .get()
+                            .await()
+                            .documents
+                            .mapNotNull { doc ->
+                                doc.toObjectSafe<BillArticlePhoto>()?.copy(id = doc.id, billId = bill.id)
+                            }
+                            .sortedWith(
+                                compareBy<BillArticlePhoto>(
+                                    { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE },
+                                    { it.createdAt }
+                                )
+                            )
+                    }.getOrElse { emptyList() }
+                    bill.id to articles
+                }
+            }.awaitAll().toMap()
+        }
+    }
+
+    suspend fun upsertBill(bill: ShopBill): Result<String> = runCatching {
+        val uid = requireUid()
+        val id = bill.id.ifBlank { UUID.randomUUID().toString() }
+        val now = System.currentTimeMillis()
+        val cleanCategory = bill.category.trim().ifBlank { "Suits" }
+        val resolvedTitle = bill.title.trim().ifBlank {
+            bill.partyName.trim().ifBlank { "$cleanCategory Bill" }
+        }
+        val payload = mapOf(
+            "title" to resolvedTitle.take(200),
+            "partyName" to bill.partyName.trim(),
+            "category" to cleanCategory.take(100),
+            "billNumber" to bill.billNumber.trim(),
+            "billDate" to bill.billDate.trim(),
+            "totalAmount" to bill.totalAmount.trim(),
+            "tags" to bill.tags.trim(),
+            "notes" to bill.notes.trim(),
+            "billImageBase64" to bill.billImageBase64,
+            "createdAt" to if (bill.id.isBlank()) now else bill.createdAt,
+            "updatedAt" to now,
+            "userId" to uid
+        )
+        billsCol(uid).document(id).set(payload).await()
+        id
+    }
+
+    suspend fun addBillArticles(billId: String, articles: List<BillArticlePhoto>): Result<List<BillArticlePhoto>> = runCatching {
+        val uid = requireUid()
+        require(billId.isNotBlank()) { "Bill ID cannot be blank" }
+        if (articles.isEmpty()) return@runCatching emptyList()
+        val baseTime = System.currentTimeMillis()
+        val saved = mutableListOf<BillArticlePhoto>()
+        articles.chunked(5).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { article ->
+                val id = article.id.ifBlank { UUID.randomUUID().toString() }
+                val ts = baseTime + saved.size
+                val cleanCat = article.category.trim().ifBlank { "Suits" }
+                val cleanTitle = article.title.trim().ifBlank {
+                    if (article.isBillPage) "Bill Page" else "Article ${saved.size + 1}"
+                }.take(200)
+                val payload = mapOf(
+                    "billId" to billId,
+                    "title" to cleanTitle,
+                    "partyName" to article.partyName.trim(),
+                    "price" to article.price.trim(),
+                    "quantity" to article.quantity.trim(),
+                    "purchase" to article.purchase.trim(),
+                    "profitPercentage" to article.profitPercentage.trim(),
+                    "category" to cleanCat.take(100),
+                    "tags" to article.tags.trim(),
+                    "notes" to article.notes.trim(),
+                    "imageBase64" to article.imageBase64,
+                    "sortOrder" to article.sortOrder,
+                    "isBillPage" to article.isBillPage,
+                    "createdAt" to ts,
+                    "updatedAt" to ts,
+                    "userId" to uid
+                )
+                batch.set(billArticlesCol(uid, billId).document(id), payload)
+                saved.add(
+                    article.copy(
+                        id = id,
+                        billId = billId,
+                        title = cleanTitle,
+                        quantity = article.quantity.trim(),
+                        profitPercentage = article.profitPercentage.trim(),
+                        category = cleanCat,
+                        createdAt = ts,
+                        updatedAt = ts,
+                        userId = uid
+                    )
+                )
+            }
+            batch.commit().await()
+        }
+        billsCol(uid).document(billId).update("updatedAt", baseTime + saved.size).await()
+        saved
+    }
+
+    suspend fun upsertBillArticle(billId: String, article: BillArticlePhoto): Result<BillArticlePhoto> = runCatching {
+        val uid = requireUid()
+        require(billId.isNotBlank()) { "Bill ID cannot be blank" }
+        val id = article.id.ifBlank { UUID.randomUUID().toString() }
+        val now = System.currentTimeMillis()
+        val cleanCat = article.category.trim().ifBlank { "Suits" }
+        val cleanTitle = article.title.trim().ifBlank {
+            if (article.isBillPage) "Bill Page" else "Article Photo"
+        }.take(200)
+        val created = if (article.id.isBlank()) now else article.createdAt
+        val payload = mapOf(
+            "billId" to billId,
+            "title" to cleanTitle,
+            "partyName" to article.partyName.trim(),
+            "price" to article.price.trim(),
+            "quantity" to article.quantity.trim(),
+            "purchase" to article.purchase.trim(),
+            "profitPercentage" to article.profitPercentage.trim(),
+            "category" to cleanCat.take(100),
+            "tags" to article.tags.trim(),
+            "notes" to article.notes.trim(),
+            "imageBase64" to article.imageBase64,
+            "sortOrder" to article.sortOrder,
+            "isBillPage" to article.isBillPage,
+            "createdAt" to created,
+            "updatedAt" to now,
+            "userId" to uid
+        )
+        billArticlesCol(uid, billId).document(id).set(payload).await()
+        billsCol(uid).document(billId).update("updatedAt", now).await()
+        article.copy(
+            id = id,
+            billId = billId,
+            title = cleanTitle,
+            quantity = article.quantity.trim(),
+            profitPercentage = article.profitPercentage.trim(),
+            category = cleanCat,
+            createdAt = created,
+            updatedAt = now,
+            userId = uid
+        )
+    }
+
+    suspend fun reorderBillArticles(billId: String, orderedArticleIds: List<String>): Result<Unit> = runCatching {
+        val uid = requireUid()
+        require(billId.isNotBlank()) { "Bill ID cannot be blank" }
+        val cleanedIds = orderedArticleIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanedIds.isEmpty()) return@runCatching
+        val now = System.currentTimeMillis()
+        cleanedIds.withIndex().chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { (idx, articleId) ->
+                batch.update(
+                    billArticlesCol(uid, billId).document(articleId),
+                    mapOf("sortOrder" to (idx + 1), "updatedAt" to now)
+                )
+            }
+            batch.commit().await()
+        }
+        billsCol(uid).document(billId).update("updatedAt", now).await()
+    }
+
+    suspend fun deleteBillArticle(billId: String, articleId: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        billArticlesCol(uid, billId).document(articleId).delete().await()
+        billsCol(uid).document(billId).update("updatedAt", System.currentTimeMillis()).await()
+    }
+
+    suspend fun deleteBill(billId: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val articleDocs = billArticlesCol(uid, billId).get().await().documents
+        articleDocs.chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { doc -> batch.delete(doc.reference) }
+            batch.commit().await()
+        }
+        billsCol(uid).document(billId).delete().await()
+    }
+
+    // --- BILL CATEGORIES ---
+    fun observeBillCategories(): Flow<List<BillCategory>> = callbackFlow {
+        val uid = auth.currentUser?.uid
+        if (uid == null) {
+            close(IllegalStateException("Unauthenticated"))
+            return@callbackFlow
+        }
+        val listener = billCategoriesCol(uid)
+            .orderBy("createdAt", Query.Direction.ASCENDING)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents?.mapNotNull { doc ->
+                    doc.toObjectSafe<BillCategory>()?.copy(id = doc.id)
+                } ?: emptyList()
+                trySend(list)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun upsertBillCategory(category: BillCategory): Result<String> = runCatching {
+        val uid = requireUid()
+        val trimmed = category.name.trim()
+        require(trimmed.isNotEmpty()) { "Category name cannot be empty" }
+        val id = category.id.ifBlank { categoryKey(trimmed) }
+        val payload = mapOf(
+            "name" to trimmed,
+            "isHidden" to category.isHidden,
+            "sortOrder" to category.sortOrder,
+            "createdAt" to if (category.id.isBlank()) System.currentTimeMillis() else category.createdAt,
+            "userId" to uid
+        )
+        billCategoriesCol(uid).document(id).set(payload, SetOptions.merge()).await()
+        if (!category.isHidden) {
+            runCatching {
+                billCategoriesCol(uid).document("hidden_${categoryKey(trimmed)}").delete().await()
+            }
+        }
+        id
+    }
+
+    suspend fun moveBillToCategory(billId: String, newCategory: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val trimmedNew = newCategory.trim()
+        require(billId.isNotBlank() && trimmedNew.isNotEmpty()) { "Bill ID and category cannot be blank" }
+        val billRef = billsCol(uid).document(billId)
+        val snap = billRef.get().await()
+        val oldCategory = snap.getString("category")?.trim().orEmpty()
+        val now = System.currentTimeMillis()
+        billRef.update(mapOf("category" to trimmedNew.take(100), "updatedAt" to now)).await()
+
+        val articleDocs = billArticlesCol(uid, billId).get().await().documents
+        val matchingArticles = articleDocs.filter { doc ->
+            val artCat = doc.getString("category")?.trim().orEmpty()
+            artCat.isEmpty() || (oldCategory.isNotEmpty() && artCat.equals(oldCategory, ignoreCase = true))
+        }
+        matchingArticles.chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { doc ->
+                batch.update(doc.reference, mapOf("category" to trimmedNew.take(100), "updatedAt" to now))
+            }
+            batch.commit().await()
+        }
+        runCatching {
+            billCategoriesCol(uid).document("hidden_${categoryKey(trimmedNew)}").delete().await()
+        }
+    }
+
+    suspend fun renameBillCategory(
+        oldName: String,
+        newName: String,
+        isDefaultCategory: Boolean
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val trimmedOld = oldName.trim()
+        val trimmedNew = newName.trim()
+        require(trimmedNew.isNotEmpty()) { "Category name cannot be empty" }
+
+        val allBillsSnap = billsCol(uid).get().await()
+        val matchingBills = allBillsSnap.documents.filter { doc ->
+            doc.getString("category")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
+        }
+        val allCatsSnap = billCategoriesCol(uid).get().await()
+        val matchingCats = allCatsSnap.documents.filter { doc ->
+            val catName = doc.getString("name")?.trim() ?: ""
+            val isHiddenFlag = doc.getBoolean("isHidden") == true
+            !isHiddenFlag && catName.equals(trimmedOld, ignoreCase = true)
+        }
+
+        val now = System.currentTimeMillis()
+        matchingBills.chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { doc ->
+                batch.update(doc.reference, mapOf("category" to trimmedNew.take(100), "updatedAt" to now))
+            }
+            batch.commit().await()
+        }
+        matchingBills.forEach { billDoc ->
+            val artDocs = billArticlesCol(uid, billDoc.id).get().await().documents.filter { artDoc ->
+                artDoc.getString("category")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
+            }
+            artDocs.chunked(350).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { artDoc ->
+                    batch.update(artDoc.reference, mapOf("category" to trimmedNew.take(100), "updatedAt" to now))
+                }
+                batch.commit().await()
+            }
+        }
+
+        val catBatch = firestore.batch()
+        matchingCats.forEach { doc ->
+            catBatch.delete(doc.reference)
+        }
+        catBatch.delete(billCategoriesCol(uid).document("hidden_${categoryKey(trimmedNew)}"))
+
+        if (isDefaultCategory && !trimmedOld.equals(trimmedNew, ignoreCase = true)) {
+            val hiddenOldRef = billCategoriesCol(uid).document("hidden_${categoryKey(trimmedOld)}")
+            catBatch.set(
+                hiddenOldRef,
+                mapOf(
+                    "name" to trimmedOld,
+                    "isHidden" to true,
+                    "sortOrder" to 0,
+                    "createdAt" to now,
+                    "userId" to uid
+                )
+            )
+        }
+
+        val newCatRef = billCategoriesCol(uid).document(categoryKey(trimmedNew))
+        catBatch.set(
+            newCatRef,
+            mapOf(
+                "name" to trimmedNew,
+                "isHidden" to false,
+                "sortOrder" to 0,
+                "createdAt" to now,
+                "userId" to uid
+            )
+        )
+        catBatch.commit().await()
+    }
+
+    suspend fun deleteBillCategory(
+        categoryName: String,
+        isDefaultCategory: Boolean,
+        moveBillsTo: String? = null
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val trimmed = categoryName.trim()
+        require(trimmed.isNotEmpty()) { "Category name cannot be empty" }
+
+        val allBillsSnap = billsCol(uid).get().await()
+        val matchingBills = allBillsSnap.documents.filter { doc ->
+            doc.getString("category")?.trim()?.equals(trimmed, ignoreCase = true) == true
+        }
+        val now = System.currentTimeMillis()
+        val targetCategory = moveBillsTo?.trim()?.takeIf { it.isNotEmpty() }
+
+        if (targetCategory != null) {
+            matchingBills.chunked(350).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { doc ->
+                    batch.update(doc.reference, mapOf("category" to targetCategory.take(100), "updatedAt" to now))
+                }
+                batch.commit().await()
+            }
+            matchingBills.forEach { billDoc ->
+                val artDocs = billArticlesCol(uid, billDoc.id).get().await().documents.filter { artDoc ->
+                    artDoc.getString("category")?.trim()?.equals(trimmed, ignoreCase = true) == true
+                }
+                artDocs.chunked(350).forEach { chunk ->
+                    val batch = firestore.batch()
+                    chunk.forEach { artDoc ->
+                        batch.update(artDoc.reference, mapOf("category" to targetCategory.take(100), "updatedAt" to now))
+                    }
+                    batch.commit().await()
+                }
+            }
+        } else {
+            matchingBills.forEach { billDoc ->
+                deleteBill(billDoc.id).getOrThrow()
+            }
+        }
+
+        val allCatsSnap = billCategoriesCol(uid).get().await()
+        val matchingCats = allCatsSnap.documents.filter { doc ->
+            doc.getString("name")?.trim()?.equals(trimmed, ignoreCase = true) == true &&
+                doc.getBoolean("isHidden") != true
+        }
+
+        val catBatch = firestore.batch()
+        matchingCats.forEach { doc -> catBatch.delete(doc.reference) }
+        if (isDefaultCategory) {
+            catBatch.set(
+                billCategoriesCol(uid).document("hidden_${categoryKey(trimmed)}"),
+                mapOf(
+                    "name" to trimmed,
+                    "isHidden" to true,
+                    "sortOrder" to 0,
+                    "createdAt" to now,
+                    "userId" to uid
+                )
+            )
+        }
+        if (targetCategory != null) {
+            catBatch.delete(billCategoriesCol(uid).document("hidden_${categoryKey(targetCategory)}"))
+        }
+        catBatch.commit().await()
+    }
+
+    suspend fun reorderBillCategories(orderedNames: List<String>): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleaned = orderedNames
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+        if (cleaned.isEmpty()) return@runCatching
+        val existingSnap = billCategoriesCol(uid).get().await()
+        val createdAtByDocId = existingSnap.documents.associate { doc ->
+            doc.id to (doc.getLong("createdAt") ?: System.currentTimeMillis())
+        }
+        val now = System.currentTimeMillis()
+        cleaned.withIndex().chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { (idx, name) ->
+                val docId = categoryKey(name)
+                val docRef = billCategoriesCol(uid).document(docId)
+                batch.set(
+                    docRef,
+                    mapOf(
+                        "name" to name,
+                        "isHidden" to false,
+                        "sortOrder" to idx + 1,
+                        "createdAt" to (createdAtByDocId[docId] ?: now),
+                        "userId" to uid
+                    ),
+                    SetOptions.merge()
+                )
+            }
+            batch.commit().await()
+        }
+    }
+
+    // --- BILL PARTY ORGANIZATION / CLUBBING ---
+    suspend fun assignBillParty(billId: String, newPartyName: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        require(billId.isNotBlank()) { "Bill ID cannot be blank" }
+        val trimmedParty = newPartyName.trim().take(150)
+        val billRef = billsCol(uid).document(billId)
+        val snap = billRef.get().await()
+        val oldParty = snap.getString("partyName")?.trim().orEmpty()
+        val now = System.currentTimeMillis()
+        billRef.update(mapOf("partyName" to trimmedParty, "updatedAt" to now)).await()
+
+        val articleDocs = billArticlesCol(uid, billId).get().await().documents
+        val matchingArticles = articleDocs.filter { doc ->
+            val artParty = doc.getString("partyName")?.trim().orEmpty()
+            artParty.isEmpty() || (oldParty.isNotEmpty() && artParty.equals(oldParty, ignoreCase = true))
+        }
+        matchingArticles.chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { doc ->
+                batch.update(doc.reference, mapOf("partyName" to trimmedParty, "updatedAt" to now))
+            }
+            batch.commit().await()
+        }
+    }
+
+    suspend fun renameOrMergeBillParty(
+        oldPartyName: String,
+        newPartyName: String,
+        scopeCategory: String? = null
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val trimmedOld = oldPartyName.trim()
+        val trimmedNew = newPartyName.trim().take(150)
+        require(trimmedOld.isNotEmpty() && trimmedNew.isNotEmpty()) { "Party names cannot be blank" }
+
+        val cleanScope = scopeCategory?.trim()?.takeIf { it.isNotEmpty() && !it.equals("All", ignoreCase = true) }
+        val allBillsSnap = billsCol(uid).get().await()
+        val matchingBills = allBillsSnap.documents.filter { doc ->
+            val partyMatches = doc.getString("partyName")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
+            val categoryMatches = cleanScope == null ||
+                doc.getString("category")?.trim()?.equals(cleanScope, ignoreCase = true) == true
+            partyMatches && categoryMatches
+        }
+
+        val now = System.currentTimeMillis()
+        matchingBills.chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { doc ->
+                batch.update(doc.reference, mapOf("partyName" to trimmedNew, "updatedAt" to now))
+            }
+            batch.commit().await()
+        }
+        matchingBills.forEach { billDoc ->
+            val artDocs = billArticlesCol(uid, billDoc.id).get().await().documents.filter { artDoc ->
+                val artParty = artDoc.getString("partyName")?.trim().orEmpty()
+                artParty.isEmpty() || artParty.equals(trimmedOld, ignoreCase = true)
+            }
+            artDocs.chunked(350).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { artDoc ->
+                    batch.update(artDoc.reference, mapOf("partyName" to trimmedNew, "updatedAt" to now))
+                }
+                batch.commit().await()
+            }
+        }
+    }
+
+    // --- EMAIL-RESTRICTED SHARED BILLS TAB ---
+    fun extractBillShareCode(input: String): String {
+        val trimmed = input.trim()
+        if (trimmed.contains("bills=", ignoreCase = true)) {
+            val idx = trimmed.indexOf("bills=", ignoreCase = true)
+            val after = trimmed.substring(idx + 6).substringBefore("&").substringBefore("#")
+            val decoded = java.net.URLDecoder.decode(after, "UTF-8").trim().trim('/').uppercase()
+            if (decoded.isNotEmpty()) return decoded
+        }
+        if (trimmed.contains("/bills/", ignoreCase = true)) {
+            val lower = trimmed.lowercase()
+            val idx = lower.indexOf("/bills/")
+            val after = trimmed.substring(idx + 7).substringBefore("?").substringBefore("#").substringBefore("/")
+            val decoded = java.net.URLDecoder.decode(after, "UTF-8").trim().uppercase()
+            if (decoded.isNotEmpty()) return decoded
+        }
+        return trimmed.uppercase()
+    }
+
+    fun observeMySharedBillLinks(): Flow<List<SharedBillLink>> = callbackFlow {
+        val uid = auth.currentUser?.uid
+        if (uid == null) {
+            close(IllegalStateException("Unauthenticated"))
+            return@callbackFlow
+        }
+        val listener = sharedBillsCol()
+            .whereEqualTo("ownerId", uid)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents?.mapNotNull { doc ->
+                    doc.toObjectSafe<SharedBillLink>()?.copy(id = doc.id)
+                }?.sortedWith(
+                    compareBy<SharedBillLink>({ it.sortOrder }, { -it.updatedAt })
+                ) ?: emptyList()
+                trySend(list)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeSharedWithMeBillLinks(): Flow<List<SharedBillLink>> = callbackFlow {
+        val emailLower = auth.currentUser?.email?.let { normalizeEmailAddress(it) }.orEmpty()
+        if (emailLower.isBlank()) {
+            trySend(emptyList())
+            awaitClose { }
+            return@callbackFlow
+        }
+        val listener = sharedBillsCol()
+            .whereArrayContains("allowedEmails", emailLower)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents?.mapNotNull { doc ->
+                    doc.toObjectSafe<SharedBillLink>()?.copy(id = doc.id)
+                }?.sortedByDescending { it.updatedAt } ?: emptyList()
+                trySend(list)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun publishOrUpdateSharedBillLink(
+        existingShareCode: String? = null,
+        title: String,
+        allowedEmails: List<String>,
+        categoryFilter: String = "All",
+        partyFilter: String = "All",
+        bills: List<ShopBill>,
+        articlesByBillId: Map<String, List<BillArticlePhoto>>
+    ): Result<SharedBillLink> = runCatching {
+        val user = auth.currentUser ?: throw IllegalStateException("User must be signed in")
+        val cleanEmails = allowedEmails
+            .map { normalizeEmailAddress(it) }
+            .filter { isValidEmailAddress(it) }
+            .distinct()
+            .take(MAX_SHARED_BILL_ALLOWED_EMAILS)
+
+        val cleanTitle = title.trim().ifBlank { "My Shop Bills" }.take(120)
+        val cleanCat = categoryFilter.trim().ifBlank { "All" }.take(100)
+        val cleanParty = partyFilter.trim().ifBlank { "All" }.take(150)
+        val code = existingShareCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+            ?: ("BILLS-" + UUID.randomUUID().toString().take(6).uppercase())
+
+        val filteredBills = bills
+            .filter { b -> cleanCat.equals("All", ignoreCase = true) || b.category.trim().equals(cleanCat, ignoreCase = true) }
+            .filter { b -> cleanParty.equals("All", ignoreCase = true) || b.partyName.trim().equals(cleanParty, ignoreCase = true) }
+
+        val matchedArticles = filteredBills.flatMap { bill ->
+            articlesByBillId[bill.id].orEmpty().map { art ->
+                art.copy(billId = bill.id)
+            }
+        }
+
+        val boardRef = sharedBillsCol().document(code)
+        val existingSnap = runCatching { boardRef.get().await() }.getOrNull()
+        val now = System.currentTimeMillis()
+        val createdAt = existingSnap?.getLong("createdAt") ?: now
+        val sortOrder = existingSnap?.getLong("sortOrder")?.toInt() ?: 0
+        val ownerEmailLower = user.email?.let { normalizeEmailAddress(it) }.orEmpty()
+
+        val boardPayload = mapOf(
+            "shareCode" to code,
+            "title" to cleanTitle,
+            "ownerId" to user.uid,
+            "ownerName" to (user.displayName ?: "Shop Owner"),
+            "ownerEmail" to ownerEmailLower,
+            "allowedEmails" to cleanEmails,
+            "categoryFilter" to cleanCat,
+            "partyFilter" to cleanParty,
+            "billCount" to filteredBills.size,
+            "articleCount" to matchedArticles.size,
+            "sortOrder" to sortOrder,
+            "createdAt" to createdAt,
+            "updatedAt" to now
+        )
+        boardRef.set(boardPayload).await()
+
+        val desiredBillIds = filteredBills.map { it.id.ifBlank { UUID.randomUUID().toString() } }
+        val billIdLookup = filteredBills.zip(desiredBillIds).associate { (b, id) -> b.id to id }
+
+        val existingBillDocs = boardRef.collection("bills")
+            .whereEqualTo("ownerId", user.uid)
+            .get()
+            .await()
+            .documents
+        val desiredBillIdSet = desiredBillIds.toSet()
+        existingBillDocs
+            .filter { it.id !in desiredBillIdSet }
+            .chunked(300)
+            .forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { doc -> batch.delete(doc.reference) }
+                batch.commit().await()
+            }
+
+        filteredBills.zip(desiredBillIds).chunked(4).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { (bill, billDocId) ->
+                val payload = mapOf(
+                    "ownerId" to user.uid,
+                    "allowedEmails" to cleanEmails,
+                    "title" to bill.title.trim().ifBlank {
+                        bill.partyName.trim().ifBlank { "${bill.category.ifBlank { "Suits" }} Bill" }
+                    }.take(200),
+                    "partyName" to bill.partyName.trim(),
+                    "category" to bill.category.trim().ifBlank { "Suits" }.take(100),
+                    "billNumber" to bill.billNumber.trim(),
+                    "billDate" to bill.billDate.trim(),
+                    "totalAmount" to bill.totalAmount.trim(),
+                    "tags" to bill.tags.trim(),
+                    "notes" to bill.notes.trim(),
+                    "billImageBase64" to bill.billImageBase64,
+                    "createdAt" to bill.createdAt,
+                    "updatedAt" to now,
+                    "userId" to user.uid
+                )
+                batch.set(boardRef.collection("bills").document(billDocId), payload)
+            }
+            batch.commit().await()
+        }
+
+        val preparedArticles = matchedArticles.map { art ->
+            val artId = art.id.ifBlank { UUID.randomUUID().toString() }
+            val resolvedBillId = billIdLookup[art.billId] ?: art.billId
+            artId to art.copy(billId = resolvedBillId)
+        }
+        val desiredArticleIdSet = preparedArticles.map { it.first }.toSet()
+        val existingArticleDocs = boardRef.collection("articles")
+            .whereEqualTo("ownerId", user.uid)
+            .get()
+            .await()
+            .documents
+        existingArticleDocs
+            .filter { it.id !in desiredArticleIdSet }
+            .chunked(300)
+            .forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { doc -> batch.delete(doc.reference) }
+                batch.commit().await()
+            }
+
+        preparedArticles.chunked(5).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { (artId, art) ->
+                val payload = mapOf(
+                    "ownerId" to user.uid,
+                    "allowedEmails" to cleanEmails,
+                    "billId" to art.billId,
+                    "title" to art.title.trim().ifBlank { "Article" }.take(200),
+                    "partyName" to art.partyName.trim(),
+                    "price" to art.price.trim(),
+                    "quantity" to art.quantity.trim(),
+                    "purchase" to art.purchase.trim(),
+                    "profitPercentage" to art.profitPercentage.trim(),
+                    "category" to art.category.trim().ifBlank { "Suits" }.take(100),
+                    "tags" to art.tags.trim(),
+                    "notes" to art.notes.trim(),
+                    "imageBase64" to art.imageBase64,
+                    "sortOrder" to art.sortOrder,
+                    "isBillPage" to art.isBillPage,
+                    "createdAt" to art.createdAt,
+                    "updatedAt" to now,
+                    "userId" to user.uid
+                )
+                batch.set(boardRef.collection("articles").document(artId), payload)
+            }
+            batch.commit().await()
+        }
+
+        SharedBillLink(
+            id = code,
+            shareCode = code,
+            title = cleanTitle,
+            ownerId = user.uid,
+            ownerName = user.displayName ?: "Shop Owner",
+            ownerEmail = ownerEmailLower,
+            allowedEmails = cleanEmails,
+            categoryFilter = cleanCat,
+            partyFilter = cleanParty,
+            billCount = filteredBills.size,
+            articleCount = matchedArticles.size,
+            sortOrder = sortOrder,
+            createdAt = createdAt,
+            updatedAt = now
+        )
+    }
+
+    suspend fun updateSharedBillAllowedEmails(
+        shareCode: String,
+        allowedEmails: List<String>
+    ): Result<List<String>> = runCatching {
+        val uid = requireUid()
+        val code = shareCode.trim().uppercase()
+        require(code.isNotBlank()) { "Share code cannot be blank" }
+        val cleanEmails = allowedEmails
+            .map { normalizeEmailAddress(it) }
+            .filter { isValidEmailAddress(it) }
+            .distinct()
+            .take(MAX_SHARED_BILL_ALLOWED_EMAILS)
+
+        val now = System.currentTimeMillis()
+        val boardRef = sharedBillsCol().document(code)
+        boardRef.update(
+            mapOf(
+                "allowedEmails" to cleanEmails,
+                "updatedAt" to now
+            )
+        ).await()
+
+        val billDocs = boardRef.collection("bills").whereEqualTo("ownerId", uid).get().await().documents
+        billDocs.chunked(250).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { doc ->
+                batch.update(doc.reference, mapOf("allowedEmails" to cleanEmails, "updatedAt" to now))
+            }
+            batch.commit().await()
+        }
+
+        val articleDocs = boardRef.collection("articles").whereEqualTo("ownerId", uid).get().await().documents
+        articleDocs.chunked(250).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { doc ->
+                batch.update(doc.reference, mapOf("allowedEmails" to cleanEmails, "updatedAt" to now))
+            }
+            batch.commit().await()
+        }
+        cleanEmails
+    }
+
+    suspend fun deleteSharedBillLink(shareCode: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val code = shareCode.trim().uppercase()
+        require(code.isNotBlank()) { "Share code cannot be blank" }
+        val boardRef = sharedBillsCol().document(code)
+
+        val articleDocs = boardRef.collection("articles").whereEqualTo("ownerId", uid).get().await().documents
+        articleDocs.chunked(300).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { doc -> batch.delete(doc.reference) }
+            batch.commit().await()
+        }
+
+        val billDocs = boardRef.collection("bills").whereEqualTo("ownerId", uid).get().await().documents
+        billDocs.chunked(300).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { doc -> batch.delete(doc.reference) }
+            batch.commit().await()
+        }
+
+        boardRef.delete().await()
+    }
+
+    suspend fun fetchSharedBillBundle(rawCodeOrUrl: String): Result<SharedBillBundle> = runCatching {
+        val user = auth.currentUser ?: throw IllegalStateException("Please sign in with Google to view this private Bills link")
+        val code = extractBillShareCode(rawCodeOrUrl)
+        require(code.isNotBlank()) { "Invalid Bills share code or link" }
+        val emailLower = user.email?.let { normalizeEmailAddress(it) }.orEmpty()
+
+        val boardRef = sharedBillsCol().document(code)
+        val snap = try {
+            boardRef.get().await()
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                throw SecurityException(
+                    "Access denied: ${emailLower.ifBlank { "your Google account" }} is not authorized to view this Bills link."
+                )
+            }
+            throw e
+        }
+
+        if (!snap.exists()) {
+            throw NoSuchElementException("Shared Bills link '$code' was not found")
+        }
+
+        val link = snap.toObjectSafe<SharedBillLink>()?.copy(id = snap.id)
+            ?: throw IllegalStateException("Malformed shared bills link")
+
+        val isOwner = link.ownerId == user.uid
+        if (!isOwner && emailLower.isBlank()) {
+            throw SecurityException("A verified Google email address is required to access this link.")
+        }
+
+        val billsQuery = if (isOwner) {
+            boardRef.collection("bills").whereEqualTo("ownerId", user.uid)
+        } else {
+            boardRef.collection("bills").whereArrayContains("allowedEmails", emailLower)
+        }
+        val articlesQuery = if (isOwner) {
+            boardRef.collection("articles").whereEqualTo("ownerId", user.uid)
+        } else {
+            boardRef.collection("articles").whereArrayContains("allowedEmails", emailLower)
+        }
+
+        coroutineScope {
+            val billsDeferred = async {
+                billsQuery.get().await().documents.mapNotNull { doc ->
+                    doc.toObjectSafe<ShopBill>()?.copy(id = doc.id)
+                }.sortedByDescending { it.createdAt }
+            }
+            val articlesDeferred = async {
+                articlesQuery.get().await().documents.mapNotNull { doc ->
+                    doc.toObjectSafe<BillArticlePhoto>()?.copy(id = doc.id)
+                }.sortedWith(
+                    compareBy<BillArticlePhoto>(
+                        { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE },
+                        { it.createdAt }
+                    )
+                )
+            }
+            val bills = billsDeferred.await()
+            val articles = articlesDeferred.await().groupBy { it.billId }
+            SharedBillBundle(
+                link = link,
+                bills = bills,
+                articlesByBillId = articles
+            )
+        }
     }
 }

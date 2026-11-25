@@ -5,21 +5,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.model.BillArticlePhoto
 import com.example.data.model.ChecklistItem
 import com.example.data.model.HouseArea
 import com.example.data.model.HouseholdHabit
 import com.example.data.model.HouseholdTask
 import com.example.data.model.SharedChecklist
 import com.example.data.model.SharedChecklistItem
+import com.example.data.model.ShopBill
 import com.example.data.repository.TaskRepository
+import com.example.ui.bills.BillsScreen
 import com.example.ui.checklist.ChecklistScreen
 import com.example.ui.components.ShareLinkReadyDialog
 import com.example.ui.habits.HabitsScreen
@@ -289,7 +296,7 @@ class ScreenCompositionTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("photos_grid").assertExists()
         composeRule.onNodeWithTag("multi_photo_add_more_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("multi_photo_category_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("multi_photo_category_input").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("confirm_save_multi_photos_button").assertIsDisplayed()
         composeRule.onNodeWithText("Save All (3)").assertIsDisplayed()
     }
@@ -509,8 +516,1151 @@ class ScreenCompositionTest {
             repo.extractShareCode("https://gen-lang-client-0080616262.web.app/checklist/shop-abc123")
         )
     }
+
+    @Test
+    fun uploadedPhotoLibrary_collectsDeduplicatesAndFiltersAcrossBoards() {
+        val b64A = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        val b64B = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+        val board1 = SharedChecklist(id = "SHOP-A1", shareCode = "SHOP-A1", title = "1.MONU SET")
+        val board2 = SharedChecklist(id = "SHOP-B2", shareCode = "SHOP-B2", title = "2.YOGI SET")
+
+        val entries = com.example.ui.components.UploadedPhotoLibrary.collectEntries(
+            shopPhotos = listOf(
+                com.example.data.model.AreaPhoto(
+                    id = "ap1",
+                    title = "Shop Photo",
+                    category = "Display Shelves",
+                    imageBase64 = b64A,
+                    updatedAt = 100L
+                )
+            ),
+            stockItems = listOf(
+                ChecklistItem(
+                    id = "st1",
+                    title = "18-SUNFLOWER SAREE",
+                    category = "1.MED-1",
+                    imageBase64 = b64A,
+                    updatedAt = 200L
+                )
+            ),
+            sharedBoards = listOf(board1, board2),
+            sharedBoardItemsByCode = mapOf(
+                "SHOP-A1" to listOf(
+                    SharedChecklistItem(
+                        id = "ba1",
+                        title = "18-SUNFLOWER SAREE",
+                        category = "Bridal",
+                        imageBase64 = b64A,
+                        updatedAt = 300L
+                    )
+                ),
+                "SHOP-B2" to listOf(
+                    SharedChecklistItem(
+                        id = "bb1",
+                        title = "18-MITHILA GREEN",
+                        category = "Silk",
+                        imageBase64 = b64B,
+                        updatedAt = 400L
+                    )
+                )
+            )
+        )
+        org.junit.Assert.assertEquals(4, entries.size)
+
+        val unique = com.example.ui.components.UploadedPhotoLibrary.deduplicateEntries(entries)
+        org.junit.Assert.assertEquals(2, unique.size)
+        val sunflower = unique.first { it.title == "18-SUNFLOWER SAREE" }
+        org.junit.Assert.assertEquals(3, sunflower.usedInSources.size)
+
+        val board2Only = com.example.ui.components.UploadedPhotoLibrary.filterAndSort(
+            entries = entries,
+            sourceFilterKey = "BOARD:SHOP-B2"
+        )
+        org.junit.Assert.assertEquals(listOf("18-MITHILA GREEN"), board2Only.map { it.title })
+
+        val searched = com.example.ui.components.UploadedPhotoLibrary.filterAndSort(
+            entries = entries,
+            sourceFilterKey = com.example.ui.components.LibraryPhotoEntry.SOURCE_ALL,
+            searchQuery = "mithila"
+        )
+        org.junit.Assert.assertEquals(listOf("18-MITHILA GREEN"), searched.map { it.title })
+    }
+
+    @Test
+    fun uploadedPhotoLibraryDialog_selectsAndCopiesPhotoToTargetBoard() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val board1 = SharedChecklist(id = "SHOP-A1", shareCode = "SHOP-A1", title = "1.MONU SET")
+        val board2 = SharedChecklist(id = "SHOP-B2", shareCode = "SHOP-B2", title = "2.YOGI SET")
+
+        val entries = listOf(
+            com.example.ui.components.LibraryPhotoEntry(
+                id = "board_SHOP-A1_item1",
+                title = "18-SUNFLOWER SAREE",
+                category = "1.MED-1",
+                imageBase64 = encoded,
+                sourceType = com.example.ui.components.LibraryPhotoSourceType.SHARED_BOARD,
+                sourceLabel = "1.MONU SET",
+                sourceBoardCode = "SHOP-A1",
+                timestamp = 500L
+            )
+        )
+
+        var copiedBoardKey: String? = null
+        var copiedCount = 0
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                com.example.ui.checklist.UploadedPhotoLibraryDialog(
+                    entries = entries,
+                    sharedBoards = listOf(board1, board2),
+                    personalCategories = listOf("Beverages", "1.MED-1"),
+                    photoCategories = listOf("Display Shelves"),
+                    defaultTargetBoardKey = "SHOP-B2",
+                    isLoadingLibrary = false,
+                    onRefreshLibrary = {},
+                    onCopyPhotosToBoard = { selected, boardKey, _, _ ->
+                        copiedCount = selected.size
+                        copiedBoardKey = boardKey
+                    },
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("uploaded_photo_library_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("library_photo_card_board_SHOP-A1_item1").assertIsDisplayed()
+        composeRule.onNodeWithTag("library_photo_card_board_SHOP-A1_item1").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("library_use_in_board_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("target_board_SHOP-B2").assertIsDisplayed()
+        composeRule.onNodeWithTag("confirm_use_library_photos_button").performClick()
+        composeRule.waitForIdle()
+
+        org.junit.Assert.assertEquals(1, copiedCount)
+        org.junit.Assert.assertEquals("SHOP-B2", copiedBoardKey)
+    }
+
+    @Test
+    fun manageCategoriesDialog_supportsSortOptionsAndCustomReorder() {
+        var sortOption by mutableStateOf(com.example.data.model.ChecklistSortOption.ALPHABETICAL_ASC)
+        var cats by mutableStateOf(listOf("Snacks", "Beverages", "Dairy"))
+        val counts = mapOf("Snacks" to 5, "Beverages" to 2, "Dairy" to 8)
+
+        fun sortedEntries(): List<com.example.ui.checklist.EditableCategoryEntry> {
+            val ordered = com.example.data.model.CategorySortHelper.sortCategories(
+                categories = cats,
+                sortOption = sortOption,
+                totalCountOf = { counts[it] ?: 0 },
+                pendingCountOf = { counts[it] ?: 0 },
+                customOrderIndexOf = { cats.indexOf(it) }
+            )
+            return ordered.map { com.example.ui.checklist.EditableCategoryEntry(it, counts[it] ?: 0) }
+        }
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                com.example.ui.checklist.ManageCategoriesDialog(
+                    title = "Edit Live Board Categories",
+                    categories = sortedEntries(),
+                    fallbackMoveTarget = "Supplies",
+                    currentSortOption = sortOption,
+                    onSelectSortOption = { sortOption = it },
+                    onMoveCategory = { name, dir ->
+                        val cur = com.example.data.model.CategorySortHelper.sortCategories(
+                            categories = cats,
+                            sortOption = sortOption,
+                            totalCountOf = { counts[it] ?: 0 },
+                            pendingCountOf = { counts[it] ?: 0 },
+                            customOrderIndexOf = { cats.indexOf(it) }
+                        ).toMutableList()
+                        val idx = cur.indexOf(name)
+                        val target = (idx + dir).coerceIn(0, cur.lastIndex)
+                        if (idx >= 0 && target != idx) {
+                            val moved = cur.removeAt(idx)
+                            cur.add(target, moved)
+                            cats = cur
+                            sortOption = com.example.data.model.ChecklistSortOption.CUSTOM_ORDER
+                        }
+                    },
+                    onAddCategory = {},
+                    onRenameCategory = { _, _ -> },
+                    onDeleteCategory = { _, _ -> },
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        // Default A -> Z puts Beverages before Snacks
+        composeRule.onNodeWithTag("manage_rename_category_Beverages").performScrollTo()
+        val bevTopAsc = composeRule.onNodeWithTag("manage_rename_category_Beverages").fetchSemanticsNode().boundsInRoot.top
+        composeRule.onNodeWithTag("manage_rename_category_Snacks").performScrollTo()
+        val snacksTopAsc = composeRule.onNodeWithTag("manage_rename_category_Snacks").fetchSemanticsNode().boundsInRoot.top
+        org.junit.Assert.assertTrue("Expected Beverages ($bevTopAsc) < Snacks ($snacksTopAsc)", bevTopAsc < snacksTopAsc)
+
+        // Tap Z -> A chip inside Categories dialog
+        composeRule.onNodeWithTag("manage_sort_ALPHABETICAL_DESC").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals(com.example.data.model.ChecklistSortOption.ALPHABETICAL_DESC, sortOption)
+        composeRule.onNodeWithTag("manage_rename_category_Beverages").performScrollTo()
+        val bevTopDesc = composeRule.onNodeWithTag("manage_rename_category_Beverages").fetchSemanticsNode().boundsInRoot.top
+        composeRule.onNodeWithTag("manage_rename_category_Snacks").performScrollTo()
+        val snacksTopDesc = composeRule.onNodeWithTag("manage_rename_category_Snacks").fetchSemanticsNode().boundsInRoot.top
+        org.junit.Assert.assertTrue("Expected Snacks ($snacksTopDesc) < Beverages ($bevTopDesc)", snacksTopDesc < bevTopDesc)
+
+        // Move Beverages up manually -> switches to CUSTOM_ORDER
+        composeRule.onNodeWithTag("move_category_up_Beverages").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals(com.example.data.model.ChecklistSortOption.CUSTOM_ORDER, sortOption)
+    }
+
+    @Test
+    fun imageMetadataFields_rendersAll7Fields_submitsDraft_andExportsHtmlAndLibrary() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val drafts = listOf(com.example.ui.checklist.DraftMultiPhoto(id = "d1", base64 = encoded))
+        var capturedDraft: com.example.ui.checklist.ImageMetadataDraft? = null
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                com.example.ui.checklist.MultiPhotoUploadDialog(
+                    title = "Add Photo Notes",
+                    photos = drafts,
+                    availableCategories = listOf("Sarees", "Suits"),
+                    initialCategory = "Sarees",
+                    onAddMoreClick = {},
+                    onRemovePhoto = {},
+                    onSaveMetadata = { capturedDraft = it },
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("multi_photo_title_input").performScrollTo().performTextReplacement("Sunflower Saree")
+        composeRule.onNodeWithTag("photo_party_name_input").performScrollTo().performTextReplacement("Kiran Tex")
+        composeRule.onNodeWithTag("photo_price_input").performScrollTo().performTextReplacement("1850")
+        composeRule.onNodeWithTag("photo_purchase_input").performScrollTo().performTextReplacement("1200")
+        composeRule.onNodeWithTag("multi_photo_category_input").performScrollTo().performTextReplacement("1.MED-1")
+        composeRule.onNodeWithTag("photo_tags_input").performScrollTo().performTextReplacement("festive,yellow")
+        composeRule.onNodeWithTag("photo_notes_input").performScrollTo().performTextReplacement("Top shelf box 4")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("confirm_save_multi_photos_button").performClick()
+        composeRule.waitForIdle()
+
+        val saved = capturedDraft!!
+        org.junit.Assert.assertEquals("Sunflower Saree", saved.name)
+        org.junit.Assert.assertEquals("Kiran Tex", saved.partyName)
+        org.junit.Assert.assertEquals("1850", saved.price)
+        org.junit.Assert.assertEquals("1200", saved.purchase)
+        org.junit.Assert.assertEquals("1.MED-1", saved.category)
+        org.junit.Assert.assertEquals("festive,yellow", saved.tags)
+        org.junit.Assert.assertEquals("Top shelf box 4", saved.notes)
+
+        val entries = com.example.ui.components.UploadedPhotoLibrary.collectEntries(
+            shopPhotos = emptyList(),
+            stockItems = listOf(
+                ChecklistItem(
+                    id = "st_meta",
+                    title = saved.name,
+                    partyName = saved.partyName,
+                    price = saved.price,
+                    purchase = saved.purchase,
+                    category = saved.category,
+                    tags = saved.tags,
+                    notes = saved.notes,
+                    imageBase64 = encoded
+                )
+            ),
+            sharedBoards = emptyList(),
+            sharedBoardItemsByCode = emptyMap()
+        )
+        org.junit.Assert.assertEquals(
+            1,
+            com.example.ui.components.UploadedPhotoLibrary.filterAndSort(
+                entries = entries,
+                sourceFilterKey = com.example.ui.components.LibraryPhotoEntry.SOURCE_ALL,
+                searchQuery = "Kiran"
+            ).size
+        )
+
+        val html = com.example.ui.components.ShareUtils.buildChecklistHtml(
+            title = "Metadata Export",
+            sections = listOf(
+                "1.MED-1" to listOf(
+                    com.example.ui.components.HtmlChecklistItem(
+                        title = saved.name,
+                        partyName = saved.partyName,
+                        price = saved.price,
+                        purchase = saved.purchase,
+                        category = saved.category,
+                        tags = saved.tags,
+                        notes = saved.notes,
+                        imageBase64 = encoded
+                    )
+                )
+            )
+        )
+        org.junit.Assert.assertTrue(html.contains("Kiran Tex"))
+        org.junit.Assert.assertTrue(html.contains("1850"))
+        org.junit.Assert.assertTrue(html.contains("1200"))
+        org.junit.Assert.assertTrue(html.contains("festive,yellow"))
+        org.junit.Assert.assertTrue(html.contains("data-party=\"Kiran Tex\""))
+        org.junit.Assert.assertTrue(html.contains("data-price=\"1850\""))
+        org.junit.Assert.assertTrue(html.contains("data-purchase=\"1200\""))
+        org.junit.Assert.assertTrue(html.contains("data-category=\"1.MED-1\""))
+        org.junit.Assert.assertTrue(html.contains("data-tags=\"festive,yellow\""))
+        org.junit.Assert.assertTrue(html.contains("1. Name"))
+        org.junit.Assert.assertTrue(html.contains("2. Party Name"))
+        org.junit.Assert.assertTrue(html.contains("3. Price"))
+        org.junit.Assert.assertTrue(html.contains("4. Purchase"))
+        org.junit.Assert.assertTrue(html.contains("5. Category"))
+        org.junit.Assert.assertTrue(html.contains("6. Tags"))
+        org.junit.Assert.assertTrue(html.contains("7. Notes"))
+    }
+
+    @Test
+    fun billsScreen_showsSuitSareePantShirtCategories_articleThumbnails_andUploadDialog() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val (baseState, vm) = makeStateAndVm()
+
+        val suitBill = ShopBill(
+            id = "bill_suit_1",
+            title = "Anarkali Festive Bill",
+            partyName = "Kiran Textiles",
+            category = "Suits",
+            billNumber = "INV-101",
+            billDate = "21 Nov 2026",
+            totalAmount = "18500",
+            billImageBase64 = encoded
+        )
+        val sareeBill = ShopBill(
+            id = "bill_saree_1",
+            title = "Silk Saree Lot",
+            partyName = "Surat Mills",
+            category = "Sarees",
+            billNumber = "INV-202",
+            billDate = "21 Nov 2026",
+            totalAmount = "24000",
+            billImageBase64 = encoded
+        )
+        val suitArticles = listOf(
+            BillArticlePhoto(
+                id = "art_s1",
+                billId = "bill_suit_1",
+                title = "Yellow Organza Suit",
+                partyName = "Kiran Textiles",
+                price = "1650",
+                purchase = "1100",
+                category = "Suits",
+                imageBase64 = encoded
+            ),
+            BillArticlePhoto(
+                id = "art_s2",
+                billId = "bill_suit_1",
+                title = "Pink Velvet Suit",
+                partyName = "Kiran Textiles",
+                price = "1950",
+                purchase = "1300",
+                category = "Suits",
+                imageBase64 = encoded
+            )
+        )
+
+        val stateWithBills = baseState.copy(
+            bills = listOf(suitBill, sareeBill),
+            billArticlesByBillId = mapOf("bill_suit_1" to suitArticles)
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                BillsScreen(uiState = stateWithBills, viewModel = vm)
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("bills_filter_All").assertIsDisplayed()
+        composeRule.onNodeWithTag("bills_filter_Suits").assertIsDisplayed()
+        composeRule.onNodeWithTag("bills_filter_Sarees").assertIsDisplayed()
+        composeRule.onNodeWithTag("bills_filter_Pant-Shirts").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("bill_card_bill_suit_1").assertExists()
+        composeRule.onNodeWithTag("bill_photo_thumb_bill_suit_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("bill_articles_right_column_bill_suit_1", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("add_articles_to_bill_bill_suit_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("bill_article_thumb_art_s1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("bill_article_thumb_art_s2").performScrollTo().assertIsDisplayed()
+
+        // Verify right-side vertical column placement: articles column is right of bill photo,
+        // and art_s2 is stacked vertically below art_s1 in the same line
+        val billPhotoBounds = composeRule.onNodeWithTag("bill_photo_thumb_bill_suit_1")
+            .fetchSemanticsNode().boundsInRoot
+        val rightColBounds = composeRule.onNodeWithTag("bill_articles_right_column_bill_suit_1", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val art1Bounds = composeRule.onNodeWithTag("bill_article_thumb_art_s1")
+            .fetchSemanticsNode().boundsInRoot
+        val art2Bounds = composeRule.onNodeWithTag("bill_article_thumb_art_s2")
+            .fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue(
+            "Right column (${rightColBounds.left}) must sit right of bill photo (${billPhotoBounds.right})",
+            rightColBounds.left >= billPhotoBounds.right - 2f
+        )
+        org.junit.Assert.assertTrue(
+            "Article 2 (${art2Bounds.top}) must stack vertically below Article 1 (${art1Bounds.bottom})",
+            art2Bounds.top >= art1Bounds.bottom - 2f
+        )
+        org.junit.Assert.assertEquals(art1Bounds.left, art2Bounds.left, 2f)
+
+        // Scroll back to bill photo, tap to open zoom dialog, zoom in, then close
+        composeRule.onNodeWithTag("bill_photo_thumb_bill_suit_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bill_photo_zoom_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("1.0x").assertIsDisplayed()
+        composeRule.onNodeWithTag("zoom_in_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("1.5x").assertIsDisplayed()
+        composeRule.onNodeWithTag("close_zoom_dialog_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bill_photo_zoom_dialog").assertDoesNotExist()
+
+        // Filter to Sarees -> only Silk Saree Lot remains visible
+        composeRule.onNodeWithTag("bills_filter_Sarees").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bill_card_bill_saree_1").assertIsDisplayed()
+        composeRule.onNodeWithTag("bill_card_bill_suit_1").assertDoesNotExist()
+
+        // Open Upload Bill & Articles dialog from FAB
+        composeRule.onNodeWithTag("add_bill_fab").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("add_edit_bill_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("bill_title_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("add_draft_articles_button").performScrollTo().assertIsDisplayed()
+
+        // Verify UploadedPhotoLibrary collects Bill scan + Article thumbnails under BILLS source
+        val libEntries = com.example.ui.components.UploadedPhotoLibrary.collectEntries(
+            shopPhotos = emptyList(),
+            stockItems = emptyList(),
+            sharedBoards = emptyList(),
+            sharedBoardItemsByCode = emptyMap(),
+            bills = listOf(suitBill),
+            billArticlesByBillId = mapOf("bill_suit_1" to suitArticles)
+        )
+        org.junit.Assert.assertEquals(3, libEntries.size)
+        org.junit.Assert.assertTrue(
+            libEntries.all { it.sourceType == com.example.ui.components.LibraryPhotoSourceType.BILLS }
+        )
+    }
+
+    @Test
+    fun billsScreen_organizesBillsIntoCategories_groupsMovesAndSortsCategories() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val (baseState, vm) = makeStateAndVm()
+
+        val suitBill = ShopBill(
+            id = "bill_suit_org",
+            title = "Festive Suits Lot",
+            partyName = "Kiran Textiles",
+            category = "Suits",
+            totalAmount = "18500",
+            billImageBase64 = encoded
+        )
+        val sareeBill = ShopBill(
+            id = "bill_saree_org",
+            title = "Bridal Sarees Lot",
+            partyName = "Surat Mills",
+            category = "Sarees",
+            totalAmount = "24000",
+            billImageBase64 = encoded
+        )
+        val stateWithBills = baseState.copy(
+            bills = listOf(suitBill, sareeBill),
+            customBillCategories = listOf(
+                com.example.data.model.BillCategory(
+                    id = "kurtis",
+                    name = "Kurtis",
+                    isHidden = false,
+                    sortOrder = 4
+                )
+            )
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                BillsScreen(uiState = stateWithBills, viewModel = vm)
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Custom category chip should appear alongside defaults
+        composeRule.onNodeWithTag("bills_filter_Kurtis").performScrollTo().assertIsDisplayed()
+
+        // Toggle Group by Category -> category folders appear with counts & "+ Add" buttons
+        composeRule.onNodeWithTag("bills_group_toggle_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bills_list").performScrollToNode(hasTestTag("bill_category_section_Suits"))
+        composeRule.onNodeWithTag("bill_category_section_Suits").assertIsDisplayed()
+        composeRule.onNodeWithTag("bills_list").performScrollToNode(hasTestTag("bill_category_section_Sarees"))
+        composeRule.onNodeWithTag("bill_category_section_Sarees").assertIsDisplayed()
+        composeRule.onNodeWithTag("bills_list").performScrollToNode(hasTestTag("bill_category_section_Kurtis"))
+        composeRule.onNodeWithTag("bill_category_section_Kurtis").assertIsDisplayed()
+        composeRule.onNodeWithTag("add_bill_in_cat_Kurtis").assertIsDisplayed()
+
+        // Scroll back to Suits header, collapse Suits folder -> bill inside hides, expand -> bill returns
+        composeRule.onNodeWithTag("bills_list").performScrollToIndex(0)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("toggle_bill_category_Suits").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bill_card_bill_suit_org").assertDoesNotExist()
+        composeRule.onNodeWithTag("toggle_bill_category_Suits").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bills_list").performScrollToNode(hasTestTag("bill_card_bill_suit_org"))
+        composeRule.onNodeWithTag("bill_card_bill_suit_org").assertIsDisplayed()
+
+        // Quick Move-to-Category menu on bill card lists categories & New Category...
+        composeRule.onNodeWithTag("move_bill_category_bill_suit_org").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("move_bill_bill_suit_org_to_Kurtis").assertIsDisplayed()
+        composeRule.onNodeWithTag("move_bill_new_cat_bill_suit_org").assertIsDisplayed()
+        composeRule.onNodeWithTag("move_bill_new_cat_bill_suit_org").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("move_bill_new_cat_input").assertIsDisplayed()
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.waitForIdle()
+
+        // Open Organize Bill Categories dialog
+        composeRule.onNodeWithTag("bills_manage_categories_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Organize Bill Categories").assertIsDisplayed()
+        composeRule.onNodeWithTag("manage_new_category_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("manage_sort_ALPHABETICAL_ASC").assertIsDisplayed()
+        composeRule.onNodeWithTag("manage_rename_category_Suits").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun billsScreen_clubsBillsByParty_underCategoriesAndFiltersAndRenamesParties() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val (baseState, vm) = makeStateAndVm()
+
+        val suitBill1 = ShopBill(
+            id = "b_suit_k1",
+            title = "Festive Organza Suits",
+            partyName = "Kiran Textiles",
+            category = "Suits",
+            totalAmount = "12000",
+            billImageBase64 = encoded
+        )
+        val suitBill2 = ShopBill(
+            id = "b_suit_k2",
+            title = "Velvet Bridal Suits",
+            partyName = "kiran textiles",
+            category = "Suits",
+            totalAmount = "8000",
+            billImageBase64 = encoded
+        )
+        val suitBillRoyal = ShopBill(
+            id = "b_suit_r1",
+            title = "Cotton Daily Suits",
+            partyName = "Royal Mills",
+            category = "Suits",
+            totalAmount = "9500",
+            billImageBase64 = encoded
+        )
+        val sareeBill = ShopBill(
+            id = "b_saree_1",
+            title = "Banarasi Silk Sarees",
+            partyName = "Surat Silk",
+            category = "Sarees",
+            totalAmount = "21000",
+            billImageBase64 = encoded
+        )
+
+        val stateWithBills = baseState.copy(
+            bills = listOf(suitBill1, suitBillRoyal, suitBill2, sareeBill),
+            billArticlesByBillId = mapOf(
+                "b_suit_k1" to listOf(
+                    BillArticlePhoto(id = "a1", billId = "b_suit_k1", title = "Suit A", imageBase64 = encoded)
+                )
+            )
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                BillsScreen(uiState = stateWithBills, viewModel = vm)
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Filter to Suits category, then turn ON Club by Party
+        composeRule.onNodeWithTag("bills_filter_Suits").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bills_club_party_toggle_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        // Both Kiran Textiles bills (case-insensitive) must club together under one header above Royal Mills
+        composeRule.onNodeWithTag("bills_list").performScrollToNode(hasTestTag("party_club_section_kiran textiles"))
+        composeRule.onNodeWithTag("party_club_section_kiran textiles").assertIsDisplayed()
+        composeRule.onNodeWithText("2 bills • 1 article • Total 20000").assertIsDisplayed()
+        composeRule.onNodeWithTag("bills_list").performScrollToNode(hasTestTag("bill_card_b_suit_k1"))
+        composeRule.onNodeWithTag("bill_card_b_suit_k1").assertIsDisplayed()
+        composeRule.onNodeWithTag("bills_list").performScrollToNode(hasTestTag("bill_card_b_suit_k2"))
+        composeRule.onNodeWithTag("bill_card_b_suit_k2").assertIsDisplayed()
+
+        // Royal Mills sits in its own club header under Suits; Surat Silk (Sarees) is excluded
+        composeRule.onNodeWithTag("bills_list").performScrollToNode(hasTestTag("party_club_section_royal mills"))
+        composeRule.onNodeWithTag("party_club_section_royal mills").assertIsDisplayed()
+        composeRule.onNodeWithTag("party_club_section_surat silk").assertDoesNotExist()
+
+        // Collapse Kiran Textiles party club -> its bills hide; expand -> return
+        composeRule.onNodeWithTag("bills_list").performScrollToIndex(0)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("toggle_party_club_kiran textiles").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bill_card_b_suit_k1").assertDoesNotExist()
+        composeRule.onNodeWithTag("bill_card_b_suit_k2").assertDoesNotExist()
+        composeRule.onNodeWithTag("toggle_party_club_kiran textiles").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bills_list").performScrollToNode(hasTestTag("bill_card_b_suit_k1"))
+        composeRule.onNodeWithTag("bill_card_b_suit_k1").assertIsDisplayed()
+
+        // Open Rename / Merge dialog from the party club header and verify merge target chip
+        composeRule.onNodeWithTag("bills_list").performScrollToIndex(0)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rename_party_club_kiran textiles").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rename_party_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("merge_into_party_Royal Mills").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.waitForIdle()
+
+        // Switch to All + turn ON Group by Category -> Party clubs nest inside Category folders
+        composeRule.onNodeWithTag("bills_filter_All").performScrollTo().performClick()
+        composeRule.onNodeWithTag("bills_group_toggle_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bills_list").performScrollToNode(hasTestTag("bill_category_section_Suits"))
+        composeRule.onNodeWithTag("bill_category_section_Suits").assertIsDisplayed()
+        composeRule.onNodeWithTag("bills_list").performScrollToNode(hasTestTag("party_club_section_suits_kiran textiles"))
+        composeRule.onNodeWithTag("party_club_section_suits_kiran textiles").assertIsDisplayed()
+
+        // Filter specifically to Royal Mills via Party dropdown -> Kiran club disappears, Royal Mills stays
+        composeRule.onNodeWithTag("bills_party_filter_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("party_filter_item_Royal Mills").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bills_list").performScrollToNode(hasTestTag("bill_card_b_suit_r1"))
+        composeRule.onNodeWithTag("bill_card_b_suit_r1").assertIsDisplayed()
+        composeRule.onNodeWithTag("bill_card_b_suit_k1").assertDoesNotExist()
+    }
+
+    @Test
+    fun billsScreen_reordersBillArticles_andPlacesQuantityBeforePurchasePrice() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val (baseState, vm) = makeStateAndVm()
+
+        val bill = ShopBill(
+            id = "bill_reorder_1",
+            title = "Festive Suit Bill",
+            partyName = "Kiran Textiles",
+            category = "Suits",
+            billImageBase64 = encoded
+        )
+        val art1 = BillArticlePhoto(
+            id = "art_r1",
+            billId = bill.id,
+            title = "First Organza Suit",
+            price = "1650",
+            quantity = "6 pcs",
+            purchase = "1100",
+            category = "Suits",
+            imageBase64 = encoded,
+            sortOrder = 1
+        )
+        val art2 = BillArticlePhoto(
+            id = "art_r2",
+            billId = bill.id,
+            title = "Second Velvet Suit",
+            price = "1950",
+            quantity = "4 sets",
+            purchase = "1350",
+            category = "Suits",
+            imageBase64 = encoded,
+            sortOrder = 2
+        )
+        val art3 = BillArticlePhoto(
+            id = "art_r3",
+            billId = bill.id,
+            title = "Third Silk Suit",
+            price = "2200",
+            quantity = "2 pcs",
+            purchase = "1500",
+            category = "Suits",
+            imageBase64 = encoded,
+            sortOrder = 3
+        )
+
+        var draftArticles by mutableStateOf(
+            listOf(
+                com.example.ui.bills.DraftBillArticle(
+                    localId = "draft_1",
+                    title = "Draft One",
+                    quantity = "5 pcs",
+                    purchase = "900",
+                    imageBase64 = encoded
+                ),
+                com.example.ui.bills.DraftBillArticle(
+                    localId = "draft_2",
+                    title = "Draft Two",
+                    quantity = "3 pcs",
+                    purchase = "1050",
+                    imageBase64 = encoded
+                )
+            )
+        )
+        var showDraftDialog by mutableStateOf(false)
+
+        val stateWithBills = baseState.copy(
+            bills = listOf(bill),
+            billArticlesByBillId = mapOf(bill.id to listOf(art1, art2, art3))
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                BillsScreen(uiState = stateWithBills, viewModel = vm)
+                if (showDraftDialog) {
+                    com.example.ui.bills.AddOrEditBillDialog(
+                        existingBill = null,
+                        billImageBase64 = encoded,
+                        draftArticles = draftArticles,
+                        availableCategories = listOf("Suits", "Sarees"),
+                        initialCategory = "Suits",
+                        onPickBillPhotoClick = {},
+                        onCropBillPhotoClick = {},
+                        onZoomBillPhotoClick = {},
+                        onRemoveBillPhotoClick = {},
+                        onAddDraftArticlesClick = {},
+                        onUpdateDraftArticle = {},
+                        onMoveDraftArticle = { localId, dir ->
+                            val idx = draftArticles.indexOfFirst { it.localId == localId }
+                            val target = idx + dir
+                            if (idx in draftArticles.indices && target in draftArticles.indices) {
+                                val mutable = draftArticles.toMutableList()
+                                val item = mutable.removeAt(idx)
+                                mutable.add(target, item)
+                                draftArticles = mutable
+                            }
+                        },
+                        onCropDraftArticleClick = { _, _ -> },
+                        onRemoveDraftArticle = {},
+                        onSave = { _, _, _, _, _, _, _, _ -> },
+                        onDismiss = { showDraftDialog = false }
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Quantity displays on bill card article thumbnails
+        composeRule.onNodeWithText("Qty: 6 pcs").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Qty: 4 sets").performScrollTo().assertIsDisplayed()
+
+        // 2. Open ArticlePreviewDialog -> Edit Details and verify Quantity sits before Purchase Price
+        composeRule.onNodeWithTag("bill_article_thumb_art_r1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("article_preview_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("Qty: 6 pcs").assertExists()
+        composeRule.onNodeWithTag("edit_article_metadata_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("photo_price_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("photo_quantity_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("photo_purchase_input").performScrollTo().assertIsDisplayed()
+        val priceBounds = composeRule.onNodeWithTag("photo_price_input").fetchSemanticsNode().boundsInRoot
+        val qtyBounds = composeRule.onNodeWithTag("photo_quantity_input").fetchSemanticsNode().boundsInRoot
+        val purchaseBounds = composeRule.onNodeWithTag("photo_purchase_input").fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue(
+            "Quantity (${qtyBounds.top}) must appear after Price (${priceBounds.bottom})",
+            qtyBounds.top >= priceBounds.bottom - 2f
+        )
+        org.junit.Assert.assertTrue(
+            "Quantity (${qtyBounds.bottom}) must appear before Purchase Price (${purchaseBounds.top})",
+            purchaseBounds.top >= qtyBounds.bottom - 2f
+        )
+
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Close").performClick()
+        composeRule.waitForIdle()
+
+        // 3. Reorder existing bill articles from bill card right column
+        composeRule.onNodeWithTag("reorder_bill_articles_${bill.id}").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reorder_articles_dialog").assertIsDisplayed()
+
+        val initialRow1Top = composeRule.onNodeWithTag("reorder_article_row_art_r1").fetchSemanticsNode().boundsInRoot.top
+        val initialRow2Top = composeRule.onNodeWithTag("reorder_article_row_art_r2").fetchSemanticsNode().boundsInRoot.top
+        org.junit.Assert.assertTrue(initialRow1Top < initialRow2Top)
+
+        composeRule.onNodeWithTag("reorder_article_down_art_r1").performClick()
+        composeRule.waitForIdle()
+
+        val movedRow1Top = composeRule.onNodeWithTag("reorder_article_row_art_r1").fetchSemanticsNode().boundsInRoot.top
+        val movedRow2Top = composeRule.onNodeWithTag("reorder_article_row_art_r2").fetchSemanticsNode().boundsInRoot.top
+        org.junit.Assert.assertTrue(
+            "art_r1 ($movedRow1Top) should now sit below art_r2 ($movedRow2Top)",
+            movedRow2Top < movedRow1Top
+        )
+
+        composeRule.onNodeWithTag("confirm_reorder_articles_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reorder_articles_dialog").assertDoesNotExist()
+
+        // 4. Verify draft article reordering in AddOrEditBillDialog
+        showDraftDialog = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("move_draft_article_down_draft_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals(listOf("draft_2", "draft_1"), draftArticles.map { it.localId })
+    }
+
+    @Test
+    fun billsScreen_showsUpTo15ArticlesOnOneScreen_andAllowsMoreThan5Articles() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val (baseState, vm) = makeStateAndVm()
+
+        val bill = ShopBill(
+            id = "bill_18_arts",
+            title = "Mega Wholesale Suit Lot",
+            partyName = "Laxmi Mills",
+            category = "Suits",
+            totalAmount = "45000",
+            billImageBase64 = encoded
+        )
+        val eighteenArticles = (1..18).map { i ->
+            BillArticlePhoto(
+                id = "art_$i",
+                billId = bill.id,
+                title = "Article $i",
+                price = "${1000 + i * 50}",
+                quantity = "$i pcs",
+                purchase = "${700 + i * 30}",
+                category = "Suits",
+                imageBase64 = encoded,
+                sortOrder = i
+            )
+        }
+        val eightDrafts = (1..8).map { i ->
+            com.example.ui.bills.DraftBillArticle(
+                localId = "d_$i",
+                title = "Draft $i",
+                quantity = "$i pcs",
+                imageBase64 = encoded
+            )
+        }
+        var showDraftDialog by mutableStateOf(false)
+
+        val stateWithBills = baseState.copy(
+            bills = listOf(bill),
+            billArticlesByBillId = mapOf(bill.id to eighteenArticles)
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                BillsScreen(uiState = stateWithBills, viewModel = vm)
+                if (showDraftDialog) {
+                    com.example.ui.bills.AddOrEditBillDialog(
+                        existingBill = null,
+                        billImageBase64 = encoded,
+                        draftArticles = eightDrafts,
+                        availableCategories = listOf("Suits", "Sarees"),
+                        initialCategory = "Suits",
+                        onPickBillPhotoClick = {},
+                        onCropBillPhotoClick = {},
+                        onZoomBillPhotoClick = {},
+                        onRemoveBillPhotoClick = {},
+                        onAddDraftArticlesClick = {},
+                        onUpdateDraftArticle = {},
+                        onCropDraftArticleClick = { _, _ -> },
+                        onRemoveDraftArticle = {},
+                        onSave = { _, _, _, _, _, _, _, _ -> },
+                        onDismiss = { showDraftDialog = false }
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Card displays articles 1..15 directly (3 in right column + 12 in 4-col grid below), and +3 more for 16..18
+        composeRule.onNodeWithTag("bill_articles_grid_${bill.id}", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("bill_article_thumb_art_1").assertExists()
+        composeRule.onNodeWithTag("bill_article_thumb_art_6").assertExists()
+        composeRule.onNodeWithTag("bill_article_thumb_art_15").assertExists()
+        composeRule.onNodeWithTag("bill_article_thumb_art_16").assertDoesNotExist()
+        composeRule.onNodeWithTag("bill_articles_more_${bill.id}").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("+3 more (View all 18)").assertIsDisplayed()
+
+        // Tapping "+3 more" opens BillDetailDialog displaying all 18 in the multi-column grid
+        composeRule.onNodeWithTag("bill_articles_more_${bill.id}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bill_detail_dialog").assertIsDisplayed()
+        composeRule.onAllNodes(androidx.compose.ui.test.hasText("Articles (18)"))[1].assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_article_card_art_1").assertExists()
+        composeRule.onNodeWithTag("detail_article_card_art_15").assertExists()
+        composeRule.onNodeWithTag("detail_article_card_art_18").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithText("Close").performClick()
+        composeRule.waitForIdle()
+
+        // Draft dialog supports > 5 draft articles cleanly with overflow grid
+        showDraftDialog = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Articles (8)").assertIsDisplayed()
+        composeRule.onNodeWithTag("draft_articles_grid", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("draft_article_item_d_8").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun billsScreen_showsProfitPercentageAfterPurchase_andAutoCalculatesFromPriceAndPurchase() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val (baseState, vm) = makeStateAndVm()
+
+        val bill = ShopBill(
+            id = "bill_profit_1",
+            title = "Festive Suit Bill",
+            partyName = "Kiran Textiles",
+            category = "Suits",
+            billImageBase64 = encoded
+        )
+        val article = BillArticlePhoto(
+            id = "art_p1",
+            billId = bill.id,
+            title = "Embroidered Suit",
+            price = "1500",
+            quantity = "4 pcs",
+            purchase = "1000",
+            category = "Suits",
+            imageBase64 = encoded,
+            sortOrder = 1
+        )
+
+        val stateWithBills = baseState.copy(
+            bills = listOf(bill),
+            billArticlesByBillId = mapOf(bill.id to listOf(article))
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                BillsScreen(uiState = stateWithBills, viewModel = vm)
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Bill card article thumbnail displays calculated Profit: 50%
+        composeRule.onNodeWithText("Profit: 50%").performScrollTo().assertIsDisplayed()
+
+        // 2. Open ArticlePreviewDialog and verify "Profit Percentage:" row appears in metadata detail card
+        composeRule.onNodeWithTag("bill_article_thumb_art_p1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("article_preview_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("Profit Percentage:").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("50%").assertExists()
+
+        // 3. Open Edit Details -> verify Profit Percentage sits directly after 4. Purchase and before 5. Category
+        composeRule.onNodeWithTag("edit_article_metadata_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("photo_purchase_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("photo_profit_percentage_input").performScrollTo().assertIsDisplayed()
+        val purchaseBounds = composeRule.onNodeWithTag("photo_purchase_input").fetchSemanticsNode().boundsInRoot
+        val profitBounds1 = composeRule.onNodeWithTag("photo_profit_percentage_input").fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue(
+            "Profit Percentage (${profitBounds1.top}) must appear after Purchase (${purchaseBounds.bottom})",
+            profitBounds1.top >= purchaseBounds.bottom - 2f
+        )
+
+        composeRule.onNodeWithTag("photo_category_input").performScrollTo().assertIsDisplayed()
+        val profitBounds2 = composeRule.onNodeWithTag("photo_profit_percentage_input").fetchSemanticsNode().boundsInRoot
+        val categoryBounds = composeRule.onNodeWithTag("photo_category_input").fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue(
+            "Profit Percentage (${profitBounds2.bottom}) must appear before Category (${categoryBounds.top})",
+            categoryBounds.top >= profitBounds2.bottom - 2f
+        )
+
+        // 4. Updating Purchase from 1000 to 1200 auto-recalculates Profit Percentage from 50% to 25%
+        composeRule.onNodeWithTag("photo_purchase_input").performScrollTo().performTextReplacement("1200")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_profit_percentage_input").performScrollTo()
+        composeRule.onNodeWithText("25%").assertExists()
+    }
+
+    @Test
+    fun shareBillsLinkDialog_managesAllowedEmailsAndDisplaysRestrictedShareUrl() {
+        val existingLink = com.example.data.model.SharedBillLink(
+            id = "BILLS-99AA11",
+            shareCode = "BILLS-99AA11",
+            title = "Diwali Bills",
+            ownerId = "owner_1",
+            ownerName = "Nandwani Shop",
+            ownerEmail = "owner@gmail.com",
+            allowedEmails = listOf("buyer@gmail.com"),
+            categoryFilter = "Sarees",
+            billCount = 4,
+            articleCount = 12
+        )
+        var publishedEmails: List<String> = emptyList()
+        var deletedCode: String? = null
+        var previewedCode: String? = null
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                com.example.ui.bills.ShareBillsLinkDialog(
+                    mySharedLinks = listOf(existingLink),
+                    availableCategories = listOf("Suits", "Sarees"),
+                    totalBillsCount = 4,
+                    onPublishOrUpdate = { _, _, emails, _ ->
+                        publishedEmails = emails
+                    },
+                    onDeleteLink = { code -> deletedCode = code },
+                    onPreviewInApp = { code -> previewedCode = code },
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("share_bills_link_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("allowed_email_chip_buyer@gmail.com").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("share_bills_url_text").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("https://nandwanifamily242l-hash.github.io/SHOPKEEP/?bills=BILLS-99AA11")
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // Entering an invalid email shows inline validation error
+        composeRule.onNodeWithTag("share_bills_email_input").performScrollTo().performTextReplacement("invalid-email")
+        composeRule.onNodeWithTag("share_bills_add_email_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("share_bills_email_error").performScrollTo().assertIsDisplayed()
+
+        // Entering valid comma/space separated emails normalizes and adds chips
+        composeRule.onNodeWithTag("share_bills_email_input")
+            .performScrollTo()
+            .performTextReplacement("Partner@Gmail.com, staff@shop.in")
+        composeRule.onNodeWithTag("share_bills_add_email_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("allowed_email_chip_partner@gmail.com").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("allowed_email_chip_staff@shop.in").performScrollTo().assertIsDisplayed()
+
+        // Publish passes normalized allowedEmails list
+        composeRule.onNodeWithTag("share_bills_publish_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals(
+            listOf("buyer@gmail.com", "partner@gmail.com", "staff@shop.in"),
+            publishedEmails
+        )
+
+        // Preview in App button triggers callback with shareCode
+        composeRule.onNodeWithTag("preview_bills_in_app_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals("BILLS-99AA11", previewedCode)
+
+        // Delete button triggers confirmation and callback
+        composeRule.onNodeWithTag("delete_bills_link_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("confirm_delete_bills_link_button").performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals("BILLS-99AA11", deletedCode)
+    }
+
+    @Test
+    fun billsScreen_sharedViewerMode_displaysReadOnlyBillsAndHidesMutations() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val (baseState, vm) = makeStateAndVm()
+
+        val sharedBill = ShopBill(
+            id = "shared_bill_1",
+            title = "Surat Silk Invoice",
+            partyName = "Surat Silk House",
+            category = "Sarees",
+            billNumber = "INV-777",
+            totalAmount = "14200",
+            billImageBase64 = encoded
+        )
+        val sharedArticle = BillArticlePhoto(
+            id = "shared_art_1",
+            billId = sharedBill.id,
+            title = "Zari Saree",
+            quantity = "5 pcs",
+            price = "1800",
+            purchase = "1200",
+            category = "Sarees",
+            imageBase64 = encoded
+        )
+        val bundle = com.example.data.model.SharedBillBundle(
+            link = com.example.data.model.SharedBillLink(
+                id = "BILLS-VIEW11",
+                shareCode = "BILLS-VIEW11",
+                title = "Partner Bills View",
+                ownerId = "other_owner",
+                ownerName = "Main Shop",
+                allowedEmails = listOf("partner@gmail.com")
+            ),
+            bills = listOf(sharedBill),
+            articlesByBillId = mapOf(sharedBill.id to listOf(sharedArticle))
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                BillsScreen(
+                    uiState = baseState.copy(activeSharedBillBundle = bundle),
+                    viewModel = vm
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("shared_bills_viewer_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("close_shared_bills_viewer_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("add_bill_fab").assertDoesNotExist()
+        composeRule.onNodeWithTag("delete_bill_shared_bill_1").assertDoesNotExist()
+        composeRule.onNodeWithTag("add_articles_to_bill_shared_bill_1").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("bill_card_shared_bill_1").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("bill_article_thumb_shared_art_1").performScrollTo().assertIsDisplayed()
+
+        // Tapping article thumbnail opens read-only ArticlePreviewDialog without delete or edit controls
+        composeRule.onNodeWithTag("bill_article_thumb_shared_art_1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("article_preview_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("delete_article_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("edit_article_metadata_button").assertDoesNotExist()
+        composeRule.onNodeWithText("Close").performClick()
+        composeRule.waitForIdle()
+
+        // Tapping bill photo opens read-only ZoomableBillPhotoDialog without crop control
+        composeRule.onNodeWithTag("bill_photo_thumb_shared_bill_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bill_photo_zoom_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("close_zoom_dialog_button").performClick()
+        composeRule.waitForIdle()
+
+        // Tapping bill card body (outside photo zoom box) opens read-only BillDetailDialog
+        composeRule.onNodeWithText("Amount: 14200", useUnmergedTree = true)
+            .performScrollTo()
+            .performTouchInput { click() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bill_detail_dialog").assertExists()
+        composeRule.onNodeWithTag("detail_article_card_shared_art_1").assertExists()
+        composeRule.onNodeWithTag("detail_edit_bill_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("detail_add_articles_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("detail_reorder_articles_button").assertDoesNotExist()
+    }
 }
-
-
-
 

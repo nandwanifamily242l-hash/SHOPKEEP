@@ -209,3 +209,356 @@ test("PUBLIC_DEFAULT pointer resolves activeShareCode without auth and blocks no
     })
   );
 });
+
+test("Authenticated owner can create/read/delete bills and attached article thumbnails; others are denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_1").set({
+      title: "Bill #101 - Silk House",
+      partyName: "Surat Silk House",
+      category: "Sarees",
+      billNumber: "101",
+      billDate: "21 Nov 2026",
+      totalAmount: "24500",
+      tags: "bridal,silk",
+      notes: "Paid cash",
+      billImageBase64: "abc",
+      createdAt: 5000,
+      updatedAt: 5000,
+      userId: ALICE_UID,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("bills")
+      .doc("bill_1")
+      .collection("articles")
+      .doc("art_1")
+      .set({
+        billId: "bill_1",
+        title: "Banarasi Red Saree",
+        partyName: "Surat Silk House",
+        price: "2400",
+        purchase: "1750",
+        category: "Sarees",
+        tags: "bridal",
+        notes: "Box 2",
+        imageBase64: "def",
+        isBillPage: false,
+        createdAt: 5005,
+        updatedAt: 5005,
+        userId: ALICE_UID,
+      })
+  );
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("bills").get());
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_1").collection("articles").get()
+  );
+
+  // Unauthenticated and other users cannot read or write bills/articles
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("bills").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_1").get());
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("bills")
+      .doc("bill_1")
+      .collection("articles")
+      .doc("art_1")
+      .get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("bills")
+      .doc("bill_1")
+      .collection("articles")
+      .doc("art_2")
+      .set({
+        billId: "bill_1",
+        title: "Tampered",
+        category: "Suits",
+        createdAt: 5010,
+        userId: BOB_UID,
+      })
+  );
+});
+
+test("Authenticated owner can create/read/update/delete bill_categories; others and invalid payloads are denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bill_categories").doc("kurtis").set({
+      name: "Kurtis",
+      isHidden: false,
+      sortOrder: 4,
+      createdAt: 6000,
+      userId: ALICE_UID,
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("bill_categories").get());
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bill_categories").doc("kurtis").update({
+      name: "Designer Kurtis",
+      sortOrder: 1,
+    })
+  );
+
+  // Invalid empty name or wrong userId rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bill_categories").doc("bad").set({
+      name: "",
+      isHidden: false,
+      sortOrder: 1,
+      createdAt: 6010,
+      userId: ALICE_UID,
+    })
+  );
+
+  // Unauthenticated and other users denied
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("bill_categories").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("bill_categories").doc("kurtis").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("bill_categories").doc("hijack").set({
+      name: "Hijack",
+      isHidden: false,
+      sortOrder: 1,
+      createdAt: 6020,
+      userId: BOB_UID,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bill_categories").doc("kurtis").delete()
+  );
+});
+
+test("Email-restricted shared_bills allow only owner and verified listed emails, reject unverified/unlisted/writes", async () => {
+  const OWNER_EMAIL = "owner@shopkeep.example";
+  const FRIEND_EMAIL = "friend@shopkeep.example";
+  const STRANGER_EMAIL = "stranger@shopkeep.example";
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: OWNER_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const friendDb = testEnv.authenticatedContext("friend_uid", {
+    email: "Friend@ShopKeep.example",
+    email_verified: true,
+  }).firestore();
+  const unverifiedFriendDb = testEnv.authenticatedContext("unverified_uid", {
+    email: FRIEND_EMAIL,
+    email_verified: false,
+  }).firestore();
+  const strangerDb = testEnv.authenticatedContext("stranger_uid", {
+    email: STRANGER_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const shareCode = "BILLS-TST1";
+  const allowedEmails = [FRIEND_EMAIL];
+
+  // Owner creates shared_bills link and subcollections
+  await assertSucceeds(
+    aliceDb.collection("shared_bills").doc(shareCode).set({
+      shareCode,
+      title: "Festive Suits & Sarees Bills",
+      ownerId: ALICE_UID,
+      ownerName: "Alice",
+      ownerEmail: OWNER_EMAIL,
+      allowedEmails,
+      categoryFilter: "All",
+      partyFilter: "All",
+      billCount: 1,
+      articleCount: 1,
+      sortOrder: 0,
+      createdAt: 7000,
+      updatedAt: 7000,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("shared_bills").doc(shareCode).collection("bills").doc("b1").set({
+      ownerId: ALICE_UID,
+      allowedEmails,
+      title: "Suits Lot 1",
+      partyName: "Kiran Tex",
+      category: "Suits",
+      billNumber: "105",
+      billDate: "22 Nov 2026",
+      totalAmount: "12500",
+      tags: "festive",
+      notes: "",
+      billImageBase64: "abc",
+      createdAt: 7005,
+      updatedAt: 7005,
+      userId: ALICE_UID,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("shared_bills").doc(shareCode).collection("articles").doc("a1").set({
+      ownerId: ALICE_UID,
+      allowedEmails,
+      billId: "b1",
+      title: "Pink Suit",
+      partyName: "Kiran Tex",
+      price: "1500",
+      quantity: "4 pcs",
+      purchase: "1000",
+      profitPercentage: "50%",
+      category: "Suits",
+      tags: "",
+      notes: "",
+      imageBase64: "def",
+      sortOrder: 1,
+      isBillPage: false,
+      createdAt: 7010,
+      updatedAt: 7010,
+      userId: ALICE_UID,
+    })
+  );
+
+  // Unauthenticated, unverified-email, and unlisted-email users are strictly denied (get & list)
+  await assertFails(unauthDb.collection("shared_bills").doc(shareCode).get());
+  await assertFails(unauthDb.collection("shared_bills").doc(shareCode).collection("bills").get());
+  await assertFails(unverifiedFriendDb.collection("shared_bills").doc(shareCode).get());
+  await assertFails(
+    unverifiedFriendDb
+      .collection("shared_bills")
+      .where("allowedEmails", "array-contains", FRIEND_EMAIL)
+      .get()
+  );
+  await assertFails(strangerDb.collection("shared_bills").doc(shareCode).get());
+  await assertFails(strangerDb.collection("shared_bills").get());
+  await assertFails(
+    strangerDb
+      .collection("shared_bills")
+      .where("allowedEmails", "array-contains", FRIEND_EMAIL)
+      .get()
+  );
+  await assertFails(
+    strangerDb.collection("shared_bills").doc(shareCode).collection("bills").get()
+  );
+  await assertFails(
+    strangerDb
+      .collection("shared_bills")
+      .doc(shareCode)
+      .collection("bills")
+      .where("allowedEmails", "array-contains", FRIEND_EMAIL)
+      .get()
+  );
+  const strangerOwnSnap = await assertSucceeds(
+    strangerDb
+      .collection("shared_bills")
+      .where("allowedEmails", "array-contains", STRANGER_EMAIL)
+      .get()
+  );
+  if (strangerOwnSnap.size !== 0) {
+    throw new Error(`Expected 0 shared_bills for stranger, got ${strangerOwnSnap.size}`);
+  }
+
+  // Listed verified email CAN read parent doc and list matching subcollections (case-insensitive email claim matches stored lowercase)
+  await assertSucceeds(friendDb.collection("shared_bills").doc(shareCode).get());
+  await assertSucceeds(
+    friendDb
+      .collection("shared_bills")
+      .where("allowedEmails", "array-contains", FRIEND_EMAIL)
+      .get()
+  );
+  await assertSucceeds(
+    friendDb
+      .collection("shared_bills")
+      .doc(shareCode)
+      .collection("bills")
+      .where("allowedEmails", "array-contains", FRIEND_EMAIL)
+      .get()
+  );
+  await assertSucceeds(
+    friendDb
+      .collection("shared_bills")
+      .doc(shareCode)
+      .collection("articles")
+      .where("allowedEmails", "array-contains", FRIEND_EMAIL)
+      .get()
+  );
+
+  // Listed recipient is STRICTLY read-only (cannot edit, add, hijack, or delete)
+  await assertFails(
+    friendDb.collection("shared_bills").doc(shareCode).update({ title: "Hijacked", updatedAt: 7020 })
+  );
+  await assertFails(
+    friendDb.collection("shared_bills").doc(shareCode).collection("bills").doc("b1").delete()
+  );
+  await assertFails(
+    friendDb.collection("shared_bills").doc(shareCode).collection("bills").doc("b2").set({
+      ownerId: "friend_uid",
+      allowedEmails,
+      title: "Injected",
+      category: "Suits",
+      createdAt: 7030,
+      userId: "friend_uid",
+    })
+  );
+
+  // Owner queries & revokes friend's email -> friend immediately loses access
+  await assertSucceeds(
+    aliceDb.collection("shared_bills").where("ownerId", "==", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("shared_bills").doc(shareCode).update({
+      allowedEmails: [],
+      updatedAt: 7040,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("shared_bills").doc(shareCode).collection("bills").doc("b1").update({
+      allowedEmails: [],
+      updatedAt: 7040,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("shared_bills").doc(shareCode).collection("articles").doc("a1").update({
+      allowedEmails: [],
+      updatedAt: 7040,
+    })
+  );
+
+  await assertFails(friendDb.collection("shared_bills").doc(shareCode).get());
+  await assertFails(friendDb.collection("shared_bills").doc(shareCode).collection("bills").doc("b1").get());
+  const revokedSnap = await assertSucceeds(
+    friendDb
+      .collection("shared_bills")
+      .doc(shareCode)
+      .collection("bills")
+      .where("allowedEmails", "array-contains", FRIEND_EMAIL)
+      .get()
+  );
+  if (revokedSnap.size !== 0) {
+    throw new Error(`Expected 0 revoked bills for friend, got ${revokedSnap.size}`);
+  }
+
+  // Owner cleans up
+  await assertSucceeds(
+    aliceDb.collection("shared_bills").doc(shareCode).collection("articles").doc("a1").delete()
+  );
+  await assertSucceeds(
+    aliceDb.collection("shared_bills").doc(shareCode).collection("bills").doc("b1").delete()
+  );
+  await assertSucceeds(aliceDb.collection("shared_bills").doc(shareCode).delete());
+});
+
+

@@ -29,8 +29,12 @@ data class SharedChecklist(
 data class SharedChecklistItem(
     @DocumentId val id: String = "",
     val title: String = "",
+    val partyName: String = "",
+    val price: String = "",
+    val purchase: String = "",
     val quantity: String = "",
     val category: String = "Supplies",
+    val tags: String = "",
     val notes: String = "",
     @get:PropertyName("isChecked")
     @PropertyName("isChecked")

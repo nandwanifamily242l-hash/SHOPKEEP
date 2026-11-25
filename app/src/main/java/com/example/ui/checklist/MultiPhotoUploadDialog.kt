@@ -48,6 +48,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.computeProfitPercentage
 import com.example.ui.components.ImageUtils
 
 data class DraftMultiPhoto(
@@ -64,14 +65,22 @@ fun MultiPhotoUploadDialog(
     availableCategories: List<String>,
     initialCategory: String,
     showQuantityField: Boolean = true,
+    showProfitPercentageField: Boolean = false,
     onAddMoreClick: () -> Unit,
     onRemovePhoto: (String) -> Unit,
-    onSaveAll: (baseTitle: String, quantity: String, category: String, notes: String) -> Unit,
-    onDismiss: () -> Unit
+    onSaveAll: (baseTitle: String, quantity: String, category: String, notes: String) -> Unit = { _, _, _, _ -> },
+    onDismiss: () -> Unit,
+    onSaveMetadata: ((ImageMetadataDraft) -> Unit)? = null
 ) {
     var baseTitle by remember { mutableStateOf("") }
+    var partyName by remember { mutableStateOf("") }
+    var price by remember { mutableStateOf("") }
+    var purchase by remember { mutableStateOf("") }
+    var profitPercentage by remember { mutableStateOf("") }
+    var profitEditedManually by remember { mutableStateOf(false) }
     var quantity by remember { mutableStateOf("") }
     var category by remember(initialCategory) { mutableStateOf(initialCategory) }
+    var tags by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
 
     AlertDialog(
@@ -86,7 +95,7 @@ fun MultiPhotoUploadDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -151,66 +160,74 @@ fun MultiPhotoUploadDialog(
                     Text("Add More Photos")
                 }
 
-                if (availableCategories.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        availableCategories.forEach { catOption ->
-                            FilterChip(
-                                selected = category.equals(catOption, ignoreCase = true),
-                                onClick = { category = catOption },
-                                label = { Text(catOption) }
-                            )
+                ImageMetadataFormFields(
+                    name = baseTitle,
+                    onNameChange = { baseTitle = it },
+                    partyName = partyName,
+                    onPartyNameChange = { partyName = it },
+                    price = price,
+                    onPriceChange = { newPrice ->
+                        price = newPrice
+                        if (showProfitPercentageField && !profitEditedManually) {
+                            profitPercentage = computeProfitPercentage(newPrice, purchase)
                         }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = category,
-                    onValueChange = { category = it },
-                    label = { Text("Category") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("multi_photo_category_input")
-                )
-
-                OutlinedTextField(
-                    value = baseTitle,
-                    onValueChange = { baseTitle = it },
-                    label = { Text("Label Prefix (optional, blank keeps photo names)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("multi_photo_title_input")
-                )
-
-                if (showQuantityField) {
-                    OutlinedTextField(
-                        value = quantity,
-                        onValueChange = { quantity = it },
-                        label = { Text("Quantity (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("Notes (optional)") },
-                    modifier = Modifier.fillMaxWidth()
+                    },
+                    purchase = purchase,
+                    onPurchaseChange = { newPurchase ->
+                        purchase = newPurchase
+                        if (showProfitPercentageField && !profitEditedManually) {
+                            profitPercentage = computeProfitPercentage(price, newPurchase)
+                        }
+                    },
+                    category = category,
+                    onCategoryChange = { category = it },
+                    tags = tags,
+                    onTagsChange = { tags = it },
+                    notes = notes,
+                    onNotesChange = { notes = it },
+                    availableCategories = availableCategories,
+                    nameLabel = "1. Name (optional, blank keeps photo names)",
+                    quantity = quantity,
+                    onQuantityChange = if (showQuantityField) {
+                        { quantity = it }
+                    } else {
+                        null
+                    },
+                    profitPercentage = profitPercentage,
+                    onProfitPercentageChange = if (showProfitPercentageField) {
+                        { newProfit ->
+                            profitPercentage = newProfit
+                            profitEditedManually = newProfit.isNotBlank() &&
+                                newProfit.trim() != computeProfitPercentage(price, purchase)
+                        }
+                    } else {
+                        null
+                    },
+                    nameTestTag = "multi_photo_title_input",
+                    categoryTestTag = "multi_photo_category_input"
                 )
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    onSaveAll(
-                        baseTitle,
-                        quantity,
-                        category.trim().ifBlank { initialCategory },
-                        notes
+                    val resolvedCategory = category.trim().ifBlank { initialCategory }
+                    val draft = ImageMetadataDraft(
+                        name = baseTitle,
+                        partyName = partyName,
+                        price = price,
+                        purchase = purchase,
+                        profitPercentage = profitPercentage,
+                        category = resolvedCategory,
+                        tags = tags,
+                        notes = notes,
+                        quantity = quantity
                     )
+                    if (onSaveMetadata != null) {
+                        onSaveMetadata(draft)
+                    } else {
+                        onSaveAll(baseTitle, quantity, resolvedCategory, notes)
+                    }
                 },
                 enabled = photos.isNotEmpty(),
                 modifier = Modifier.testTag("confirm_save_multi_photos_button")

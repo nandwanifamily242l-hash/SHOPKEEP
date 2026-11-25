@@ -67,6 +67,28 @@ service cloud.firestore {
         && data.userId == userId;
     }
 
+    function isValidBill(data, userId) {
+      return isValidNonEmptyString(data.title, 200)
+        && isValidNonEmptyString(data.category, 100)
+        && data.createdAt is int
+        && data.userId == userId;
+    }
+
+    function isValidBillArticle(data, userId, billId) {
+      return isValidNonEmptyString(data.title, 200)
+        && isValidNonEmptyString(data.category, 100)
+        && data.billId == billId
+        && data.createdAt is int
+        && data.userId == userId;
+    }
+
+    function isValidBillCategory(data, userId) {
+      return isValidNonEmptyString(data.name, 100)
+        && data.isHidden is bool
+        && data.createdAt is int
+        && data.userId == userId;
+    }
+
     function isPublicBoardEditable(shareId) {
       let board = get(/databases/$(database)/documents/shared_checklists/$(shareId)).data;
       return !('isPublicEditable' in board) || board.isPublicEditable == true;
@@ -89,6 +111,64 @@ service cloud.firestore {
       return isValidNonEmptyString(data.title, 200)
         && isValidNonEmptyString(data.category, 100)
         && data.isChecked is bool
+        && data.createdAt is int;
+    }
+
+    function isValidEmailList(val) {
+      return val is list
+        && val.size() <= 50
+        && (val.size() == 0 || val[0] is string);
+    }
+
+    function isVerifiedEmailAuthorized(data) {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && (
+          request.auth.token.email.lower() in data.allowedEmails
+          || request.auth.token.email in data.allowedEmails
+        );
+    }
+
+    function canReadSharedBillDoc(data) {
+      return isSignedIn() && (
+        (('ownerId' in data) && data.ownerId == request.auth.uid)
+        || isVerifiedEmailAuthorized(data)
+      );
+    }
+
+    function isOwnerOfSharedBillBoard(billShareId) {
+      let path = /databases/$(database)/documents/shared_bills/$(billShareId);
+      return isSignedIn()
+        && exists(path)
+        && get(path).data.ownerId == request.auth.uid;
+    }
+
+    function isValidSharedBillLink(data, billShareId) {
+      return isValidNonEmptyString(data.shareCode, 40)
+        && data.shareCode == billShareId
+        && isValidNonEmptyString(data.title, 120)
+        && data.ownerId == request.auth.uid
+        && isValidEmailList(data.allowedEmails)
+        && data.createdAt is int;
+    }
+
+    function isValidSharedBillEntry(data, uid) {
+      return data.ownerId == uid
+        && data.userId == uid
+        && isValidEmailList(data.allowedEmails)
+        && isValidNonEmptyString(data.title, 200)
+        && isValidNonEmptyString(data.category, 100)
+        && data.createdAt is int;
+    }
+
+    function isValidSharedBillArticleEntry(data, uid) {
+      return data.ownerId == uid
+        && data.userId == uid
+        && isValidEmailList(data.allowedEmails)
+        && isValidNonEmptyString(data.billId, 120)
+        && isValidNonEmptyString(data.title, 200)
+        && isValidNonEmptyString(data.category, 100)
         && data.createdAt is int;
     }
 
@@ -134,6 +214,24 @@ service cloud.firestore {
         allow create, update: if isOwner(userId) && isValidChecklistCategory(request.resource.data, userId);
         allow delete: if isOwner(userId);
       }
+
+      match /bills/{billId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidBill(request.resource.data, userId);
+        allow delete: if isOwner(userId);
+
+        match /articles/{articleId} {
+          allow read: if isOwner(userId);
+          allow create, update: if isOwner(userId) && isValidBillArticle(request.resource.data, userId, billId);
+          allow delete: if isOwner(userId);
+        }
+      }
+
+      match /bill_categories/{categoryId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidBillCategory(request.resource.data, userId);
+        allow delete: if isOwner(userId);
+      }
     }
 
     match /shared_checklists/{shareId} {
@@ -174,6 +272,32 @@ service cloud.firestore {
           );
         allow delete: if exists(/databases/$(database)/documents/shared_checklists/$(shareId))
           && isBoardMember(shareId);
+      }
+    }
+
+    match /shared_bills/{billShareId} {
+      allow get, list: if canReadSharedBillDoc(resource.data);
+      allow create: if isSignedIn()
+        && isValidSharedBillLink(request.resource.data, billShareId);
+      allow update: if isSignedIn()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && isValidSharedBillLink(request.resource.data, billShareId);
+      allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      match /bills/{billId} {
+        allow get, list: if canReadSharedBillDoc(resource.data);
+        allow create, update: if isOwnerOfSharedBillBoard(billShareId)
+          && isValidSharedBillEntry(request.resource.data, request.auth.uid);
+        allow delete: if isOwnerOfSharedBillBoard(billShareId);
+      }
+
+      match /articles/{articleId} {
+        allow get, list: if canReadSharedBillDoc(resource.data);
+        allow create, update: if isOwnerOfSharedBillBoard(billShareId)
+          && isValidSharedBillArticleEntry(request.resource.data, request.auth.uid);
+        allow delete: if isOwnerOfSharedBillBoard(billShareId);
       }
     }
 

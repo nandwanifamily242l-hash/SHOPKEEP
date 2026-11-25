@@ -50,6 +50,12 @@
                 <data
                     android:host="checklist"
                     android:scheme="homekeep" />
+                <data
+                    android:host="bills"
+                    android:scheme="shopkeep" />
+                <data
+                    android:host="bills"
+                    android:scheme="homekeep" />
             </intent-filter>
 
             <intent-filter>
@@ -63,6 +69,14 @@
                 <data
                     android:host="homekeep.app"
                     android:pathPrefix="/checklist/"
+                    android:scheme="https" />
+                <data
+                    android:host="shopkeep.app"
+                    android:pathPrefix="/bills/"
+                    android:scheme="https" />
+                <data
+                    android:host="homekeep.app"
+                    android:pathPrefix="/bills/"
                     android:scheme="https" />
             </intent-filter>
 

@@ -10,6 +10,7 @@ import {
   initializeFirestore,
   doc,
   getDoc,
+  getDocs,
   collection,
   onSnapshot,
   setDoc,
@@ -61,6 +62,7 @@ const viewCategoriesBtn = document.getElementById("viewCategoriesBtn");
 const viewAllGridBtn = document.getElementById("viewAllGridBtn");
 const densityStandardBtn = document.getElementById("densityStandardBtn");
 const densityCompactBtn = document.getElementById("densityCompactBtn");
+const categorySortSelect = document.getElementById("categorySortSelect");
 const addItemForm = document.getElementById("addItemForm");
 const itemPhotoInput = document.getElementById("itemPhotoInput");
 const attachPhotoBtn = document.getElementById("attachPhotoBtn");
@@ -71,8 +73,28 @@ const clearDraftPhotoBtn = document.getElementById("clearDraftPhotoBtn");
 const photoLightbox = document.getElementById("photoLightbox");
 const lightboxImg = document.getElementById("lightboxImg");
 const lightboxTitle = document.getElementById("lightboxTitle");
+const lightboxFields = document.getElementById("lightboxFields");
 const toggleLightboxBtn = document.getElementById("toggleLightboxBtn");
 const closeLightboxBtn = document.getElementById("closeLightboxBtn");
+const headerSubtitle = document.getElementById("headerSubtitle");
+const switchBoardDetails = document.getElementById("switchBoardDetails");
+const privateBillsAuthCard = document.getElementById("privateBillsAuthCard");
+const billsAuthBadge = document.getElementById("billsAuthBadge");
+const billsAuthTitle = document.getElementById("billsAuthTitle");
+const billsAuthDesc = document.getElementById("billsAuthDesc");
+const billsSignInBtn = document.getElementById("billsSignInBtn");
+const billsSwitchAccountBtn = document.getElementById("billsSwitchAccountBtn");
+const billsRetryBtn = document.getElementById("billsRetryBtn");
+const privateBillsSection = document.getElementById("privateBillsSection");
+const billsBoardTitle = document.getElementById("billsBoardTitle");
+const billsBoardMeta = document.getElementById("billsBoardMeta");
+const billsClubByPartyBtn = document.getElementById("billsClubByPartyBtn");
+const billsRefreshBtn = document.getElementById("billsRefreshBtn");
+const billsCategoryFilterBar = document.getElementById("billsCategoryFilterBar");
+const billsContainer = document.getElementById("billsContainer");
+const zoomOutBtn = document.getElementById("zoomOutBtn");
+const zoomResetBtn = document.getElementById("zoomResetBtn");
+const zoomInBtn = document.getElementById("zoomInBtn");
 const signInBtn = document.getElementById("signInBtn");
 const signOutBtn = document.getElementById("signOutBtn");
 const accessBadge = document.getElementById("accessBadge");
@@ -88,13 +110,23 @@ let unsubItems = null;
 let activeCode = null;
 let draftPhotos = [];
 let lightboxCurrentItemId = null;
+let lightboxScale = 1;
 let viewMode = "categories"; // "categories" | "all-grid"
 let gridDensity = "standard"; // "standard" | "compact"
 let selectedCategoryFilter = "ALL";
+let categorySortMode = loadCategorySortMode();
 let userSelectedBoardManually = false;
 let publicDirectoryBoards = [];
 let ownedBoards = [];
 let localKnownBoards = loadLocalBoards();
+
+let isPrivateBillsMode = false;
+let activeBillsCode = "";
+let currentBillsLink = null;
+let currentBillsList = [];
+let currentArticlesByBillId = new Map();
+let billsCategoryFilter = "All";
+let billsClubByParty = true;
 
 function normalizeShareCode(raw) {
   return String(raw || "")
@@ -292,6 +324,72 @@ if (boardSelect) {
   });
 }
 
+function loadCategorySortMode() {
+  try {
+    const saved = window.localStorage.getItem("shopkeep_cat_sort_v1");
+    if (["asc", "desc", "count", "pending", "board"].includes(saved)) return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return "asc";
+}
+
+function saveCategorySortMode(mode) {
+  try {
+    window.localStorage.setItem("shopkeep_cat_sort_v1", mode);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+if (categorySortSelect) {
+  categorySortSelect.value = categorySortMode;
+  categorySortSelect.addEventListener("change", () => {
+    categorySortMode = categorySortSelect.value || "asc";
+    saveCategorySortMode(categorySortMode);
+    if (hasItemsLoadedForBoard) renderItems(latestItemsList);
+  });
+}
+
+function compareCategoriesNatural(a, b) {
+  return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+}
+
+function sortCategoryNames(catNames, groupedMap) {
+  const boardCategories = Array.isArray(currentBoardData?.categories)
+    ? currentBoardData.categories.map((c) => String(c || "").trim().toLowerCase())
+    : [];
+  const list = [...catNames];
+  switch (categorySortMode) {
+    case "desc":
+      return list.sort((a, b) => compareCategoriesNatural(b, a));
+    case "count":
+      return list.sort((a, b) => {
+        const diff = (groupedMap.get(b)?.length || 0) - (groupedMap.get(a)?.length || 0);
+        return diff !== 0 ? diff : compareCategoriesNatural(a, b);
+      });
+    case "pending":
+      return list.sort((a, b) => {
+        const pendA = (groupedMap.get(a) || []).filter((it) => !isItemChecked(it)).length;
+        const pendB = (groupedMap.get(b) || []).filter((it) => !isItemChecked(it)).length;
+        const diff = pendB - pendA;
+        return diff !== 0 ? diff : compareCategoriesNatural(a, b);
+      });
+    case "board":
+      return list.sort((a, b) => {
+        const idxA = boardCategories.indexOf(a.trim().toLowerCase());
+        const idxB = boardCategories.indexOf(b.trim().toLowerCase());
+        const rankA = idxA >= 0 ? idxA : 999999;
+        const rankB = idxB >= 0 ? idxB : 999999;
+        if (rankA !== rankB) return rankA - rankB;
+        return compareCategoriesNatural(a, b);
+      });
+    case "asc":
+    default:
+      return list.sort((a, b) => compareCategoriesNatural(a, b));
+  }
+}
+
 function isItemChecked(item) {
   return Boolean(item && (item.isChecked === true || item.checked === true));
 }
@@ -440,25 +538,37 @@ function subscribeToOwnedBoards(uid) {
 
 onAuthStateChanged(auth, (user) => {
   currentUser = user;
+  if (isPrivateBillsMode && activeBillsCode) {
+    loadPrivateSharedBills(activeBillsCode);
+    return;
+  }
   subscribeToOwnedBoards(user ? user.uid : null);
   refreshAccessUi();
 });
 
-signInBtn.addEventListener("click", async () => {
+async function triggerGoogleSignIn(forceSelectAccount = false) {
   try {
-    await signInWithPopup(auth, provider);
+    const authProvider = new GoogleAuthProvider();
+    if (forceSelectAccount) {
+      authProvider.setCustomParameters({ prompt: "select_account" });
+    }
+    await signInWithPopup(auth, authProvider);
   } catch (err) {
     if (err && err.code === "auth/unauthorized-domain") {
       alert(
-        "To enable restricted Google Sign-In on " +
+        "To enable Google Sign-In on " +
           window.location.hostname +
           ", add this domain in Firebase Console -> Authentication -> Settings -> Authorized domains."
       );
-    } else {
+    } else if (err?.code !== "auth/popup-closed-by-user" && err?.code !== "auth/cancelled-popup-request") {
       alert("Sign-in error: " + (err?.message || "Please try again."));
     }
   }
-});
+}
+
+signInBtn.addEventListener("click", () => triggerGoogleSignIn(false));
+if (billsSignInBtn) billsSignInBtn.addEventListener("click", () => triggerGoogleSignIn(false));
+if (billsSwitchAccountBtn) billsSwitchAccountBtn.addEventListener("click", () => triggerGoogleSignIn(true));
 
 signOutBtn.addEventListener("click", () => signOut(auth));
 
@@ -489,6 +599,26 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
       if (photoLightbox && lightboxImg && lightboxTitle) {
         lightboxImg.src = img.src;
         lightboxTitle.textContent = item.title || "Photo Note";
+        if (lightboxFields) {
+          lightboxFields.innerHTML = "";
+          const fields = [
+            ["1. Name", item.title || ""],
+            ["2. Party Name", item.partyName || ""],
+            ["3. Price", item.price || ""],
+            ["4. Purchase", item.purchase || ""],
+            ["5. Category", item.category || ""],
+            ["6. Tags", item.tags || ""],
+            ["7. Notes", item.notes || ""]
+          ].filter((entry) => String(entry[1] || "").trim() !== "");
+          fields.forEach(([label, val]) => {
+            const row = document.createElement("div");
+            const strong = document.createElement("strong");
+            strong.textContent = `${label}: `;
+            row.appendChild(strong);
+            row.appendChild(document.createTextNode(String(val)));
+            lightboxFields.appendChild(row);
+          });
+        }
         lightboxCurrentItemId = item.id;
         if (toggleLightboxBtn) {
           if (canToggleChecklist()) {
@@ -539,12 +669,27 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
 
     const footer = document.createElement("div");
     footer.className = "photo-note-footer";
+    const infoWrap = document.createElement("div");
+    infoWrap.className = "photo-note-info";
     const titleSpan = document.createElement("span");
     titleSpan.className = "photo-note-title";
-    titleSpan.textContent = item.quantity
-      ? `${item.title || "Photo Note"} • ${item.quantity}`
-      : (item.title || "Photo Note");
-    footer.appendChild(titleSpan);
+    titleSpan.textContent = item.title || "Photo Note";
+    infoWrap.appendChild(titleSpan);
+
+    const metaParts = [];
+    if (item.partyName) metaParts.push(String(item.partyName).trim());
+    if (item.price) metaParts.push(`Price: ${String(item.price).trim()}`);
+    if (item.purchase) metaParts.push(`Pur: ${String(item.purchase).trim()}`);
+    if (item.quantity) metaParts.push(String(item.quantity).trim());
+    if (item.tags) metaParts.push(`#${String(item.tags).trim()}`);
+    if (item.notes) metaParts.push(String(item.notes).trim());
+    if (metaParts.length > 0) {
+      const subSpan = document.createElement("span");
+      subSpan.className = "photo-note-sub";
+      subSpan.textContent = metaParts.join(" • ");
+      infoWrap.appendChild(subSpan);
+    }
+    footer.appendChild(infoWrap);
 
     if (canManage) {
       const delBtn = document.createElement("button");
@@ -717,7 +862,7 @@ function renderItems(snapOrArray) {
   const canToggle = canToggleChecklist();
   const canManage = canManageStock();
   categoriesContainer.innerHTML = "";
-  const sortedCats = Array.from(grouped.keys()).sort((a, b) => a.localeCompare(b));
+  const sortedCats = sortCategoryNames(Array.from(grouped.keys()), grouped);
   renderCategoryFilterChips(sortedCats);
 
   if (sortedCats.length === 0) {
@@ -1128,6 +1273,56 @@ if (clearDraftPhotoBtn) {
   });
 }
 
+function setLightboxScale(nextScale) {
+  lightboxScale = Math.min(4, Math.max(1, Number(nextScale) || 1));
+  if (lightboxImg) {
+    lightboxImg.style.transform = `scale(${lightboxScale})`;
+    lightboxImg.classList.toggle("zoomed", lightboxScale > 1.05);
+  }
+  if (zoomResetBtn) {
+    zoomResetBtn.textContent = lightboxScale === 1 ? "1x" : `${lightboxScale.toFixed(1).replace(/\.0$/, "")}x`;
+  }
+}
+
+function closeLightbox() {
+  lightboxCurrentItemId = null;
+  setLightboxScale(1);
+  if (photoLightbox) photoLightbox.classList.add("hidden");
+}
+
+function openLightboxPreview({ src, title, fields = [], showMarkButton = false }) {
+  if (!photoLightbox || !lightboxImg || !lightboxTitle) return;
+  setLightboxScale(1);
+  lightboxImg.src = src;
+  lightboxTitle.textContent = title || "Photo Preview";
+  if (lightboxFields) {
+    lightboxFields.innerHTML = "";
+    fields
+      .filter((entry) => String(entry[1] || "").trim() !== "")
+      .forEach(([label, val]) => {
+        const row = document.createElement("div");
+        const strong = document.createElement("strong");
+        strong.textContent = `${label}: `;
+        row.appendChild(strong);
+        row.appendChild(document.createTextNode(String(val)));
+        lightboxFields.appendChild(row);
+      });
+  }
+  if (toggleLightboxBtn && !showMarkButton) {
+    toggleLightboxBtn.classList.add("hidden");
+  }
+  photoLightbox.classList.remove("hidden");
+}
+
+if (zoomInBtn) zoomInBtn.addEventListener("click", () => setLightboxScale(lightboxScale + 0.5));
+if (zoomOutBtn) zoomOutBtn.addEventListener("click", () => setLightboxScale(lightboxScale - 0.5));
+if (zoomResetBtn) zoomResetBtn.addEventListener("click", () => setLightboxScale(1));
+if (lightboxImg) {
+  lightboxImg.addEventListener("click", () => {
+    setLightboxScale(lightboxScale > 1.1 ? 1 : 2.2);
+  });
+}
+
 if (toggleLightboxBtn && photoLightbox) {
   toggleLightboxBtn.addEventListener("click", async () => {
     if (!canToggleChecklist() || !activeCode || !lightboxCurrentItemId) return;
@@ -1155,15 +1350,9 @@ if (toggleLightboxBtn && photoLightbox) {
 }
 
 if (closeLightboxBtn && photoLightbox) {
-  closeLightboxBtn.addEventListener("click", () => {
-    lightboxCurrentItemId = null;
-    photoLightbox.classList.add("hidden");
-  });
+  closeLightboxBtn.addEventListener("click", closeLightbox);
   photoLightbox.addEventListener("click", (e) => {
-    if (e.target === photoLightbox) {
-      lightboxCurrentItemId = null;
-      photoLightbox.classList.add("hidden");
-    }
+    if (e.target === photoLightbox) closeLightbox();
   });
 }
 
@@ -1171,8 +1360,13 @@ addItemForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!canManageStock() || !activeCode) return;
   const rawTitle = document.getElementById("itemTitleInput").value.trim();
+  const partyName = (document.getElementById("itemPartyInput")?.value || "").trim();
+  const price = (document.getElementById("itemPriceInput")?.value || "").trim();
+  const purchase = (document.getElementById("itemPurchaseInput")?.value || "").trim();
   const quantity = document.getElementById("itemQtyInput").value.trim();
   const category = document.getElementById("itemCatInput").value.trim() || "Supplies";
+  const tags = (document.getElementById("itemTagsInput")?.value || "").trim();
+  const notes = (document.getElementById("itemNotesInput")?.value || "").trim();
   if (!rawTitle && draftPhotos.length === 0) return;
 
   const baseTime = Date.now();
@@ -1185,9 +1379,13 @@ addItemForm.addEventListener("submit", async (e) => {
           : (draftPhotos[i].name || (draftPhotos.length === 1 ? "Photo Note" : `Photo Note ${i + 1}`));
         await setDoc(doc(db, "shared_checklists", activeCode, "items", id), {
           title: resolvedTitle,
+          partyName,
+          price,
+          purchase,
           quantity,
           category,
-          notes: "",
+          tags,
+          notes,
           isChecked: false,
           imageBase64: draftPhotos[i].base64,
           addedByUid: currentUser ? currentUser.uid : "public",
@@ -1200,9 +1398,13 @@ addItemForm.addEventListener("submit", async (e) => {
       const id = crypto.randomUUID ? crypto.randomUUID() : `item_${baseTime}_${Math.random().toString(36).slice(2, 8)}`;
       await setDoc(doc(db, "shared_checklists", activeCode, "items", id), {
         title: rawTitle,
+        partyName,
+        price,
+        purchase,
         quantity,
         category,
-        notes: "",
+        tags,
+        notes,
         isChecked: false,
         imageBase64: "",
         addedByUid: currentUser ? currentUser.uid : "public",
@@ -1211,8 +1413,10 @@ addItemForm.addEventListener("submit", async (e) => {
         updatedAt: baseTime
       });
     }
-    document.getElementById("itemTitleInput").value = "";
-    document.getElementById("itemQtyInput").value = "";
+    ["itemTitleInput", "itemPartyInput", "itemPriceInput", "itemPurchaseInput", "itemTagsInput", "itemNotesInput", "itemQtyInput"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.value = "";
+    });
     draftPhotos = [];
     if (itemPhotoInput) itemPhotoInput.value = "";
     if (draftPhotoPreview) draftPhotoPreview.classList.add("hidden");
@@ -1233,19 +1437,531 @@ function extractInitialShareCodeFromUrl() {
   return "";
 }
 
+function extractInitialBillsCodeFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  let direct = normalizeShareCode(params.get("bills") || params.get("billShare") || "");
+  if (!direct) {
+    for (const [k, v] of params.entries()) {
+      const lowerKey = String(k || "").toLowerCase();
+      if (lowerKey === "bills" || lowerKey === "billshare") {
+        direct = normalizeShareCode(v);
+        if (direct) break;
+      }
+    }
+  }
+  if (direct) return direct;
+
+  const pathMatch = window.location.pathname.match(/\/bills\/([^/?#]+)/i);
+  if (pathMatch && pathMatch[1]) {
+    const seg = normalizeShareCode(pathMatch[1]);
+    if (seg) return seg;
+  }
+
+  const hashMatch = String(window.location.hash || "").match(/(?:bills|billShare)=([^&#]+)/i);
+  if (hashMatch && hashMatch[1]) {
+    const seg = normalizeShareCode(decodeURIComponent(hashMatch[1]));
+    if (seg) return seg;
+  }
+  return "";
+}
+
+function parseAmountNumber(raw) {
+  const cleaned = String(raw || "").replace(/[^0-9.-]/g, "").trim();
+  if (!cleaned) return null;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : null;
+}
+
+function computeProfitPercentage(price, purchase) {
+  const sell = parseAmountNumber(price);
+  const cost = parseAmountNumber(purchase);
+  if (sell === null || cost === null || cost <= 0) return "";
+  const pct = ((sell - cost) / cost) * 100;
+  const rounded = Math.round(pct * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+}
+
+function resolveDisplayProfitPercentage(explicitProfit, price, purchase) {
+  const trimmed = String(explicitProfit || "").trim();
+  if (trimmed) return trimmed.endsWith("%") ? trimmed : `${trimmed}%`;
+  return computeProfitPercentage(price, purchase);
+}
+
+function resolveBillPhotoSrc(base64OrUrl) {
+  const raw = String(base64OrUrl || "").trim();
+  if (!raw) return "";
+  if (raw.startsWith("data:") || raw.startsWith("http://") || raw.startsWith("https://")) return raw;
+  return `data:image/jpeg;base64,${raw}`;
+}
+
+function showBillsAuthState({ badgeText, isDenied = false, title, desc, showSignIn = false, showSwitch = false, showRetry = false }) {
+  if (privateBillsSection) privateBillsSection.classList.add("hidden");
+  if (privateBillsAuthCard) privateBillsAuthCard.classList.remove("hidden");
+  if (billsAuthBadge) {
+    billsAuthBadge.textContent = badgeText;
+    billsAuthBadge.classList.toggle("denied", Boolean(isDenied));
+  }
+  if (billsAuthTitle) billsAuthTitle.textContent = title;
+  if (billsAuthDesc) billsAuthDesc.textContent = desc;
+  if (billsSignInBtn) billsSignInBtn.classList.toggle("hidden", !showSignIn);
+  if (billsSwitchAccountBtn) billsSwitchAccountBtn.classList.toggle("hidden", !showSwitch);
+  if (billsRetryBtn) billsRetryBtn.classList.toggle("hidden", !showRetry);
+}
+
+function renderSharedBillsCategoryChips() {
+  if (!billsCategoryFilterBar) return;
+  const cats = Array.from(
+    new Set(
+      currentBillsList
+        .map((b) => String(b.category || "Suits").trim() || "Suits")
+        .filter(Boolean)
+    )
+  ).sort((a, b) => a.localeCompare(b));
+
+  if (cats.length <= 1) {
+    billsCategoryFilterBar.classList.add("hidden");
+    billsCategoryFilterBar.innerHTML = "";
+    billsCategoryFilter = "All";
+    return;
+  }
+  if (billsCategoryFilter !== "All" && !cats.includes(billsCategoryFilter)) {
+    billsCategoryFilter = "All";
+  }
+
+  billsCategoryFilterBar.classList.remove("hidden");
+  billsCategoryFilterBar.innerHTML = "";
+
+  const allChip = document.createElement("button");
+  allChip.type = "button";
+  allChip.className = `cat-chip ${billsCategoryFilter === "All" ? "active" : ""}`;
+  allChip.textContent = `All (${currentBillsList.length})`;
+  allChip.addEventListener("click", () => {
+    billsCategoryFilter = "All";
+    renderSharedBills();
+  });
+  billsCategoryFilterBar.appendChild(allChip);
+
+  cats.forEach((cat) => {
+    const count = currentBillsList.filter((b) => (String(b.category || "Suits").trim() || "Suits") === cat).length;
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = `cat-chip ${billsCategoryFilter === cat ? "active" : ""}`;
+    chip.textContent = `${cat} (${count})`;
+    chip.addEventListener("click", () => {
+      billsCategoryFilter = cat;
+      renderSharedBills();
+    });
+    billsCategoryFilterBar.appendChild(chip);
+  });
+}
+
+function buildSharedBillCard(bill) {
+  const articles = currentArticlesByBillId.get(bill.id) || [];
+  const card = document.createElement("article");
+  card.className = `bill-card ${articles.length === 0 ? "no-articles" : ""}`;
+
+  const mainCol = document.createElement("div");
+  mainCol.className = "bill-main-col";
+
+  const pillsRow = document.createElement("div");
+  pillsRow.className = "bill-pills-row";
+  const catPill = document.createElement("span");
+  catPill.className = "bill-pill";
+  catPill.textContent = String(bill.category || "Suits").trim() || "Suits";
+  pillsRow.appendChild(catPill);
+
+  if (String(bill.partyName || "").trim()) {
+    const partyPill = document.createElement("span");
+    partyPill.className = "bill-pill party";
+    partyPill.textContent = String(bill.partyName).trim();
+    pillsRow.appendChild(partyPill);
+  }
+  if (String(bill.totalAmount || "").trim()) {
+    const amtPill = document.createElement("span");
+    amtPill.className = "bill-pill amount";
+    amtPill.textContent = `₹${String(bill.totalAmount).trim()}`;
+    pillsRow.appendChild(amtPill);
+  }
+  mainCol.appendChild(pillsRow);
+
+  const titleEl = document.createElement("h3");
+  titleEl.className = "bill-title";
+  titleEl.textContent = String(bill.title || bill.partyName || "Shop Bill").trim();
+  mainCol.appendChild(titleEl);
+
+  const details = [];
+  if (bill.billNumber) details.push(`Bill #${bill.billNumber}`);
+  if (bill.billDate) details.push(bill.billDate);
+  if (bill.tags) details.push(`#${bill.tags}`);
+  if (bill.notes) details.push(bill.notes);
+  if (details.length > 0) {
+    const metaEl = document.createElement("div");
+    metaEl.className = "bill-meta-line";
+    metaEl.textContent = details.join(" • ");
+    mainCol.appendChild(metaEl);
+  }
+
+  const billSrc = resolveBillPhotoSrc(bill.billImageBase64);
+  if (billSrc) {
+    const photoWrap = document.createElement("div");
+    photoWrap.className = "bill-photo-wrap";
+    const img = document.createElement("img");
+    img.src = billSrc;
+    img.alt = titleEl.textContent;
+    img.loading = "lazy";
+    photoWrap.appendChild(img);
+
+    const hint = document.createElement("span");
+    hint.className = "bill-zoom-hint";
+    hint.textContent = "Tap to zoom";
+    photoWrap.appendChild(hint);
+
+    photoWrap.addEventListener("click", () => {
+      openLightboxPreview({
+        src: billSrc,
+        title: titleEl.textContent,
+        fields: [
+          ["Category", bill.category || "Suits"],
+          ["Party", bill.partyName || ""],
+          ["Bill No", bill.billNumber || ""],
+          ["Date", bill.billDate || ""],
+          ["Total", bill.totalAmount ? `₹${bill.totalAmount}` : ""],
+          ["Tags", bill.tags || ""],
+          ["Notes", bill.notes || ""]
+        ],
+        showMarkButton: false
+      });
+    });
+    mainCol.appendChild(photoWrap);
+  }
+
+  card.appendChild(mainCol);
+
+  if (articles.length > 0) {
+    const articlesCol = document.createElement("div");
+    articlesCol.className = "bill-articles-col";
+
+    const heading = document.createElement("div");
+    heading.className = "bill-articles-heading";
+    heading.textContent = `Articles (${articles.length})`;
+    articlesCol.appendChild(heading);
+
+    const rail = document.createElement("div");
+    rail.className = "bill-articles-rail";
+
+    articles.forEach((art, idx) => {
+      const artSrc = resolveBillPhotoSrc(art.imageBase64);
+      const profit = resolveDisplayProfitPercentage(art.profitPercentage, art.price, art.purchase);
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "bill-article-chip";
+
+      if (artSrc) {
+        const thumb = document.createElement("img");
+        thumb.src = artSrc;
+        thumb.alt = art.title || `Article ${idx + 1}`;
+        thumb.loading = "lazy";
+        chip.appendChild(thumb);
+      }
+
+      const info = document.createElement("div");
+      info.className = "bill-article-info";
+
+      const artTitle = document.createElement("span");
+      artTitle.className = "bill-article-title";
+      artTitle.textContent = art.title || `Article ${idx + 1}`;
+      info.appendChild(artTitle);
+
+      const subParts = [];
+      if (art.quantity) subParts.push(`Qty: ${art.quantity}`);
+      if (art.price) subParts.push(`Price: ${art.price}`);
+      if (art.purchase) subParts.push(`Pur: ${art.purchase}`);
+      if (subParts.length > 0) {
+        const sub = document.createElement("span");
+        sub.className = "bill-article-sub";
+        sub.textContent = subParts.join(" • ");
+        info.appendChild(sub);
+      }
+
+      if (profit) {
+        const profEl = document.createElement("span");
+        profEl.className = "bill-article-profit";
+        profEl.textContent = `Profit: ${profit}`;
+        info.appendChild(profEl);
+      }
+
+      chip.appendChild(info);
+      chip.addEventListener("click", () => {
+        if (!artSrc) return;
+        openLightboxPreview({
+          src: artSrc,
+          title: art.title || `Article ${idx + 1}`,
+          fields: [
+            ["1. Name", art.title || ""],
+            ["2. Party Name", art.partyName || bill.partyName || ""],
+            ["Qty", art.quantity || ""],
+            ["3. Price", art.price || ""],
+            ["4. Purchase", art.purchase || ""],
+            ["Profit %", profit],
+            ["5. Category", art.category || bill.category || ""],
+            ["6. Tags", art.tags || ""],
+            ["7. Notes", art.notes || ""]
+          ],
+          showMarkButton: false
+        });
+      });
+      rail.appendChild(chip);
+    });
+
+    articlesCol.appendChild(rail);
+    card.appendChild(articlesCol);
+  }
+
+  return card;
+}
+
+function renderSharedBills() {
+  if (!billsContainer) return;
+  renderSharedBillsCategoryChips();
+
+  const totalArticles = Array.from(currentArticlesByBillId.values()).reduce((sum, list) => sum + list.length, 0);
+  if (billsBoardTitle) {
+    billsBoardTitle.textContent = (currentBillsLink && currentBillsLink.title) || "Shared Bills";
+  }
+  if (billsBoardMeta) {
+    const ownerLabel = (currentBillsLink && (currentBillsLink.ownerName || currentBillsLink.ownerEmail)) || "Shop Owner";
+    billsBoardMeta.textContent = `${currentBillsList.length} bills • ${totalArticles} articles • Shared by ${ownerLabel} • Read-only`;
+  }
+  if (billsClubByPartyBtn) {
+    billsClubByPartyBtn.classList.toggle("active", billsClubByParty);
+    billsClubByPartyBtn.textContent = `Club by Party: ${billsClubByParty ? "ON" : "OFF"}`;
+  }
+
+  const visibleBills = billsCategoryFilter === "All"
+    ? currentBillsList
+    : currentBillsList.filter((b) => (String(b.category || "Suits").trim() || "Suits") === billsCategoryFilter);
+
+  billsContainer.innerHTML = "";
+  if (visibleBills.length === 0) {
+    billsContainer.innerHTML = '<p class="subtitle">No bills match the selected category.</p>';
+    return;
+  }
+
+  if (billsClubByParty) {
+    const grouped = new Map();
+    visibleBills.forEach((b) => {
+      const party = String(b.partyName || "").trim() || "Unassigned Party";
+      if (!grouped.has(party)) grouped.set(party, []);
+      grouped.get(party).push(b);
+    });
+
+    const sortedParties = Array.from(grouped.keys()).sort((a, b) => {
+      if (a === "Unassigned Party") return 1;
+      if (b === "Unassigned Party") return -1;
+      return a.localeCompare(b, undefined, { sensitivity: "base" });
+    });
+
+    sortedParties.forEach((party) => {
+      const groupList = grouped.get(party) || [];
+      const groupEl = document.createElement("div");
+      groupEl.className = "party-club-group";
+
+      const header = document.createElement("div");
+      header.className = "party-club-header";
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "party-club-name";
+      nameSpan.textContent = party;
+      const countSpan = document.createElement("span");
+      countSpan.className = "party-club-count";
+      countSpan.textContent = `${groupList.length} bill${groupList.length === 1 ? "" : "s"}`;
+      header.appendChild(nameSpan);
+      header.appendChild(countSpan);
+      groupEl.appendChild(header);
+
+      groupList.forEach((bill) => groupEl.appendChild(buildSharedBillCard(bill)));
+      billsContainer.appendChild(groupEl);
+    });
+  } else {
+    visibleBills.forEach((bill) => billsContainer.appendChild(buildSharedBillCard(bill)));
+  }
+}
+
+async function loadPrivateSharedBills(code) {
+  if (!code) return;
+  if (boardSwitcherCard) boardSwitcherCard.classList.add("hidden");
+  if (boardSection) boardSection.classList.add("hidden");
+  if (emptyState) emptyState.classList.add("hidden");
+  if (switchBoardDetails) switchBoardDetails.classList.add("hidden");
+  if (signInBtn) signInBtn.classList.add("hidden");
+
+  if (!currentUser) {
+    if (signOutBtn) signOutBtn.classList.add("hidden");
+    if (accessBadge) {
+      accessBadge.textContent = "Private Google Email Access";
+      accessBadge.classList.add("restricted");
+    }
+    showBillsAuthState({
+      badgeText: `Private Bills Link • ${code}`,
+      title: "Sign in with Google to View Bills",
+      desc: "Only Google email addresses explicitly allowed by the shop owner can open this Bills link.",
+      showSignIn: true,
+      showSwitch: false,
+      showRetry: false
+    });
+    return;
+  }
+
+  const userEmail = String(currentUser.email || "").trim().toLowerCase();
+  if (signOutBtn) signOutBtn.classList.remove("hidden");
+  if (accessBadge) {
+    accessBadge.textContent = userEmail || currentUser.displayName || "Signed In";
+    accessBadge.classList.remove("restricted");
+  }
+
+  if (!userEmail || currentUser.emailVerified === false) {
+    showBillsAuthState({
+      badgeText: `Unverified Account • ${userEmail || "No Email"}`,
+      isDenied: true,
+      title: "Verified Google Email Required",
+      desc: "Please sign in with a verified Google account whose email address was added by the shop owner.",
+      showSignIn: false,
+      showSwitch: true,
+      showRetry: false
+    });
+    return;
+  }
+
+  showBillsAuthState({
+    badgeText: `Verifying ${userEmail}...`,
+    title: "Checking Access...",
+    desc: "Confirming your email authorization and loading shared bills.",
+    showSignIn: false,
+    showSwitch: false,
+    showRetry: false
+  });
+
+  try {
+    const linkRef = doc(db, "shared_bills", code);
+    const linkSnap = await getDoc(linkRef);
+    if (!linkSnap.exists()) {
+      showBillsAuthState({
+        badgeText: `Not Found • ${code}`,
+        isDenied: true,
+        title: "Shared Bills Link Not Found",
+        desc: "This Bills link may have been deleted or revoked by the shop owner.",
+        showSignIn: false,
+        showSwitch: true,
+        showRetry: true
+      });
+      return;
+    }
+
+    const linkData = { id: linkSnap.id, ...linkSnap.data() };
+    const isOwner = linkData.ownerId === currentUser.uid;
+    const billsQuery = isOwner
+      ? query(collection(db, "shared_bills", code, "bills"), where("ownerId", "==", currentUser.uid))
+      : query(collection(db, "shared_bills", code, "bills"), where("allowedEmails", "array-contains", userEmail));
+    const articlesQuery = isOwner
+      ? query(collection(db, "shared_bills", code, "articles"), where("ownerId", "==", currentUser.uid))
+      : query(collection(db, "shared_bills", code, "articles"), where("allowedEmails", "array-contains", userEmail));
+
+    const [billsSnap, articlesSnap] = await Promise.all([getDocs(billsQuery), getDocs(articlesQuery)]);
+    const bills = [];
+    billsSnap.forEach((docSnap) => bills.push({ id: docSnap.id, ...docSnap.data() }));
+    bills.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+
+    const articlesMap = new Map();
+    articlesSnap.forEach((docSnap) => {
+      const art = { id: docSnap.id, ...docSnap.data() };
+      const bId = String(art.billId || "").trim();
+      if (!bId) return;
+      if (!articlesMap.has(bId)) articlesMap.set(bId, []);
+      articlesMap.get(bId).push(art);
+    });
+    articlesMap.forEach((list) => {
+      list.sort((a, b) => {
+        const orderA = Number(a.sortOrder) > 0 ? Number(a.sortOrder) : Number.MAX_SAFE_INTEGER;
+        const orderB = Number(b.sortOrder) > 0 ? Number(b.sortOrder) : Number.MAX_SAFE_INTEGER;
+        if (orderA !== orderB) return orderA - orderB;
+        return toMillis(a.createdAt) - toMillis(b.createdAt);
+      });
+    });
+
+    currentBillsLink = linkData;
+    currentBillsList = bills;
+    currentArticlesByBillId = articlesMap;
+
+    if (privateBillsAuthCard) privateBillsAuthCard.classList.add("hidden");
+    if (privateBillsSection) privateBillsSection.classList.remove("hidden");
+    renderSharedBills();
+  } catch (err) {
+    const codeStr = String(err?.code || "").toLowerCase();
+    if (codeStr.includes("permission-denied")) {
+      showBillsAuthState({
+        badgeText: `Access Denied for ${userEmail}`,
+        isDenied: true,
+        title: `Access Denied for ${userEmail}`,
+        desc: "Your Google email is not on the allowed list for this Bills link. Ask the shop owner to add your email, or switch to an invited Google account.",
+        showSignIn: false,
+        showSwitch: true,
+        showRetry: false
+      });
+    } else {
+      showBillsAuthState({
+        badgeText: "Connection Issue",
+        isDenied: true,
+        title: "Unable to Load Shared Bills",
+        desc: err?.message || "Check your internet connection and tap Retry.",
+        showSignIn: false,
+        showSwitch: true,
+        showRetry: true
+      });
+    }
+  }
+}
+
+if (billsClubByPartyBtn) {
+  billsClubByPartyBtn.addEventListener("click", () => {
+    billsClubByParty = !billsClubByParty;
+    renderSharedBills();
+  });
+}
+if (billsRefreshBtn) {
+  billsRefreshBtn.addEventListener("click", () => {
+    if (activeBillsCode) loadPrivateSharedBills(activeBillsCode);
+  });
+}
+if (billsRetryBtn) {
+  billsRetryBtn.addEventListener("click", () => {
+    if (activeBillsCode) loadPrivateSharedBills(activeBillsCode);
+  });
+}
+
 window.addEventListener("error", (event) => {
+  if (isPrivateBillsMode) return;
   if (emptyDesc && !activeCode) {
     emptyTitle.textContent = "Script Error";
     emptyDesc.textContent = event?.message || "Unexpected error loading ShopKeep Live.";
   }
 });
 
-const initialCode = extractInitialShareCodeFromUrl();
-renderBoardSwitcher();
-if (initialCode) {
-  userSelectedBoardManually = true;
-  openBoard(initialCode);
-  subscribeToPublicDirectory(false);
+const initialBillsCode = extractInitialBillsCodeFromUrl();
+if (initialBillsCode) {
+  isPrivateBillsMode = true;
+  activeBillsCode = initialBillsCode;
+  if (headerSubtitle) {
+    headerSubtitle.textContent = "Private email-restricted Bills viewer — read-only";
+  }
+  document.title = "ShopKeep Shared Bills";
+  loadPrivateSharedBills(initialBillsCode);
 } else {
-  subscribeToPublicDirectory(true);
+  const initialCode = extractInitialShareCodeFromUrl();
+  renderBoardSwitcher();
+  if (initialCode) {
+    userSelectedBoardManually = true;
+    openBoard(initialCode);
+    subscribeToPublicDirectory(false);
+  } else {
+    subscribeToPublicDirectory(true);
+  }
 }

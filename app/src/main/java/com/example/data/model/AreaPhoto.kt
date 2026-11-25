@@ -9,7 +9,11 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 data class AreaPhoto(
     @DocumentId val id: String = "",
     val title: String = "",
+    val partyName: String = "",
+    val price: String = "",
+    val purchase: String = "",
     val category: String = "Display Shelves",
+    val tags: String = "",
     val notes: String = "",
     val imageUri: String = "",
     val imageBase64: String = "",

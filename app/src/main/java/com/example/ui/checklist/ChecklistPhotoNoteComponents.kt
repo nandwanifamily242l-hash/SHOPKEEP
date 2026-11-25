@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Check
@@ -93,7 +95,11 @@ fun ChecklistPhotoNoteCard(
     onPreviewPhoto: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    partyName: String = "",
+    price: String = "",
+    purchase: String = "",
+    tags: String = ""
 ) {
     val bitmap = remember(imageBase64) {
         ImageUtils.decodeBitmapFromBase64(imageBase64)
@@ -233,13 +239,20 @@ fun ChecklistPhotoNoteCard(
                             MaterialTheme.colorScheme.onSurface
                         }
                     )
-                    val subtitle = listOf(quantity, notes).filter { it.isNotBlank() }.joinToString(" • ")
+                    val subtitle = buildCompactPhotoSubtitle(
+                        partyName = partyName,
+                        price = price,
+                        purchase = purchase,
+                        tags = tags,
+                        quantity = quantity,
+                        notes = notes
+                    )
                     if (subtitle.isNotBlank()) {
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -280,7 +293,12 @@ fun ChecklistPhotoNotePreviewDialog(
     bitmap: Bitmap,
     onToggleSelect: () -> Unit,
     onOpenEditor: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    partyName: String = "",
+    price: String = "",
+    purchase: String = "",
+    category: String = "",
+    tags: String = ""
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -291,11 +309,17 @@ fun ChecklistPhotoNotePreviewDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 440.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 320.dp)
+                        .heightIn(max = 260.dp)
                         .clip(RoundedCornerShape(14.dp))
                 ) {
                     Image(
@@ -326,14 +350,16 @@ fun ChecklistPhotoNotePreviewDialog(
                         }
                     }
                 }
-                val meta = listOf(quantity, notes).filter { it.isNotBlank() }.joinToString(" • ")
-                if (meta.isNotBlank()) {
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                ImageMetadataDetailCard(
+                    name = title,
+                    partyName = partyName,
+                    price = price,
+                    purchase = purchase,
+                    category = category,
+                    tags = tags,
+                    notes = notes,
+                    quantity = quantity
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)

@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.GridView
@@ -66,7 +67,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -74,6 +77,7 @@ import com.example.data.repository.TaskRepository
 import com.example.ui.ai.ShopAiAssistantDialog
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
+import com.example.ui.bills.BillsScreen
 import com.example.ui.checklist.ChecklistScreen
 import com.example.ui.components.ShareUtils
 import com.example.ui.habits.HabitsScreen
@@ -91,6 +95,7 @@ import kotlinx.coroutines.launch
 enum class ShopDestination(val title: String) {
     HOME("Shop"),
     CHECKLIST("Checklist"),
+    BILLS("Bills"),
     TASKS("Tasks"),
     PHOTOS("Photos"),
     ROUTINES("Routines"),
@@ -138,6 +143,7 @@ private object CrashRecorder {
 class MainActivity : ComponentActivity() {
 
     private var deepLinkParam by mutableStateOf<String?>(null)
+    private var billDeepLinkParam by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -148,7 +154,8 @@ class MainActivity : ComponentActivity() {
         // Step 1: Configure App Check before UI or any Firebase calls
         configureAppCheck(this, intent)
 
-        deepLinkParam = extractShareParam(intent)
+        billDeepLinkParam = extractBillShareParam(intent)
+        deepLinkParam = if (billDeepLinkParam == null) extractShareParam(intent) else null
         val previousCrash = CrashRecorder.consumeLastCrash(this)
 
         setContent {
@@ -156,8 +163,10 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     ShopKeepAppRoot(
                         incomingShareCode = deepLinkParam,
+                        incomingBillShareCode = billDeepLinkParam,
                         previousCrashTrace = previousCrash,
-                        onConsumedDeepLink = { deepLinkParam = null }
+                        onConsumedDeepLink = { deepLinkParam = null },
+                        onConsumedBillDeepLink = { billDeepLinkParam = null }
                     )
                 }
             }
@@ -167,7 +176,42 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        deepLinkParam = extractShareParam(intent)
+        val billCode = extractBillShareParam(intent)
+        if (billCode != null) {
+            billDeepLinkParam = billCode
+        } else {
+            deepLinkParam = extractShareParam(intent)
+        }
+    }
+
+    private fun extractBillShareParam(intent: Intent?): String? {
+        val data = intent?.data ?: return null
+        val directQuery = data.getQueryParameter("bills") ?: data.getQueryParameter("billShare")
+        if (!directQuery.isNullOrBlank()) return directQuery.trim()
+        data.queryParameterNames.forEach { key ->
+            if (key.equals("bills", ignoreCase = true) || key.equals("billShare", ignoreCase = true)) {
+                val value = data.getQueryParameter(key)
+                if (!value.isNullOrBlank()) return value.trim()
+            }
+        }
+        val path = data.path ?: ""
+        val lowerPath = path.lowercase()
+        val billsIdx = lowerPath.indexOf("/bills/")
+        if (billsIdx >= 0) {
+            return path.substring(billsIdx + 7).substringBefore("/").ifBlank { null }
+        }
+        val rawStr = data.toString()
+        if (rawStr.contains("bills=", ignoreCase = true) || rawStr.contains("billShare=", ignoreCase = true)) {
+            val match = Regex("""(?:bills|billShare)=([^&#]+)""", RegexOption.IGNORE_CASE).find(rawStr)
+            val matched = match?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+            if (matched != null) return matched
+        }
+        if ((data.scheme.equals("shopkeep", ignoreCase = true) || data.scheme.equals("homekeep", ignoreCase = true)) &&
+            data.host.equals("bills", ignoreCase = true)
+        ) {
+            return data.lastPathSegment?.takeIf { it.isNotBlank() }
+        }
+        return null
     }
 
     private fun extractShareParam(intent: Intent?): String? {
@@ -191,8 +235,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun ShopKeepAppRoot(
     incomingShareCode: String?,
+    incomingBillShareCode: String? = null,
     previousCrashTrace: String? = null,
-    onConsumedDeepLink: () -> Unit
+    onConsumedDeepLink: () -> Unit,
+    onConsumedBillDeepLink: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var crashTraceToShow by remember(previousCrashTrace) { mutableStateOf(previousCrashTrace) }
@@ -251,6 +297,13 @@ fun ShopKeepAppRoot(
         if (!incomingShareCode.isNullOrBlank()) {
             viewModel.setPendingDeepLinkCode(incomingShareCode)
             onConsumedDeepLink()
+        }
+    }
+
+    LaunchedEffect(incomingBillShareCode) {
+        if (!incomingBillShareCode.isNullOrBlank()) {
+            viewModel.setPendingDeepLinkBillCode(incomingBillShareCode)
+            onConsumedBillDeepLink()
         }
     }
 
@@ -350,6 +403,14 @@ private fun AuthenticatedShopKeepContent(
     LaunchedEffect(uiState.navigateToSharedTabEvent) {
         if (uiState.navigateToSharedTabEvent > 0) {
             currentDestination = ShopDestination.CHECKLIST
+            viewModel.consumeSharedTabNavigation()
+        }
+    }
+
+    LaunchedEffect(uiState.navigateToBillsTabEvent) {
+        if (uiState.navigateToBillsTabEvent > 0) {
+            currentDestination = ShopDestination.BILLS
+            viewModel.consumeBillsTabNavigation()
         }
     }
 
@@ -370,6 +431,7 @@ private fun AuthenticatedShopKeepContent(
     val bottomTabs = listOf(
         Triple(ShopDestination.HOME, "Shop", Icons.Rounded.Home),
         Triple(ShopDestination.CHECKLIST, "Checklist", Icons.Rounded.CheckBox),
+        Triple(ShopDestination.BILLS, "Bills", Icons.AutoMirrored.Rounded.ReceiptLong),
         Triple(ShopDestination.TASKS, "Tasks", Icons.Rounded.TaskAlt),
         Triple(ShopDestination.PHOTOS, "Photos", Icons.Rounded.PhotoLibrary),
         Triple(ShopDestination.ROUTINES, "Routines", Icons.Rounded.Repeat)
@@ -437,7 +499,15 @@ private fun AuthenticatedShopKeepContent(
                         selected = currentDestination == dest,
                         onClick = { currentDestination = dest },
                         icon = { Icon(icon, contentDescription = label) },
-                        label = { Text(label) },
+                        label = {
+                            Text(
+                                text = label,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         modifier = Modifier.testTag("nav_${dest.name.lowercase()}")
                     )
                 }
@@ -455,6 +525,7 @@ private fun AuthenticatedShopKeepContent(
                     userDisplayName = user.displayName ?: "Shop Owner",
                     onOpenTasks = { currentDestination = ShopDestination.TASKS },
                     onOpenChecklist = { currentDestination = ShopDestination.CHECKLIST },
+                    onOpenBills = { currentDestination = ShopDestination.BILLS },
                     onOpenPhotos = { currentDestination = ShopDestination.PHOTOS },
                     onOpenMatrix = { currentDestination = ShopDestination.MATRIX },
                     onOpenHabits = { currentDestination = ShopDestination.ROUTINES },
@@ -464,6 +535,10 @@ private fun AuthenticatedShopKeepContent(
                     onDeleteZone = { viewModel.deleteArea(it) }
                 )
                 ShopDestination.CHECKLIST -> ChecklistScreen(
+                    uiState = uiState,
+                    viewModel = viewModel
+                )
+                ShopDestination.BILLS -> BillsScreen(
                     uiState = uiState,
                     viewModel = viewModel
                 )

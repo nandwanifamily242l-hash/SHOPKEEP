@@ -50,9 +50,13 @@ class SharedChecklistDeserializationTest {
         val itemRef = boardRef.collection("items").document("item_1")
         val itemMap = mapOf(
             "title" to "Tea",
+            "partyName" to "Assam Traders",
+            "price" to "450",
+            "purchase" to "320",
             "quantity" to "2 boxes",
             "category" to "Beverages",
-            "notes" to "",
+            "tags" to "premium,ctc",
+            "notes" to "Front rack",
             "isChecked" to true,
             "imageBase64" to "abc123base64",
             "addedByUid" to "uid1",
@@ -63,8 +67,24 @@ class SharedChecklistDeserializationTest {
         val item = CustomClassMapper.convertToCustomClass(itemMap, SharedChecklistItem::class.java, itemRef)
         assertThat(item.id).isEqualTo("item_1")
         assertThat(item.title).isEqualTo("Tea")
+        assertThat(item.partyName).isEqualTo("Assam Traders")
+        assertThat(item.price).isEqualTo("450")
+        assertThat(item.purchase).isEqualTo("320")
+        assertThat(item.category).isEqualTo("Beverages")
+        assertThat(item.tags).isEqualTo("premium,ctc")
+        assertThat(item.notes).isEqualTo("Front rack")
         assertThat(item.isChecked).isTrue()
         assertThat(item.imageBase64).isEqualTo("abc123base64")
+
+        val legacyItem = CustomClassMapper.convertToCustomClass(
+            mapOf("title" to "Legacy Cup", "category" to "Supplies", "isChecked" to false),
+            SharedChecklistItem::class.java,
+            boardRef.collection("items").document("legacy_1")
+        )
+        assertThat(legacyItem.partyName).isEmpty()
+        assertThat(legacyItem.price).isEmpty()
+        assertThat(legacyItem.purchase).isEmpty()
+        assertThat(legacyItem.tags).isEmpty()
     }
 
     @Test
@@ -98,8 +118,13 @@ class SharedChecklistDeserializationTest {
         val checklistItem = CustomClassMapper.convertToCustomClass(
             mapOf(
                 "title" to "Whole Milk",
+                "partyName" to "Amul Dairy",
+                "price" to "64",
+                "purchase" to "58",
                 "quantity" to "4 crates",
                 "category" to "Dairy & Cold",
+                "tags" to "daily,fresh",
+                "notes" to "Morning slot",
                 "isChecked" to true,
                 "isDeleted" to false,
                 "imageBase64" to "img987"
@@ -108,6 +133,10 @@ class SharedChecklistDeserializationTest {
             userDoc.collection("checklist_items").document("ci1")
         )
         assertThat(checklistItem.id).isEqualTo("ci1")
+        assertThat(checklistItem.partyName).isEqualTo("Amul Dairy")
+        assertThat(checklistItem.price).isEqualTo("64")
+        assertThat(checklistItem.purchase).isEqualTo("58")
+        assertThat(checklistItem.tags).isEqualTo("daily,fresh")
         assertThat(checklistItem.isChecked).isTrue()
         assertThat(checklistItem.imageBase64).isEqualTo("img987")
 
@@ -136,11 +165,155 @@ class SharedChecklistDeserializationTest {
         assertThat(habit.streakCount).isEqualTo(5)
 
         val photo = CustomClassMapper.convertToCustomClass(
-            mapOf("title" to "Shelf A", "category" to "Display Shelves", "notes" to "Restock needed"),
+            mapOf(
+                "title" to "Shelf A",
+                "partyName" to "Surat Mills",
+                "price" to "1250",
+                "purchase" to "900",
+                "category" to "Display Shelves",
+                "tags" to "bridal,new",
+                "notes" to "Restock needed"
+            ),
             AreaPhoto::class.java,
             userDoc.collection("photos").document("ph1")
         )
         assertThat(photo.id).isEqualTo("ph1")
         assertThat(photo.title).isEqualTo("Shelf A")
+        assertThat(photo.partyName).isEqualTo("Surat Mills")
+        assertThat(photo.price).isEqualTo("1250")
+        assertThat(photo.purchase).isEqualTo("900")
+        assertThat(photo.tags).isEqualTo("bridal,new")
+
+        val bill = CustomClassMapper.convertToCustomClass(
+            mapOf(
+                "title" to "Diwali Sarees Lot",
+                "partyName" to "Surat Silk House",
+                "category" to "Sarees",
+                "billNumber" to "INV-409",
+                "billDate" to "21 Nov 2026",
+                "totalAmount" to "42500",
+                "tags" to "silk,festive",
+                "notes" to "30 pcs",
+                "billImageBase64" to "billimg123",
+                "userId" to "uid1"
+            ),
+            ShopBill::class.java,
+            userDoc.collection("bills").document("bill1")
+        )
+        assertThat(bill.id).isEqualTo("bill1")
+        assertThat(bill.category).isEqualTo("Sarees")
+        assertThat(bill.billNumber).isEqualTo("INV-409")
+        assertThat(bill.totalAmount).isEqualTo("42500")
+        assertThat(bill.billImageBase64).isEqualTo("billimg123")
+
+        val article = CustomClassMapper.convertToCustomClass(
+            mapOf(
+                "billId" to "bill1",
+                "title" to "Banarasi Red",
+                "partyName" to "Surat Silk House",
+                "price" to "2150",
+                "purchase" to "1550",
+                "profitPercentage" to "38.7%",
+                "category" to "Sarees",
+                "tags" to "bridal",
+                "notes" to "Box 1",
+                "imageBase64" to "artimg456",
+                "isBillPage" to false,
+                "userId" to "uid1"
+            ),
+            BillArticlePhoto::class.java,
+            userDoc.collection("bills").document("bill1").collection("articles").document("art1")
+        )
+        assertThat(article.id).isEqualTo("art1")
+        assertThat(article.billId).isEqualTo("bill1")
+        assertThat(article.price).isEqualTo("2150")
+        assertThat(article.purchase).isEqualTo("1550")
+        assertThat(article.profitPercentage).isEqualTo("38.7%")
+        assertThat(article.isBillPage).isFalse()
+        assertThat(computeProfitPercentage("1500", "1000")).isEqualTo("50%")
+        assertThat(computeProfitPercentage("₹2,150", "₹1,550")).isEqualTo("38.7%")
+
+        val billCat = CustomClassMapper.convertToCustomClass(
+            mapOf("name" to "Kurtis", "isHidden" to true, "sortOrder" to 4, "userId" to "uid1"),
+            BillCategory::class.java,
+            userDoc.collection("bill_categories").document("kurtis")
+        )
+        assertThat(billCat.id).isEqualTo("kurtis")
+        assertThat(billCat.name).isEqualTo("Kurtis")
+        assertThat(billCat.isHidden).isTrue()
+        assertThat(billCat.sortOrder).isEqualTo(4)
+
+        val sharedLinkRef = firestore.collection("shared_bills").document("BILLS-AB12CD")
+        val sharedLink = CustomClassMapper.convertToCustomClass(
+            mapOf(
+                "shareCode" to "BILLS-AB12CD",
+                "title" to "Festive Sarees & Suits",
+                "ownerId" to "uid1",
+                "ownerName" to "Owner",
+                "ownerEmail" to "owner@gmail.com",
+                "allowedEmails" to listOf("partner@gmail.com", "accountant@yahoo.com"),
+                "categoryFilter" to "Sarees",
+                "partyFilter" to "All",
+                "billCount" to 12,
+                "articleCount" to 45,
+                "sortOrder" to 1,
+                "createdAt" to 1000L,
+                "updatedAt" to 2000L
+            ),
+            SharedBillLink::class.java,
+            sharedLinkRef
+        )
+        assertThat(sharedLink.id).isEqualTo("BILLS-AB12CD")
+        assertThat(sharedLink.shareCode).isEqualTo("BILLS-AB12CD")
+        assertThat(sharedLink.ownerEmail).isEqualTo("owner@gmail.com")
+        assertThat(sharedLink.allowedEmails).containsExactly("partner@gmail.com", "accountant@yahoo.com").inOrder()
+        assertThat(sharedLink.categoryFilter).isEqualTo("Sarees")
+        assertThat(sharedLink.billCount).isEqualTo(12)
+        assertThat(sharedLink.articleCount).isEqualTo(45)
+    }
+
+    @Test
+    fun parseAllowedEmails_normalizesDeduplicatesValidatesAndCapsAtFifty() {
+        val (valid, invalid) = parseAllowedEmails(
+            rawInput = "Partner@Gmail.com, staff@company.in\nnot-an-email; PARTNER@gmail.com   bad@domain",
+            existing = listOf("Accountant@Gmail.com")
+        )
+        assertThat(valid).containsExactly(
+            "accountant@gmail.com",
+            "partner@gmail.com",
+            "staff@company.in"
+        ).inOrder()
+        assertThat(invalid).containsExactly("not-an-email", "bad@domain").inOrder()
+
+        val sixtyEmails = (1..60).joinToString(",") { "user$it@example.com" }
+        val (capped, cappedInvalid) = parseAllowedEmails(sixtyEmails)
+        assertThat(cappedInvalid).isEmpty()
+        assertThat(capped).hasSize(MAX_SHARED_BILL_ALLOWED_EMAILS)
+        assertThat(capped.first()).isEqualTo("user1@example.com")
+        assertThat(capped.last()).isEqualTo("user50@example.com")
+    }
+
+    @Test
+    fun extractBillShareCode_handlesWebUrlsDeepLinksAndRawCodes() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val app = FirebaseApp.getApps(context).firstOrNull() ?: FirebaseApp.initializeApp(
+            context,
+            FirebaseOptions.Builder()
+                .setApplicationId("com.aistudio.applet.abgygd")
+                .setProjectId("demo-no-project")
+                .setApiKey("fake-api-key")
+                .build()
+        )
+        val firestore = FirebaseFirestore.getInstance(app, "ai-studio-android-homekeep-8502e84b-2339-4853-b108-eaf44e3bbe94")
+        val repo = com.example.data.repository.TaskRepository(firestore)
+
+        assertThat(repo.extractBillShareCode("https://nandwanifamily242l-hash.github.io/SHOPKEEP/?bills=bills-k9x2p1"))
+            .isEqualTo("BILLS-K9X2P1")
+        assertThat(repo.extractBillShareCode("https://shopkeep.app/bills/BILLS-QWERTY"))
+            .isEqualTo("BILLS-QWERTY")
+        assertThat(repo.extractBillShareCode("shopkeep://bills/bills-z1a2b3"))
+            .isEqualTo("BILLS-Z1A2B3")
+        assertThat(repo.extractBillShareCode("  bills-998877  "))
+            .isEqualTo("BILLS-998877")
     }
 }

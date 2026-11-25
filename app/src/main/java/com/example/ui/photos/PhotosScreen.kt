@@ -25,8 +25,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CropRotate
@@ -37,6 +39,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -66,14 +70,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AreaPhoto
+import com.example.data.model.CategorySortHelper
+import com.example.data.model.ChecklistSortOption
 import com.example.ui.ai.ShopAiAssistantDialog
 import com.example.ui.checklist.DraftMultiPhoto
+import com.example.ui.checklist.ImageMetadataFormFields
 import com.example.ui.checklist.MultiPhotoUploadDialog
 import com.example.ui.checklist.SmartPhotoSourceDialog
+import com.example.ui.checklist.UploadedPhotoLibraryBrowser
+import com.example.ui.checklist.buildCompactPhotoSubtitle
 import com.example.ui.components.DeviceAlbumBrowser
 import com.example.ui.components.ImageEditorDialog
 import com.example.ui.components.ImageUtils
 import com.example.ui.components.PickerPhotoItem
+import com.example.ui.components.UploadedPhotoLibrary
 import com.example.viewmodel.ShopKeepUiState
 import com.example.viewmodel.TaskViewModel
 import kotlinx.coroutines.Dispatchers
@@ -89,6 +99,7 @@ fun PhotosScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedCategoryFilter by remember { mutableStateOf("All") }
+    var showUploadedLibraryMode by remember { mutableStateOf(false) }
     var pendingEditorBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var pendingSinglePhotoTitle by remember { mutableStateOf("") }
     var editingExistingPhoto by remember { mutableStateOf<AreaPhoto?>(null) }
@@ -100,6 +111,34 @@ fun PhotosScreen(
     var albumRefreshKey by remember { mutableIntStateOf(0) }
     var aiPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var renamingPhotoCategory by remember { mutableStateOf<String?>(null) }
+    var photoCategorySortOption by remember { mutableStateOf(ChecklistSortOption.ALPHABETICAL_ASC) }
+    var showPhotoCategorySortMenu by remember { mutableStateOf(false) }
+
+    val uploadedLibraryEntries = remember(
+        uiState.photos,
+        uiState.checklistItems,
+        uiState.sharedChecklists,
+        uiState.sharedBoardItemsCache,
+        uiState.activeSharedCode,
+        uiState.activeSharedItems,
+        uiState.bills,
+        uiState.billArticlesByBillId
+    ) {
+        UploadedPhotoLibrary.collectEntries(
+            shopPhotos = uiState.photos,
+            stockItems = uiState.checklistItems,
+            sharedBoards = uiState.sharedChecklists,
+            sharedBoardItemsByCode = uiState.sharedBoardItemsCache,
+            activeSharedCode = uiState.activeSharedCode,
+            activeSharedItems = uiState.activeSharedItems,
+            bills = uiState.bills,
+            billArticlesByBillId = uiState.billArticlesByBillId
+        )
+    }
+
+    val uniqueLibraryCount = remember(uploadedLibraryEntries) {
+        UploadedPhotoLibrary.deduplicateEntries(uploadedLibraryEntries).size
+    }
 
     fun handleAreaPhotoUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -159,10 +198,17 @@ fun PhotosScreen(
         }
     }
 
-    val availableCategories = remember(uiState.photos) {
-        (viewModel.defaultPhotoCategories + uiState.photos.map { it.category })
-            .distinct()
-            .sortedBy { it.lowercase() }
+    val availableCategories = remember(uiState.photos, photoCategorySortOption) {
+        val rawCats = (viewModel.defaultPhotoCategories + uiState.photos.map { it.category })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+        CategorySortHelper.sortCategories(
+            categories = rawCats,
+            sortOption = photoCategorySortOption,
+            totalCountOf = { cat -> uiState.photos.count { it.category.equals(cat, ignoreCase = true) } },
+            pendingCountOf = { cat -> uiState.photos.count { it.category.equals(cat, ignoreCase = true) } }
+        )
     }
 
     val filteredPhotos = remember(uiState.photos, selectedCategoryFilter) {
@@ -176,11 +222,16 @@ fun PhotosScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showSmartPhotoSourceDialog = true },
-                modifier = Modifier.testTag("add_shop_photo_fab")
-            ) {
-                Icon(Icons.Rounded.AddAPhoto, contentDescription = "Pick and edit shop photo")
+            if (!showUploadedLibraryMode) {
+                FloatingActionButton(
+                    onClick = {
+                        viewModel.loadAllBoardsForPhotoLibrary(force = false)
+                        showSmartPhotoSourceDialog = true
+                    },
+                    modifier = Modifier.testTag("add_shop_photo_fab")
+                ) {
+                    Icon(Icons.Rounded.AddAPhoto, contentDescription = "Pick and edit shop photo")
+                }
             }
         }
     ) { innerPadding ->
@@ -192,6 +243,53 @@ fun PhotosScreen(
             if (isPreparingPhotos) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = !showUploadedLibraryMode,
+                    onClick = { showUploadedLibraryMode = false },
+                    label = { Text("Shop Photos (${uiState.photos.size})") },
+                    modifier = Modifier.weight(1f).testTag("photos_mode_shop")
+                )
+                FilterChip(
+                    selected = showUploadedLibraryMode,
+                    onClick = {
+                        showUploadedLibraryMode = true
+                        viewModel.loadAllBoardsForPhotoLibrary(force = false)
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("Uploaded Library ($uniqueLibraryCount)") },
+                    modifier = Modifier.weight(1f).testTag("photos_mode_library")
+                )
+            }
+
+            if (showUploadedLibraryMode) {
+                UploadedPhotoLibraryBrowser(
+                    entries = uploadedLibraryEntries,
+                    sharedBoards = uiState.sharedChecklists,
+                    personalCategories = viewModel.visibleChecklistCategories(),
+                    photoCategories = availableCategories,
+                    defaultTargetBoardKey = uiState.activeSharedCode ?: UploadedPhotoLibrary.TARGET_PERSONAL_STOCK,
+                    isLoadingLibrary = uiState.isLoadingLibrary,
+                    onRefreshLibrary = { viewModel.loadAllBoardsForPhotoLibrary(force = true) },
+                    onCopyPhotosToBoard = { picked, boardKey, overrideCategory, customNotes ->
+                        viewModel.copyLibraryPhotosToTarget(
+                            entries = picked,
+                            targetBoardKey = boardKey,
+                            overrideCategory = overrideCategory,
+                            customNotes = customNotes
+                        )
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
+            } else {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -223,8 +321,37 @@ fun PhotosScreen(
                 Text(
                     text = if (selectedCategoryFilter == "All") "All Photo Categories" else selectedCategoryFilter,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
                 )
+                Box {
+                    TextButton(
+                        onClick = { showPhotoCategorySortMenu = true },
+                        modifier = Modifier.testTag("photos_sort_categories_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(photoCategorySortOption.label)
+                    }
+                    DropdownMenu(
+                        expanded = showPhotoCategorySortMenu,
+                        onDismissRequest = { showPhotoCategorySortMenu = false }
+                    ) {
+                        listOf(
+                            ChecklistSortOption.ALPHABETICAL_ASC to "A -> Z",
+                            ChecklistSortOption.ALPHABETICAL_DESC to "Z -> A",
+                            ChecklistSortOption.ITEM_COUNT_DESC to "Most Photos"
+                        ).forEach { (option, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    photoCategorySortOption = option
+                                    showPhotoCategorySortMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
                 TextButton(
                     onClick = {
                         renamingPhotoCategory = if (selectedCategoryFilter == "All") {
@@ -313,12 +440,19 @@ fun PhotosScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (photo.notes.isNotBlank()) {
+                                    val metaLine = buildCompactPhotoSubtitle(
+                                        partyName = photo.partyName,
+                                        price = photo.price,
+                                        purchase = photo.purchase,
+                                        tags = photo.tags,
+                                        notes = photo.notes
+                                    )
+                                    if (metaLine.isNotBlank()) {
                                         Text(
-                                            text = photo.notes,
+                                            text = metaLine,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
@@ -368,6 +502,7 @@ fun PhotosScreen(
                     }
                 }
             }
+            }
         }
     }
 
@@ -388,37 +523,46 @@ fun PhotosScreen(
         var title by remember(existing?.id, pendingSinglePhotoTitle) {
             mutableStateOf(existing?.title ?: pendingSinglePhotoTitle)
         }
-        var category by remember {
+        var partyName by remember(existing?.id) { mutableStateOf(existing?.partyName ?: "") }
+        var price by remember(existing?.id) { mutableStateOf(existing?.price ?: "") }
+        var purchase by remember(existing?.id) { mutableStateOf(existing?.purchase ?: "") }
+        var category by remember(existing?.id, selectedCategoryFilter) {
             mutableStateOf(
                 existing?.category
                     ?: if (selectedCategoryFilter != "All") selectedCategoryFilter else availableCategories.first()
             )
         }
-        var notes by remember { mutableStateOf(existing?.notes ?: "") }
+        var tags by remember(existing?.id) { mutableStateOf(existing?.tags ?: "") }
+        var notes by remember(existing?.id) { mutableStateOf(existing?.notes ?: "") }
         AlertDialog(
             onDismissRequest = { showMetadataDialog = false },
             title = { Text(if (existing == null) "Save Edited Photo" else "Update Shop Photo") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it },
-                        label = { Text("Photo Title (e.g. Beverage Shelf)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("photo_title_input")
-                    )
-                    OutlinedTextField(
-                        value = category,
-                        onValueChange = { category = it },
-                        label = { Text("Category") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = notes,
-                        onValueChange = { notes = it },
-                        label = { Text("Notes / Invoice Total") },
-                        modifier = Modifier.fillMaxWidth()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ImageMetadataFormFields(
+                        name = title,
+                        onNameChange = { title = it },
+                        partyName = partyName,
+                        onPartyNameChange = { partyName = it },
+                        price = price,
+                        onPriceChange = { price = it },
+                        purchase = purchase,
+                        onPurchaseChange = { purchase = it },
+                        category = category,
+                        onCategoryChange = { category = it },
+                        tags = tags,
+                        onTagsChange = { tags = it },
+                        notes = notes,
+                        onNotesChange = { notes = it },
+                        availableCategories = availableCategories,
+                        nameLabel = "1. Name (e.g. Beverage Shelf)",
+                        nameTestTag = "photo_title_input",
+                        categoryTestTag = "photo_category_input"
                     )
                     OutlinedButton(
                         onClick = {
@@ -445,7 +589,11 @@ fun PhotosScreen(
                             category = category.ifBlank { "Display Shelves" },
                             notes = notes,
                             imageUri = cachedUri,
-                            imageBase64 = base64
+                            imageBase64 = base64,
+                            partyName = partyName,
+                            price = price,
+                            purchase = purchase,
+                            tags = tags
                         )
                         draftBitmap = null
                         editingExistingPhoto = null
@@ -519,13 +667,17 @@ fun PhotosScreen(
             onRemovePhoto = { id ->
                 draftMultiPhotos = draftMultiPhotos.filterNot { it.id == id }
             },
-            onSaveAll = { baseTitle, _, cat, notes ->
+            onSaveMetadata = { meta ->
                 viewModel.saveMultipleAreaPhotos(
                     encodedPhotos = draftMultiPhotos.map { it.cacheUri to it.base64 },
-                    baseTitle = baseTitle,
-                    category = cat,
-                    notes = notes,
-                    photoTitles = draftMultiPhotos.map { it.displayName }
+                    baseTitle = meta.name,
+                    category = meta.category,
+                    notes = meta.notes,
+                    photoTitles = draftMultiPhotos.map { it.displayName },
+                    partyName = meta.partyName,
+                    price = meta.price,
+                    purchase = meta.purchase,
+                    tags = meta.tags
                 )
                 draftMultiPhotos = emptyList()
             },
@@ -537,6 +689,8 @@ fun PhotosScreen(
         SmartPhotoSourceDialog(
             title = "Select Shop Photo(s)",
             savedAreaPhotos = uiState.photos,
+            uploadedLibraryPhotos = uploadedLibraryEntries,
+            isLoadingLibrary = uiState.isLoadingLibrary,
             folderRefreshKey = albumRefreshKey,
             onOpenFileSearchPicker = {
                 showSmartPhotoSourceDialog = false

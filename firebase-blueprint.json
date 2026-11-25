@@ -147,6 +147,132 @@
         "updatedAt": { "type": "integer" }
       },
       "required": ["title", "category", "isChecked", "addedByUid", "createdAt"]
+    },
+    "ShopBill": {
+      "title": "ShopBill",
+      "description": "Supplier/purchase bill for Suits, Sarees, Pant-Shirts, and shop stock",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "partyName": { "type": "string" },
+        "category": { "type": "string" },
+        "billNumber": { "type": "string" },
+        "billDate": { "type": "string" },
+        "totalAmount": { "type": "string" },
+        "tags": { "type": "string" },
+        "notes": { "type": "string" },
+        "billImageBase64": { "type": "string" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" },
+        "userId": { "type": "string" }
+      },
+      "required": ["title", "category", "createdAt", "userId"]
+    },
+    "BillArticlePhoto": {
+      "title": "BillArticlePhoto",
+      "description": "Article photo thumbnail, quantity, sortOrder, and metadata fields attached to a ShopBill",
+      "type": "object",
+      "properties": {
+        "billId": { "type": "string" },
+        "title": { "type": "string" },
+        "partyName": { "type": "string" },
+        "price": { "type": "string" },
+        "quantity": { "type": "string" },
+        "purchase": { "type": "string" },
+        "profitPercentage": { "type": "string" },
+        "category": { "type": "string" },
+        "tags": { "type": "string" },
+        "notes": { "type": "string" },
+        "imageBase64": { "type": "string" },
+        "sortOrder": { "type": "integer" },
+        "isBillPage": { "type": "boolean" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" },
+        "userId": { "type": "string" }
+      },
+      "required": ["billId", "title", "category", "createdAt", "userId"]
+    },
+    "BillCategory": {
+      "title": "BillCategory",
+      "description": "Custom or hidden default bill category and custom sort order",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "isHidden": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "integer" },
+        "userId": { "type": "string" }
+      },
+      "required": ["name", "isHidden", "createdAt", "userId"]
+    },
+    "SharedBillLink": {
+      "title": "SharedBillLink",
+      "description": "Email-restricted share link for the Bills tab",
+      "type": "object",
+      "properties": {
+        "shareCode": { "type": "string" },
+        "title": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "ownerEmail": { "type": "string" },
+        "allowedEmails": { "type": "array", "items": { "type": "string" } },
+        "categoryFilter": { "type": "string" },
+        "partyFilter": { "type": "string" },
+        "billCount": { "type": "integer" },
+        "articleCount": { "type": "integer" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["shareCode", "title", "ownerId", "allowedEmails", "createdAt"]
+    },
+    "SharedBillRecord": {
+      "title": "SharedBillRecord",
+      "description": "Read-only shared snapshot of a ShopBill visible only to owner and allowedEmails",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "allowedEmails": { "type": "array", "items": { "type": "string" } },
+        "title": { "type": "string" },
+        "partyName": { "type": "string" },
+        "category": { "type": "string" },
+        "billNumber": { "type": "string" },
+        "billDate": { "type": "string" },
+        "totalAmount": { "type": "string" },
+        "tags": { "type": "string" },
+        "notes": { "type": "string" },
+        "billImageBase64": { "type": "string" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" },
+        "userId": { "type": "string" }
+      },
+      "required": ["ownerId", "allowedEmails", "title", "category", "createdAt", "userId"]
+    },
+    "SharedBillArticle": {
+      "title": "SharedBillArticle",
+      "description": "Read-only shared snapshot of a BillArticlePhoto visible only to owner and allowedEmails",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "allowedEmails": { "type": "array", "items": { "type": "string" } },
+        "billId": { "type": "string" },
+        "title": { "type": "string" },
+        "partyName": { "type": "string" },
+        "price": { "type": "string" },
+        "quantity": { "type": "string" },
+        "purchase": { "type": "string" },
+        "profitPercentage": { "type": "string" },
+        "category": { "type": "string" },
+        "tags": { "type": "string" },
+        "notes": { "type": "string" },
+        "imageBase64": { "type": "string" },
+        "sortOrder": { "type": "integer" },
+        "isBillPage": { "type": "boolean" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" },
+        "userId": { "type": "string" }
+      },
+      "required": ["ownerId", "allowedEmails", "billId", "title", "category", "createdAt", "userId"]
     }
   },
   "firestore": {
@@ -170,6 +296,18 @@
       "schema": { "$ref": "#/entities/ShopPhotoRecord" },
       "description": "Shop photos, bills, and shelf visual records"
     },
+    "/users/{userId}/bills/{billId}": {
+      "schema": { "$ref": "#/entities/ShopBill" },
+      "description": "Purchase bills for suits, sarees, and pant-shirts"
+    },
+    "/users/{userId}/bills/{billId}/articles/{articleId}": {
+      "schema": { "$ref": "#/entities/BillArticlePhoto" },
+      "description": "Article photos attached to a bill"
+    },
+    "/users/{userId}/bill_categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/BillCategory" },
+      "description": "User bill categories, visibility overrides, and sort order"
+    },
     "/users/{userId}/checklist_items/{itemId}": {
       "schema": { "$ref": "#/entities/ChecklistItem" },
       "description": "Personal shop checklist items"
@@ -185,6 +323,18 @@
     "/shared_checklists/{shareId}/items/{itemId}": {
       "schema": { "$ref": "#/entities/SharedChecklistItem" },
       "description": "Items in a shared checklist board"
+    },
+    "/shared_bills/{billShareId}": {
+      "schema": { "$ref": "#/entities/SharedBillLink" },
+      "description": "Email-restricted shared Bills tab boards"
+    },
+    "/shared_bills/{billShareId}/bills/{billId}": {
+      "schema": { "$ref": "#/entities/SharedBillRecord" },
+      "description": "Bills in an email-restricted shared Bills tab link"
+    },
+    "/shared_bills/{billShareId}/articles/{articleId}": {
+      "schema": { "$ref": "#/entities/SharedBillArticle" },
+      "description": "Article photos in an email-restricted shared Bills tab link"
     }
   }
 }

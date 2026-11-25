@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ShopKeep Live Checklist</title>
-  <link rel="stylesheet" href="styles.css?v=12" />
+  <link rel="stylesheet" href="styles.css?v=16" />
 </head>
 <body>
   <header class="topbar">
@@ -12,7 +12,7 @@
       <div class="brand-badge">SK</div>
       <div>
         <h1>ShopKeep Live</h1>
-        <p class="subtitle">Real-time shop checklist — open public access</p>
+        <p id="headerSubtitle" class="subtitle">Real-time shop checklist — open public access</p>
       </div>
     </div>
     <div class="auth-controls">
@@ -23,6 +23,37 @@
   </header>
 
   <main class="container">
+    <section id="privateBillsAuthCard" class="card bills-auth-card hidden">
+      <span id="billsAuthBadge" class="bills-auth-badge">Email-Restricted Bills Link</span>
+      <h2 id="billsAuthTitle">Google Sign-In Required</h2>
+      <p id="billsAuthDesc">Sign in with an invited Google email address to view these private shop bills.</p>
+      <div class="bills-auth-actions">
+        <button id="billsSignInBtn" type="button" class="btn btn-primary">Sign in with Google to View Bills</button>
+        <button id="billsSwitchAccountBtn" type="button" class="btn btn-secondary hidden">Switch Google Account</button>
+        <button id="billsRetryBtn" type="button" class="btn btn-secondary hidden">Retry</button>
+      </div>
+    </section>
+
+    <section id="privateBillsSection" class="card hidden">
+      <div class="board-header">
+        <div>
+          <h2 id="billsBoardTitle">Shared Bills</h2>
+          <p id="billsBoardMeta" class="subtitle"></p>
+        </div>
+        <span class="badge-live">EMAIL-RESTRICTED • READ ONLY</span>
+      </div>
+
+      <div id="billsToolbar" class="bills-toolbar">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button id="billsClubByPartyBtn" type="button" class="party-club-btn active">Club by Party: ON</button>
+        </div>
+        <button id="billsRefreshBtn" type="button" class="btn btn-secondary">Refresh</button>
+      </div>
+
+      <div id="billsCategoryFilterBar" class="category-filter-bar hidden" aria-label="Filter bills by category"></div>
+      <div id="billsContainer" class="bills-list"></div>
+    </section>
+
     <section id="boardSwitcherCard" class="card switcher-card">
       <div id="boardSwitcherBar" class="board-switcher-bar">
         <label for="boardSelect" class="board-select-label">Board</label>
@@ -50,14 +81,26 @@
           <button id="densityStandardBtn" type="button" class="density-btn active" data-density="standard" title="Balanced grid">2–4 Col</button>
           <button id="densityCompactBtn" type="button" class="density-btn" data-density="compact" title="Compact dense grid">3–5 Col</button>
         </div>
+        <select id="categorySortSelect" class="cat-sort-select" aria-label="Sort categories">
+          <option value="asc">Sort: A → Z</option>
+          <option value="desc">Sort: Z → A</option>
+          <option value="count">Sort: Most Items</option>
+          <option value="pending">Sort: Pending First</option>
+          <option value="board">Sort: Board Order</option>
+        </select>
       </div>
 
       <div id="categoryFilterBar" class="category-filter-bar hidden" aria-label="Filter by category"></div>
 
       <form id="addItemForm" class="add-item-form hidden">
-        <input id="itemTitleInput" type="text" placeholder="Add stock item or photo title..." />
-        <input id="itemQtyInput" type="text" placeholder="Qty (e.g. 2 crates)" />
-        <input id="itemCatInput" type="text" placeholder="Category" value="Supplies" />
+        <input id="itemTitleInput" type="text" placeholder="1. Name" />
+        <input id="itemPartyInput" type="text" placeholder="2. Party Name" />
+        <input id="itemPriceInput" type="text" placeholder="3. Price" />
+        <input id="itemPurchaseInput" type="text" placeholder="4. Purchase" />
+        <input id="itemCatInput" type="text" placeholder="5. Category" value="Supplies" />
+        <input id="itemTagsInput" type="text" placeholder="6. Tags" />
+        <input id="itemNotesInput" type="text" placeholder="7. Notes" />
+        <input id="itemQtyInput" type="text" placeholder="Qty (optional)" />
         <input id="itemPhotoInput" type="file" accept="image/*" multiple class="hidden" />
         <button id="attachPhotoBtn" type="button" class="btn btn-secondary">📷 Photo(s)</button>
         <button type="submit" class="btn btn-primary">Add</button>
@@ -77,7 +120,7 @@
       <button id="retryLoadBtn" type="button" class="btn btn-primary hidden" style="margin-top:12px;">Retry</button>
     </section>
 
-    <details class="card switch-details">
+    <details id="switchBoardDetails" class="card switch-details">
       <summary>Open another board by code (optional)</summary>
       <div class="join-bar">
         <input id="codeInput" type="text" placeholder="Optional board code (e.g. SHOP-A1B2C3)" />
@@ -88,17 +131,25 @@
 
   <div id="photoLightbox" class="photo-lightbox hidden" role="dialog" aria-modal="true">
     <div class="photo-lightbox-content">
-      <img id="lightboxImg" alt="Photo Note preview" />
+      <div id="lightboxStage" class="photo-lightbox-stage">
+        <img id="lightboxImg" alt="Photo Note preview" />
+      </div>
       <div class="photo-lightbox-bar">
         <span id="lightboxTitle">Photo Note</span>
-        <div style="display:flex;gap:8px;align-items:center;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <div id="lightboxZoomControls" class="zoom-controls">
+            <button id="zoomOutBtn" type="button" class="btn-mini" title="Zoom out">-</button>
+            <button id="zoomResetBtn" type="button" class="btn-mini" title="Reset zoom">1x</button>
+            <button id="zoomInBtn" type="button" class="btn-mini" title="Zoom in">+</button>
+          </div>
           <button id="toggleLightboxBtn" type="button" class="btn btn-secondary hidden">Mark</button>
           <button id="closeLightboxBtn" type="button" class="btn btn-primary">Close</button>
         </div>
       </div>
+      <div id="lightboxFields" class="photo-lightbox-fields"></div>
     </div>
   </div>
 
-  <script type="module" src="app.js?v=12"></script>
+  <script type="module" src="app.js?v=16"></script>
 </body>
 </html>

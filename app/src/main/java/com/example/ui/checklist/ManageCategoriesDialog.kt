@@ -1,10 +1,12 @@
 package com.example.ui.checklist
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -13,12 +15,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.ChecklistSortOption
 
 data class EditableCategoryEntry(
     val name: String,
@@ -48,6 +55,9 @@ fun ManageCategoriesDialog(
     title: String,
     categories: List<EditableCategoryEntry>,
     fallbackMoveTarget: String,
+    currentSortOption: ChecklistSortOption? = null,
+    onSelectSortOption: ((ChecklistSortOption) -> Unit)? = null,
+    onMoveCategory: ((name: String, direction: Int) -> Unit)? = null,
     onAddCategory: (String) -> Unit,
     onRenameCategory: (oldName: String, newName: String) -> Unit,
     onDeleteCategory: (name: String, moveItemsTo: String?) -> Unit,
@@ -67,6 +77,40 @@ fun ManageCategoriesDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (currentSortOption != null && onSelectSortOption != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.Sort,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Sort Categories",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ChecklistSortOption.entries.forEach { option ->
+                                FilterChip(
+                                    selected = currentSortOption == option,
+                                    onClick = { onSelectSortOption(option) },
+                                    label = { Text(option.label) },
+                                    modifier = Modifier.height(32.dp).testTag("manage_sort_${option.name}")
+                                )
+                            }
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -109,7 +153,7 @@ fun ManageCategoriesDialog(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        categories.forEach { entry ->
+                        categories.forEachIndexed { index, entry ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -137,9 +181,33 @@ fun ManageCategoriesDialog(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    if (onMoveCategory != null && categories.size > 1) {
+                                        IconButton(
+                                            onClick = { onMoveCategory(entry.name, -1) },
+                                            enabled = index > 0,
+                                            modifier = Modifier.size(36.dp).testTag("move_category_up_${entry.name}")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.KeyboardArrowUp,
+                                                contentDescription = "Move ${entry.name} up",
+                                                tint = if (index > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onMoveCategory(entry.name, 1) },
+                                            enabled = index < categories.lastIndex,
+                                            modifier = Modifier.size(36.dp).testTag("move_category_down_${entry.name}")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.KeyboardArrowDown,
+                                                contentDescription = "Move ${entry.name} down",
+                                                tint = if (index < categories.lastIndex) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
+                                            )
+                                        }
+                                    }
                                     IconButton(
                                         onClick = { renameTarget = entry.name },
-                                        modifier = Modifier.testTag("manage_rename_category_${entry.name}")
+                                        modifier = Modifier.size(36.dp).testTag("manage_rename_category_${entry.name}")
                                     ) {
                                         Icon(
                                             Icons.Rounded.Edit,
@@ -155,7 +223,7 @@ fun ManageCategoriesDialog(
                                                 deleteTarget = entry
                                             }
                                         },
-                                        modifier = Modifier.testTag("manage_delete_category_${entry.name}")
+                                        modifier = Modifier.size(36.dp).testTag("manage_delete_category_${entry.name}")
                                     ) {
                                         Icon(
                                             Icons.Rounded.Delete,

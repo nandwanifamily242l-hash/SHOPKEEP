@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Html
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
@@ -95,6 +97,7 @@ import com.example.ui.components.ImageUtils
 import com.example.ui.components.PickerPhotoItem
 import com.example.ui.components.ShareLinkReadyDialog
 import com.example.ui.components.ShareUtils
+import com.example.ui.components.UploadedPhotoLibrary
 import com.example.viewmodel.ShopKeepUiState
 import com.example.viewmodel.TaskViewModel
 import kotlinx.coroutines.Dispatchers
@@ -118,6 +121,7 @@ fun ChecklistScreen(
     }
     var searchQuery by remember { mutableStateOf("") }
     var showSortMenu by remember { mutableStateOf(false) }
+    var showSharedSortMenu by remember { mutableStateOf(false) }
 
     var showAddPersonalItemDialog by remember { mutableStateOf(false) }
     var editingPersonalItem by remember { mutableStateOf<ChecklistItem?>(null) }
@@ -150,6 +154,29 @@ fun ChecklistScreen(
     var showManageSharedBoards by remember { mutableStateOf(false) }
     var showAddSharedItemDialog by remember { mutableStateOf(false) }
     var showShareDialog by remember { mutableStateOf(false) }
+    var showPhotoLibraryDialog by remember { mutableStateOf(false) }
+
+    val uploadedLibraryEntries = remember(
+        uiState.photos,
+        uiState.checklistItems,
+        uiState.sharedChecklists,
+        uiState.sharedBoardItemsCache,
+        uiState.activeSharedCode,
+        uiState.activeSharedItems,
+        uiState.bills,
+        uiState.billArticlesByBillId
+    ) {
+        UploadedPhotoLibrary.collectEntries(
+            shopPhotos = uiState.photos,
+            stockItems = uiState.checklistItems,
+            sharedBoards = uiState.sharedChecklists,
+            sharedBoardItemsByCode = uiState.sharedBoardItemsCache,
+            activeSharedCode = uiState.activeSharedCode,
+            activeSharedItems = uiState.activeSharedItems,
+            bills = uiState.bills,
+            billArticlesByBillId = uiState.billArticlesByBillId
+        )
+    }
 
     val sortedCategories = remember(
         uiState.checklistItems,
@@ -276,7 +303,11 @@ fun ChecklistScreen(
             .filter {
                 searchQuery.isBlank() ||
                     it.title.contains(searchQuery, ignoreCase = true) ||
+                    it.partyName.contains(searchQuery, ignoreCase = true) ||
+                    it.price.contains(searchQuery, ignoreCase = true) ||
+                    it.purchase.contains(searchQuery, ignoreCase = true) ||
                     it.category.contains(searchQuery, ignoreCase = true) ||
+                    it.tags.contains(searchQuery, ignoreCase = true) ||
                     it.notes.contains(searchQuery, ignoreCase = true)
             }
     }
@@ -420,6 +451,7 @@ fun ChecklistScreen(
                                     selected = false,
                                     onClick = {
                                         pickForSharedBoard = false
+                                        viewModel.loadAllBoardsForPhotoLibrary(force = false)
                                         showSmartPhotoSourceDialog = true
                                     },
                                     leadingIcon = {
@@ -427,6 +459,18 @@ fun ChecklistScreen(
                                     },
                                     label = { Text("+ Photo(s)") },
                                     modifier = Modifier.height(32.dp).testTag("add_photo_note_button")
+                                )
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        viewModel.loadAllBoardsForPhotoLibrary(force = false)
+                                        showPhotoLibraryDialog = true
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    },
+                                    label = { Text("Library") },
+                                    modifier = Modifier.height(32.dp).testTag("open_photo_library_button")
                                 )
                                 FilterChip(
                                     selected = true,
@@ -489,7 +533,12 @@ fun ChecklistScreen(
                                                         notes = it.notes,
                                                         isChecked = it.isChecked,
                                                         imageBase64 = it.imageBase64,
-                                                        updatedAt = it.updatedAt
+                                                        updatedAt = it.updatedAt,
+                                                        partyName = it.partyName,
+                                                        price = it.price,
+                                                        purchase = it.purchase,
+                                                        category = it.category,
+                                                        tags = it.tags
                                                     )
                                                 }
                                         }.filter { it.second.isNotEmpty() }
@@ -604,24 +653,28 @@ fun ChecklistScreen(
                                     if (unmarkedPhotos.isNotEmpty()) {
                                         Spacer(Modifier.height(8.dp))
                                         ResponsivePhotoGrid(items = unmarkedPhotos) { photoItem, cardModifier ->
-                                            ChecklistPhotoNoteCard(
-                                                itemId = photoItem.id,
-                                                title = photoItem.title,
-                                                quantity = photoItem.quantity,
-                                                notes = photoItem.notes,
-                                                isSelected = photoItem.isChecked,
-                                                imageBase64 = photoItem.imageBase64,
-                                                onToggleSelect = { viewModel.toggleChecklistItem(photoItem) },
-                                                onPreviewPhoto = { previewPersonalPhotoItem = photoItem },
-                                                onEdit = {
-                                                    editingPersonalItem = photoItem
-                                                    draftPersonalPhotoBase64 = photoItem.imageBase64
-                                                    preselectedCategory = photoItem.category
-                                                    showAddPersonalItemDialog = true
-                                                },
-                                                onDelete = { viewModel.deleteChecklistItem(photoItem.id, permanent = false) },
-                                                modifier = cardModifier
-                                            )
+                                                ChecklistPhotoNoteCard(
+                                                    itemId = photoItem.id,
+                                                    title = photoItem.title,
+                                                    quantity = photoItem.quantity,
+                                                    notes = photoItem.notes,
+                                                    isSelected = photoItem.isChecked,
+                                                    imageBase64 = photoItem.imageBase64,
+                                                    onToggleSelect = { viewModel.toggleChecklistItem(photoItem) },
+                                                    onPreviewPhoto = { previewPersonalPhotoItem = photoItem },
+                                                    onEdit = {
+                                                        editingPersonalItem = photoItem
+                                                        draftPersonalPhotoBase64 = photoItem.imageBase64
+                                                        preselectedCategory = photoItem.category
+                                                        showAddPersonalItemDialog = true
+                                                    },
+                                                    onDelete = { viewModel.deleteChecklistItem(photoItem.id, permanent = false) },
+                                                    modifier = cardModifier,
+                                                    partyName = photoItem.partyName,
+                                                    price = photoItem.price,
+                                                    purchase = photoItem.purchase,
+                                                    tags = photoItem.tags
+                                                )
                                         }
                                     }
 
@@ -698,7 +751,11 @@ fun ChecklistScreen(
                                                     showAddPersonalItemDialog = true
                                                 },
                                                 onDelete = { viewModel.deleteChecklistItem(photoItem.id, permanent = false) },
-                                                modifier = cardModifier
+                                                modifier = cardModifier,
+                                                partyName = photoItem.partyName,
+                                                price = photoItem.price,
+                                                purchase = photoItem.purchase,
+                                                tags = photoItem.tags
                                             )
                                         }
                                     }
@@ -710,12 +767,12 @@ fun ChecklistScreen(
             } else {
                 // SHARED REAL-TIME BOARDS TAB (compact scrollable header so photos & categories fill the screen)
                 val activeBoard = uiState.activeSharedBoard
-                val sharedCategories = remember(activeBoard?.categories, uiState.activeSharedItems) {
-                    ((activeBoard?.categories ?: emptyList()) + uiState.activeSharedItems.map { it.category })
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                        .distinctBy { it.lowercase() }
-                        .sortedBy { it.lowercase() }
+                val sharedCategories = remember(
+                    activeBoard?.categories,
+                    uiState.activeSharedItems,
+                    uiState.sharedChecklistSortOption
+                ) {
+                    viewModel.visibleSharedCategories()
                 }
 
                 LazyColumn(
@@ -753,11 +810,22 @@ fun ChecklistScreen(
                                         selected = false,
                                         onClick = {
                                             pickForSharedBoard = true
+                                            viewModel.loadAllBoardsForPhotoLibrary(force = false)
                                             showSmartPhotoSourceDialog = true
                                         },
                                         leadingIcon = { Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(15.dp)) },
                                         label = { Text("+ Photo(s)") },
                                         modifier = Modifier.height(32.dp).testTag("add_shared_photo_note_button")
+                                    )
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            viewModel.loadAllBoardsForPhotoLibrary(force = false)
+                                            showPhotoLibraryDialog = true
+                                        },
+                                        leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                        label = { Text("Library") },
+                                        modifier = Modifier.height(32.dp).testTag("open_shared_photo_library_button")
                                     )
                                     FilterChip(
                                         selected = true,
@@ -773,6 +841,29 @@ fun ChecklistScreen(
                                         label = { Text("Categories") },
                                         modifier = Modifier.height(32.dp).testTag("edit_shared_categories_button")
                                     )
+                                    Box {
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { showSharedSortMenu = true },
+                                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                            label = { Text(uiState.sharedChecklistSortOption.label) },
+                                            modifier = Modifier.height(32.dp).testTag("shared_checklist_sort_button")
+                                        )
+                                        DropdownMenu(
+                                            expanded = showSharedSortMenu,
+                                            onDismissRequest = { showSharedSortMenu = false }
+                                        ) {
+                                            ChecklistSortOption.entries.forEach { option ->
+                                                DropdownMenuItem(
+                                                    text = { Text(option.label) },
+                                                    onClick = {
+                                                        viewModel.setSharedChecklistSortOption(option)
+                                                        showSharedSortMenu = false
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
                                     FilterChip(
                                         selected = false,
                                         onClick = {
@@ -786,7 +877,12 @@ fun ChecklistScreen(
                                                             notes = it.notes,
                                                             isChecked = it.isChecked,
                                                             imageBase64 = it.imageBase64,
-                                                            updatedAt = it.updatedAt
+                                                            updatedAt = it.updatedAt,
+                                                            partyName = it.partyName,
+                                                            price = it.price,
+                                                            purchase = it.purchase,
+                                                            category = it.category,
+                                                            tags = it.tags
                                                         )
                                                     }
                                             }.filter { it.second.isNotEmpty() }
@@ -947,7 +1043,11 @@ fun ChecklistScreen(
                                                         showAddSharedItemDialog = true
                                                     },
                                                     onDelete = { viewModel.deleteSharedItem(photoItem.id) },
-                                                    modifier = cardModifier
+                                                    modifier = cardModifier,
+                                                    partyName = photoItem.partyName,
+                                                    price = photoItem.price,
+                                                    purchase = photoItem.purchase,
+                                                    tags = photoItem.tags
                                                 )
                                             }
                                         }
@@ -1004,7 +1104,11 @@ fun ChecklistScreen(
                                                         showAddSharedItemDialog = true
                                                     },
                                                     onDelete = { viewModel.deleteSharedItem(photoItem.id) },
-                                                    modifier = cardModifier
+                                                    modifier = cardModifier,
+                                                    partyName = photoItem.partyName,
+                                                    price = photoItem.price,
+                                                    purchase = photoItem.purchase,
+                                                    tags = photoItem.tags
                                                 )
                                             }
                                         }
@@ -1021,8 +1125,12 @@ fun ChecklistScreen(
         var title by remember(editingPersonalItem?.id, draftPersonalPhotoTitle) {
             mutableStateOf(editingPersonalItem?.title ?: draftPersonalPhotoTitle)
         }
+        var partyName by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.partyName ?: "") }
+        var price by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.price ?: "") }
+        var purchase by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.purchase ?: "") }
         var qty by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.quantity ?: "") }
         var category by remember(editingPersonalItem?.id, preselectedCategory) { mutableStateOf(preselectedCategory) }
+        var tags by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.tags ?: "") }
         var notes by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.notes ?: "") }
         val draftBitmap = remember(draftPersonalPhotoBase64) {
             ImageUtils.decodeBitmapFromBase64(draftPersonalPhotoBase64)
@@ -1039,7 +1147,12 @@ fun ChecklistScreen(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     if (draftBitmap != null) {
                         Box(
                             modifier = Modifier
@@ -1087,50 +1200,27 @@ fun ChecklistScreen(
                             Text("Attach Photo(s)")
                         }
                     }
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it },
-                        label = {
-                            Text(if (draftBitmap != null) "Photo Title / Label (optional)" else "Item Name")
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("checklist_item_title_input")
-                    )
-                    OutlinedTextField(
-                        value = qty,
-                        onValueChange = { qty = it },
-                        label = { Text("Quantity (e.g. 2 crates, 10 kg)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (sortedCategories.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            sortedCategories.forEach { catOption ->
-                                FilterChip(
-                                    selected = category.equals(catOption, ignoreCase = true),
-                                    onClick = { category = catOption },
-                                    label = { Text(catOption) }
-                                )
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = category,
-                        onValueChange = { category = it },
-                        label = { Text("Category") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = notes,
-                        onValueChange = { notes = it },
-                        label = { Text("Supplier / Notes") },
-                        modifier = Modifier.fillMaxWidth()
+                    ImageMetadataFormFields(
+                        name = title,
+                        onNameChange = { title = it },
+                        partyName = partyName,
+                        onPartyNameChange = { partyName = it },
+                        price = price,
+                        onPriceChange = { price = it },
+                        purchase = purchase,
+                        onPurchaseChange = { purchase = it },
+                        category = category,
+                        onCategoryChange = { category = it },
+                        tags = tags,
+                        onTagsChange = { tags = it },
+                        notes = notes,
+                        onNotesChange = { notes = it },
+                        availableCategories = sortedCategories,
+                        nameLabel = if (draftBitmap != null) "1. Name (optional)" else "1. Name",
+                        quantity = qty,
+                        onQuantityChange = { qty = it },
+                        nameTestTag = "checklist_item_title_input",
+                        categoryTestTag = "checklist_item_category_input"
                     )
                 }
             },
@@ -1145,7 +1235,11 @@ fun ChecklistScreen(
                                 quantity = qty,
                                 category = category,
                                 notes = notes,
-                                imageBase64 = draftPersonalPhotoBase64
+                                imageBase64 = draftPersonalPhotoBase64,
+                                partyName = partyName,
+                                price = price,
+                                purchase = purchase,
+                                tags = tags
                             )
                             draftPersonalPhotoBase64 = ""
                             showAddPersonalItemDialog = false
@@ -1171,6 +1265,9 @@ fun ChecklistScreen(
             title = "Edit Stock Categories",
             categories = entries,
             fallbackMoveTarget = "General Stock",
+            currentSortOption = uiState.checklistSortOption,
+            onSelectSortOption = { viewModel.setChecklistSortOption(it) },
+            onMoveCategory = { name, dir -> viewModel.movePersonalCategory(name, dir) },
             onAddCategory = { viewModel.addChecklistCategory(it) },
             onRenameCategory = { oldName, newName -> viewModel.renameChecklistCategory(oldName, newName) },
             onDeleteCategory = { name, moveTo -> viewModel.deleteChecklistCategory(name, moveTo) },
@@ -1180,11 +1277,7 @@ fun ChecklistScreen(
 
     val currentSharedBoardForCategories = uiState.activeSharedBoard
     if (showManageSharedCategories && currentSharedBoardForCategories != null) {
-        val sharedCatNames = (currentSharedBoardForCategories.categories + uiState.activeSharedItems.map { it.category })
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase() }
-            .sortedBy { it.lowercase() }
+        val sharedCatNames = viewModel.visibleSharedCategories()
         val entries = sharedCatNames.map { cat ->
             EditableCategoryEntry(
                 name = cat,
@@ -1195,6 +1288,9 @@ fun ChecklistScreen(
             title = "Edit Live Board Categories",
             categories = entries,
             fallbackMoveTarget = "Supplies",
+            currentSortOption = uiState.sharedChecklistSortOption,
+            onSelectSortOption = { viewModel.setSharedChecklistSortOption(it) },
+            onMoveCategory = { name, dir -> viewModel.moveSharedCategory(name, dir) },
             onAddCategory = { viewModel.addSharedCategory(it) },
             onRenameCategory = { oldName, newName -> viewModel.renameSharedCategory(oldName, newName) },
             onDeleteCategory = { name, moveTo -> viewModel.deleteSharedCategory(name, moveTo) },
@@ -1314,10 +1410,14 @@ fun ChecklistScreen(
         var title by remember(editingSharedItem?.id, draftSharedPhotoTitle) {
             mutableStateOf(editingSharedItem?.title ?: draftSharedPhotoTitle)
         }
+        var partyName by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.partyName ?: "") }
+        var price by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.price ?: "") }
+        var purchase by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.purchase ?: "") }
         var qty by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.quantity ?: "") }
         var category by remember(editingSharedItem?.id, board?.shareCode) {
             mutableStateOf(editingSharedItem?.category ?: board?.categories?.firstOrNull() ?: "Supplies")
         }
+        var tags by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.tags ?: "") }
         var notes by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.notes ?: "") }
         val draftBitmap = remember(draftSharedPhotoBase64) {
             ImageUtils.decodeBitmapFromBase64(draftSharedPhotoBase64)
@@ -1334,7 +1434,12 @@ fun ChecklistScreen(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     if (draftBitmap != null) {
                         Box(
                             modifier = Modifier
@@ -1382,53 +1487,32 @@ fun ChecklistScreen(
                             Text("Attach Photo(s)")
                         }
                     }
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it },
-                        label = { Text(if (draftBitmap != null) "Photo Title (optional)" else "Item Name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = qty,
-                        onValueChange = { qty = it },
-                        label = { Text("Quantity") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                     val sharedCatChoices = ((board?.categories ?: emptyList()) + uiState.activeSharedItems.map { it.category })
                         .map { it.trim() }
                         .filter { it.isNotEmpty() }
                         .distinctBy { it.lowercase() }
                         .sortedBy { it.lowercase() }
-                    if (sharedCatChoices.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            sharedCatChoices.forEach { catOption ->
-                                FilterChip(
-                                    selected = category.equals(catOption, ignoreCase = true),
-                                    onClick = { category = catOption },
-                                    label = { Text(catOption) }
-                                )
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = category,
-                        onValueChange = { category = it },
-                        label = { Text("Category") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = notes,
-                        onValueChange = { notes = it },
-                        label = { Text("Notes (optional)") },
-                        modifier = Modifier.fillMaxWidth()
+                    ImageMetadataFormFields(
+                        name = title,
+                        onNameChange = { title = it },
+                        partyName = partyName,
+                        onPartyNameChange = { partyName = it },
+                        price = price,
+                        onPriceChange = { price = it },
+                        purchase = purchase,
+                        onPurchaseChange = { purchase = it },
+                        category = category,
+                        onCategoryChange = { category = it },
+                        tags = tags,
+                        onTagsChange = { tags = it },
+                        notes = notes,
+                        onNotesChange = { notes = it },
+                        availableCategories = sharedCatChoices,
+                        nameLabel = if (draftBitmap != null) "1. Name (optional)" else "1. Name",
+                        quantity = qty,
+                        onQuantityChange = { qty = it },
+                        nameTestTag = "shared_item_title_input",
+                        categoryTestTag = "shared_item_category_input"
                     )
                 }
             },
@@ -1442,7 +1526,11 @@ fun ChecklistScreen(
                             quantity = qty,
                             category = category,
                             notes = notes,
-                            imageBase64 = draftSharedPhotoBase64
+                            imageBase64 = draftSharedPhotoBase64,
+                            partyName = partyName,
+                            price = price,
+                            purchase = purchase,
+                            tags = tags
                         )
                         draftSharedPhotoBase64 = ""
                         editingSharedItem = null
@@ -1473,7 +1561,12 @@ fun ChecklistScreen(
                     editorTargetBitmap = bmp
                     previewPersonalPhotoItem = null
                 },
-                onDismiss = { previewPersonalPhotoItem = null }
+                onDismiss = { previewPersonalPhotoItem = null },
+                partyName = latest.partyName,
+                price = latest.price,
+                purchase = latest.purchase,
+                category = latest.category,
+                tags = latest.tags
             )
         } else {
             previewPersonalPhotoItem = null
@@ -1497,7 +1590,12 @@ fun ChecklistScreen(
                     editorTargetBitmap = bmp
                     previewSharedPhotoItem = null
                 },
-                onDismiss = { previewSharedPhotoItem = null }
+                onDismiss = { previewSharedPhotoItem = null },
+                partyName = latest.partyName,
+                price = latest.price,
+                purchase = latest.purchase,
+                category = latest.category,
+                tags = latest.tags
             )
         } else {
             previewSharedPhotoItem = null
@@ -1523,7 +1621,11 @@ fun ChecklistScreen(
                         quantity = directPersonal.quantity,
                         category = directPersonal.category,
                         notes = directPersonal.notes,
-                        imageBase64 = encoded
+                        imageBase64 = encoded,
+                        partyName = directPersonal.partyName,
+                        price = directPersonal.price,
+                        purchase = directPersonal.purchase,
+                        tags = directPersonal.tags
                     )
                 } else if (directShared != null) {
                     viewModel.saveSharedItem(
@@ -1532,7 +1634,11 @@ fun ChecklistScreen(
                         quantity = directShared.quantity,
                         category = directShared.category,
                         notes = directShared.notes,
-                        imageBase64 = encoded
+                        imageBase64 = encoded,
+                        partyName = directShared.partyName,
+                        price = directShared.price,
+                        purchase = directShared.purchase,
+                        tags = directShared.tags
                     )
                 } else if (editorForShared) {
                     draftSharedPhotoBase64 = encoded
@@ -1575,14 +1681,18 @@ fun ChecklistScreen(
             onRemovePhoto = { id ->
                 draftMultiPersonalPhotos = draftMultiPersonalPhotos.filterNot { it.id == id }
             },
-            onSaveAll = { baseTitle, qty, cat, notes ->
+            onSaveMetadata = { meta ->
                 viewModel.saveMultipleChecklistPhotos(
                     photosBase64 = draftMultiPersonalPhotos.map { it.base64 },
-                    baseTitle = baseTitle,
-                    quantity = qty,
-                    category = cat,
-                    notes = notes,
-                    photoTitles = draftMultiPersonalPhotos.map { it.displayName }
+                    baseTitle = meta.name,
+                    quantity = meta.quantity,
+                    category = meta.category,
+                    notes = meta.notes,
+                    photoTitles = draftMultiPersonalPhotos.map { it.displayName },
+                    partyName = meta.partyName,
+                    price = meta.price,
+                    purchase = meta.purchase,
+                    tags = meta.tags
                 )
                 draftMultiPersonalPhotos = emptyList()
             },
@@ -1610,14 +1720,18 @@ fun ChecklistScreen(
             onRemovePhoto = { id ->
                 draftMultiSharedPhotos = draftMultiSharedPhotos.filterNot { it.id == id }
             },
-            onSaveAll = { baseTitle, qty, cat, notes ->
+            onSaveMetadata = { meta ->
                 viewModel.saveMultipleSharedPhotos(
                     photosBase64 = draftMultiSharedPhotos.map { it.base64 },
-                    baseTitle = baseTitle,
-                    quantity = qty,
-                    category = cat,
-                    notes = notes,
-                    photoTitles = draftMultiSharedPhotos.map { it.displayName }
+                    baseTitle = meta.name,
+                    quantity = meta.quantity,
+                    category = meta.category,
+                    notes = meta.notes,
+                    photoTitles = draftMultiSharedPhotos.map { it.displayName },
+                    partyName = meta.partyName,
+                    price = meta.price,
+                    purchase = meta.purchase,
+                    tags = meta.tags
                 )
                 draftMultiSharedPhotos = emptyList()
             },
@@ -1629,6 +1743,8 @@ fun ChecklistScreen(
         SmartPhotoSourceDialog(
             title = if (pickForSharedBoard) "Add Shared Photo Note(s)" else "Add Photo Note(s)",
             savedAreaPhotos = uiState.photos,
+            uploadedLibraryPhotos = uploadedLibraryEntries,
+            isLoadingLibrary = uiState.isLoadingLibrary,
             folderRefreshKey = albumRefreshKey,
             onOpenFileSearchPicker = {
                 showSmartPhotoSourceDialog = false
@@ -1648,6 +1764,37 @@ fun ChecklistScreen(
                 handlePickedBrowserPhotos(picked)
             },
             onDismiss = { showSmartPhotoSourceDialog = false }
+        )
+    }
+
+    if (showPhotoLibraryDialog) {
+        val defaultTargetKey = if (selectedSubTab == 1 && uiState.activeSharedCode != null) {
+            uiState.activeSharedCode!!
+        } else {
+            UploadedPhotoLibrary.TARGET_PERSONAL_STOCK
+        }
+        val photoCategories = remember(uiState.photos) {
+            (viewModel.defaultPhotoCategories + uiState.photos.map { it.category })
+                .distinct()
+                .sortedBy { it.lowercase() }
+        }
+        UploadedPhotoLibraryDialog(
+            entries = uploadedLibraryEntries,
+            sharedBoards = uiState.sharedChecklists,
+            personalCategories = sortedCategories,
+            photoCategories = photoCategories,
+            defaultTargetBoardKey = defaultTargetKey,
+            isLoadingLibrary = uiState.isLoadingLibrary,
+            onRefreshLibrary = { viewModel.loadAllBoardsForPhotoLibrary(force = true) },
+            onCopyPhotosToBoard = { picked, boardKey, overrideCategory, customNotes ->
+                viewModel.copyLibraryPhotosToTarget(
+                    entries = picked,
+                    targetBoardKey = boardKey,
+                    overrideCategory = overrideCategory,
+                    customNotes = customNotes
+                )
+            },
+            onDismiss = { showPhotoLibraryDialog = false }
         )
     }
 }

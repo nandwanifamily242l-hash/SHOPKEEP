@@ -50,7 +50,7 @@ data class PhotoEditSpec(
 
 object ImageUtils {
 
-    fun decodeBitmapFromBase64(base64: String): Bitmap? {
+    fun decodeBitmapFromBase64(base64: String, maxDimension: Int = 0): Bitmap? {
         if (base64.isBlank()) return null
         return try {
             val cleaned = if (base64.contains("base64,")) {
@@ -59,7 +59,21 @@ object ImageUtils {
                 base64.trim()
             }
             val bytes = Base64.decode(cleaned, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            if (maxDimension > 0) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sampleSize = 1
+                while (
+                    bounds.outWidth / sampleSize > maxDimension ||
+                    bounds.outHeight / sampleSize > maxDimension
+                ) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+            } else {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
         } catch (_: Exception) {
             null
         }
@@ -262,6 +276,9 @@ object ImageUtils {
             scaled.compress(Bitmap.CompressFormat.JPEG, currentQuality, out)
             currentQuality -= 10
         } while (out.size() > 450_000 && currentQuality >= 35)
+        if (scaled !== bitmap && !scaled.isRecycled) {
+            scaled.recycle()
+        }
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 

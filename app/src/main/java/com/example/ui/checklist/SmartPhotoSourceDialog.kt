@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,8 +68,11 @@ import coil.request.ImageRequest
 import com.example.data.model.AreaPhoto
 import com.example.ui.components.DeviceAlbumBrowser
 import com.example.ui.components.ImageUtils
+import com.example.ui.components.LibraryPhotoEntry
+import com.example.ui.components.LibrarySortOrder
 import com.example.ui.components.PhotoPickerSortOrder
 import com.example.ui.components.PickerPhotoItem
+import com.example.ui.components.UploadedPhotoLibrary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -76,6 +80,8 @@ import kotlinx.coroutines.withContext
 fun SmartPhotoSourceDialog(
     title: String = "Select Photo(s)",
     savedAreaPhotos: List<AreaPhoto>,
+    uploadedLibraryPhotos: List<LibraryPhotoEntry> = emptyList(),
+    isLoadingLibrary: Boolean = false,
     folderRefreshKey: Int = 0,
     maxSelection: Int = 20,
     onOpenFileSearchPicker: () -> Unit,
@@ -87,6 +93,8 @@ fun SmartPhotoSourceDialog(
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
     var viewAlbumsTab by remember { mutableStateOf(false) }
+    var viewLibraryTab by remember { mutableStateOf(false) }
+    var librarySourceKey by remember { mutableStateOf(LibraryPhotoEntry.SOURCE_ALL) }
     var selectedAlbum by remember { mutableStateOf<String?>(null) }
     var sortOrder by remember { mutableStateOf(PhotoPickerSortOrder.NAME_ASC) }
     var selectedIds by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -111,8 +119,8 @@ fun SmartPhotoSourceDialog(
         }
     }
 
-    val allPhotos = remember(devicePhotos, savedAreaPhotos) {
-        val savedItems = savedAreaPhotos
+    val savedItems = remember(savedAreaPhotos) {
+        savedAreaPhotos
             .filter { it.imageBase64.isNotBlank() }
             .map { area ->
                 PickerPhotoItem(
@@ -124,10 +132,46 @@ fun SmartPhotoSourceDialog(
                     lastModified = area.createdAt
                 )
             }
-        devicePhotos + savedItems
     }
 
-    val sortedAlbums = remember(allPhotos, searchQuery) {
+    val uniqueLibraryEntries = remember(uploadedLibraryPhotos) {
+        UploadedPhotoLibrary.deduplicateEntries(uploadedLibraryPhotos)
+    }
+
+    val librarySortOrder = when (sortOrder) {
+        PhotoPickerSortOrder.NAME_ASC -> LibrarySortOrder.NAME_ASC
+        PhotoPickerSortOrder.NAME_DESC -> LibrarySortOrder.NAME_DESC
+        PhotoPickerSortOrder.NEWEST -> LibrarySortOrder.NEWEST
+    }
+
+    val filteredLibraryEntries = remember(
+        uploadedLibraryPhotos,
+        librarySourceKey,
+        searchQuery,
+        librarySortOrder
+    ) {
+        UploadedPhotoLibrary.filterAndSort(
+            entries = uploadedLibraryPhotos,
+            sourceFilterKey = librarySourceKey,
+            searchQuery = searchQuery,
+            sortOrder = librarySortOrder,
+            deduplicateInAll = true
+        )
+    }
+
+    val libraryPickerItems = remember(filteredLibraryEntries) {
+        UploadedPhotoLibrary.toPickerPhotoItems(filteredLibraryEntries)
+    }
+
+    val allPhotos = remember(devicePhotos, savedItems, uploadedLibraryPhotos) {
+        val savedIds = savedItems.map { it.id }.toSet()
+        val extraLibraryItems = UploadedPhotoLibrary.toPickerPhotoItems(
+            UploadedPhotoLibrary.deduplicateEntries(uploadedLibraryPhotos)
+        ).filterNot { it.id in savedIds }
+        devicePhotos + savedItems + extraLibraryItems
+    }
+
+    val sortedAlbums = remember(allPhotos, searchQuery, viewAlbumsTab) {
         DeviceAlbumBrowser.buildSortedAlbumSummaries(
             photos = allPhotos,
             searchQuery = if (viewAlbumsTab) searchQuery else ""
@@ -143,8 +187,8 @@ fun SmartPhotoSourceDialog(
         )
     }
 
-    val photoLookup = remember(allPhotos) {
-        allPhotos.associateBy { it.id }
+    val photoLookup = remember(allPhotos, libraryPickerItems) {
+        (allPhotos + libraryPickerItems).associateBy { it.id }
     }
 
     AlertDialog(
@@ -153,7 +197,11 @@ fun SmartPhotoSourceDialog(
             Column {
                 Text(title, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "Search by name, browse albums A–Z, or open Gallery",
+                    text = if (maxSelection > 1) {
+                        "Select up to $maxSelection photos • Library, Search, or Gallery"
+                    } else {
+                        "Reuse uploaded Library pics, search by name, or pick from Gallery"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -207,7 +255,7 @@ fun SmartPhotoSourceDialog(
                     )
                 }
 
-                if (isScanningFolders) {
+                if (isScanningFolders || isLoadingLibrary) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
 
@@ -225,32 +273,49 @@ fun SmartPhotoSourceDialog(
                             }
                         }
                     },
-                    label = { Text("Search photo or album by name") },
+                    label = { Text("Search photo, board, or album by name") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("photo_picker_search_input")
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     FilterChip(
-                        selected = !viewAlbumsTab,
-                        onClick = { viewAlbumsTab = false },
+                        selected = !viewAlbumsTab && !viewLibraryTab,
+                        onClick = {
+                            viewAlbumsTab = false
+                            viewLibraryTab = false
+                        },
                         label = { Text("Photos (${filteredSortedPhotos.size})") },
                         modifier = Modifier.testTag("picker_tab_photos")
                     )
+                    if (uniqueLibraryEntries.isNotEmpty() || isLoadingLibrary) {
+                        FilterChip(
+                            selected = viewLibraryTab,
+                            onClick = {
+                                viewAlbumsTab = false
+                                viewLibraryTab = true
+                                visibleLimit = 60
+                            },
+                            label = { Text("Library (${uniqueLibraryEntries.size})") },
+                            modifier = Modifier.testTag("picker_tab_library")
+                        )
+                    }
                     FilterChip(
                         selected = viewAlbumsTab,
                         onClick = {
                             selectedAlbum = null
+                            viewLibraryTab = false
                             viewAlbumsTab = true
                         },
                         label = { Text("Albums A–Z (${sortedAlbums.size})") },
                         modifier = Modifier.testTag("picker_tab_albums")
                     )
-                    Spacer(Modifier.weight(1f))
                     TextButton(
                         onClick = {
                             sortOrder = when (sortOrder) {
@@ -264,6 +329,34 @@ fun SmartPhotoSourceDialog(
                         Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(3.dp))
                         Text(sortOrder.label, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+
+                if (viewLibraryTab) {
+                    val distinctSources = remember(uploadedLibraryPhotos) {
+                        uploadedLibraryPhotos
+                            .map { it.sourceFilterKey to it.sourceLabel }
+                            .distinctBy { it.first }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = librarySourceKey == LibraryPhotoEntry.SOURCE_ALL,
+                            onClick = { librarySourceKey = LibraryPhotoEntry.SOURCE_ALL },
+                            label = { Text("All (${uniqueLibraryEntries.size})") }
+                        )
+                        distinctSources.forEach { (key, label) ->
+                            val count = uploadedLibraryPhotos.count { it.sourceFilterKey == key }
+                            FilterChip(
+                                selected = librarySourceKey == key,
+                                onClick = { librarySourceKey = key },
+                                label = { Text("$label ($count)") }
+                            )
+                        }
                     }
                 }
 
@@ -313,6 +406,7 @@ fun SmartPhotoSourceDialog(
                     }
                 }
 
+                val activePhotoList = if (viewLibraryTab) libraryPickerItems else filteredSortedPhotos
                 if (viewAlbumsTab) {
                     if (sortedAlbums.isEmpty()) {
                         EmptyBrowserNotice(linkedFolderCount = linkedFolderCount)
@@ -329,6 +423,7 @@ fun SmartPhotoSourceDialog(
                                         .clickable {
                                             selectedAlbum = album.name
                                             viewAlbumsTab = false
+                                            viewLibraryTab = false
                                             visibleLimit = 60
                                         }
                                         .testTag("album_row_${album.name}")
@@ -371,10 +466,10 @@ fun SmartPhotoSourceDialog(
                         }
                     }
                 } else {
-                    if (filteredSortedPhotos.isEmpty()) {
+                    if (activePhotoList.isEmpty()) {
                         EmptyBrowserNotice(linkedFolderCount = linkedFolderCount)
                     } else {
-                        val visiblePhotos = filteredSortedPhotos.take(visibleLimit)
+                        val visiblePhotos = activePhotoList.take(visibleLimit)
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             visiblePhotos.chunked(2).forEach { rowItems ->
                                 Row(
@@ -403,12 +498,12 @@ fun SmartPhotoSourceDialog(
                                     }
                                 }
                             }
-                            if (filteredSortedPhotos.size > visibleLimit) {
+                            if (activePhotoList.size > visibleLimit) {
                                 TextButton(
                                     onClick = { visibleLimit += 60 },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Show More (${filteredSortedPhotos.size - visibleLimit} remaining)")
+                                    Text("Show More (${activePhotoList.size - visibleLimit} remaining)")
                                 }
                             }
                         }

@@ -10,6 +10,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.example.data.model.ChecklistItem
+import com.example.data.model.SharedBillLink
 import com.example.data.model.SharedChecklist
 import com.example.data.model.SharedChecklistItem
 import java.io.File
@@ -21,7 +22,12 @@ data class HtmlChecklistItem(
     val notes: String = "",
     val isChecked: Boolean = false,
     val imageBase64: String = "",
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val partyName: String = "",
+    val price: String = "",
+    val purchase: String = "",
+    val category: String = "",
+    val tags: String = ""
 )
 
 object ShareUtils {
@@ -65,6 +71,17 @@ object ShareUtils {
 
     fun buildAppLink(shareCode: String): String =
         "shopkeep://checklist/${shareCode.trim().uppercase()}"
+
+    fun buildBillsLiveWebUrl(shareCode: String, baseUrl: String = DEFAULT_WEB_BASE_URL): String {
+        val cleanBase = baseUrl.trim().trimEnd('/').ifBlank { DEFAULT_WEB_BASE_URL }
+        return "$cleanBase/?bills=${URLEncoder.encode(shareCode.trim().uppercase(), "UTF-8")}"
+    }
+
+    fun buildBillsLiveWebUrl(context: Context, shareCode: String): String =
+        buildBillsLiveWebUrl(shareCode, getWebBaseUrl(context))
+
+    fun buildBillsAppLink(shareCode: String): String =
+        "shopkeep://bills/${shareCode.trim().uppercase()}"
 
     fun openWebUrlInBrowser(context: Context, url: String) {
         val uri = Uri.parse(url)
@@ -182,6 +199,49 @@ object ShareUtils {
         }
     }
 
+    fun buildSharedBillsShareMessage(
+        context: Context,
+        link: SharedBillLink
+    ): String {
+        val webUrl = buildBillsLiveWebUrl(context, link.shareCode)
+        val scope = if (link.categoryFilter.isBlank() || link.categoryFilter.equals("All", ignoreCase = true)) {
+            "All Categories"
+        } else {
+            link.categoryFilter
+        }
+        return buildString {
+            appendLine("ShopKeep Private Bills Tab: ${link.title}")
+            appendLine("Scope: $scope • ${link.billCount} bills • ${link.articleCount} articles")
+            if (link.allowedEmails.isNotEmpty()) {
+                appendLine("Restricted access: Sign in with your invited Google email to view.")
+            }
+            appendLine()
+            appendLine("Open Bills link:")
+            appendLine(webUrl)
+        }
+    }
+
+    fun shareViaEmail(
+        context: Context,
+        emails: List<String>,
+        subject: String,
+        body: String
+    ) {
+        val cleaned = emails.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val emailIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).apply {
+            if (cleaned.isNotEmpty()) {
+                putExtra(Intent.EXTRA_EMAIL, cleaned.toTypedArray())
+            }
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+        try {
+            context.startActivity(Intent.createChooser(emailIntent, "Send Bills Link via Email"))
+        } catch (_: Exception) {
+            shareText(context, subject, body)
+        }
+    }
+
     fun buildChecklistHtml(
         title: String,
         sections: List<Pair<String, List<HtmlChecklistItem>>>
@@ -234,8 +294,10 @@ object ShareUtils {
                     .hidden { display: none !important; }
                     .lightbox { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.85); display: grid; place-items: center; padding: 16px; z-index: 999; }
                     .lightbox-box { background: #fff; border-radius: 16px; max-width: 560px; width: 100%; overflow: hidden; }
-                    .lightbox-box img { width: 100%; max-height: 72vh; object-fit: contain; background: #0f172a; display: block; }
+                    .lightbox-box img { width: 100%; max-height: 62vh; object-fit: contain; background: #0f172a; display: block; }
                     .lightbox-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; font-weight: 600; }
+                    .lightbox-fields { padding: 0 16px 12px; display: grid; gap: 4px; font-size: 12px; color: #334155; }
+                    .lightbox-fields b { color: #1a3878; }
                     .lightbox-btn { border: none; background: #1a3878; color: #fff; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
                   </style>
                 </head>
@@ -305,6 +367,7 @@ object ShareUtils {
                         <span id="lbTitle">Photo Note</span>
                         <button id="lbClose" type="button" class="lightbox-btn">Close</button>
                       </div>
+                      <div id="lbFields" class="lightbox-fields"></div>
                     </div>
                   </div>
                   <script>
@@ -312,6 +375,7 @@ object ShareUtils {
                       const lb = document.getElementById("lightbox");
                       const lbImg = document.getElementById("lbImg");
                       const lbTitle = document.getElementById("lbTitle");
+                      const lbFields = document.getElementById("lbFields");
                       document.getElementById("lbClose").addEventListener("click", () => lb.classList.add("hidden"));
                       lb.addEventListener("click", (e) => { if (e.target === lb) lb.classList.add("hidden"); });
 
@@ -352,6 +416,26 @@ object ShareUtils {
                           img.addEventListener("click", () => {
                             lbImg.src = img.src;
                             lbTitle.textContent = titleEl ? titleEl.textContent : "Photo Note";
+                            if (lbFields) {
+                              lbFields.innerHTML = "";
+                              const pairs = [
+                                ["1. Name", card.dataset.name || ""],
+                                ["2. Party Name", card.dataset.party || ""],
+                                ["3. Price", card.dataset.price || ""],
+                                ["4. Purchase", card.dataset.purchase || ""],
+                                ["5. Category", card.dataset.category || ""],
+                                ["6. Tags", card.dataset.tags || ""],
+                                ["7. Notes", card.dataset.notes || ""]
+                              ].filter((entry) => entry[1].trim() !== "");
+                              pairs.forEach(([k, v]) => {
+                                const row = document.createElement("div");
+                                const b = document.createElement("b");
+                                b.textContent = k + ": ";
+                                row.appendChild(b);
+                                row.appendChild(document.createTextNode(v));
+                                lbFields.appendChild(row);
+                              });
+                            }
                             lb.classList.remove("hidden");
                           });
                         }
@@ -388,8 +472,22 @@ object ShareUtils {
     private fun appendPhotoCardHtml(sb: StringBuilder, item: HtmlChecklistItem, checked: Boolean) {
         val rawB64 = item.imageBase64.trim()
         val dataSrc = if (rawB64.startsWith("data:")) rawB64 else "data:image/jpeg;base64,$rawB64"
-        val sub = listOf(item.quantity, item.notes).filter { it.isNotBlank() }.joinToString(" • ")
-        sb.append("<div class=\"photo-card${if (checked) " checked" else ""}\">")
+        val subParts = mutableListOf<String>()
+        if (item.partyName.isNotBlank()) subParts.add(item.partyName.trim())
+        if (item.price.isNotBlank()) subParts.add("Price: ${item.price.trim()}")
+        if (item.purchase.isNotBlank()) subParts.add("Pur: ${item.purchase.trim()}")
+        if (item.quantity.isNotBlank()) subParts.add(item.quantity.trim())
+        if (item.tags.isNotBlank()) subParts.add("#${item.tags.trim()}")
+        if (item.notes.isNotBlank()) subParts.add(item.notes.trim())
+        val sub = subParts.joinToString(" • ")
+        sb.append("<div class=\"photo-card${if (checked) " checked" else ""}\"")
+        sb.append(" data-name=\"${escapeHtml(item.title.ifBlank { "Photo Note" })}\"")
+        sb.append(" data-party=\"${escapeHtml(item.partyName.trim())}\"")
+        sb.append(" data-price=\"${escapeHtml(item.price.trim())}\"")
+        sb.append(" data-purchase=\"${escapeHtml(item.purchase.trim())}\"")
+        sb.append(" data-category=\"${escapeHtml(item.category.trim())}\"")
+        sb.append(" data-tags=\"${escapeHtml(item.tags.trim())}\"")
+        sb.append(" data-notes=\"${escapeHtml(item.notes.trim())}\">")
         sb.append("<div class=\"photo-wrap\">")
         sb.append("<img src=\"${escapeHtml(dataSrc)}\" alt=\"${escapeHtml(item.title)}\" loading=\"lazy\" />")
         sb.append("<button type=\"button\" class=\"mark-circle\" title=\"Mark or Unmark\">${if (checked) "✓" else ""}</button>")

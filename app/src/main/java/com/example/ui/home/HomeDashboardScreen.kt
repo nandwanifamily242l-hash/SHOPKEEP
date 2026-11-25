@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckBox
@@ -28,7 +29,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.TaskAlt
@@ -68,6 +68,7 @@ fun HomeDashboardScreen(
     userDisplayName: String,
     onOpenTasks: () -> Unit,
     onOpenChecklist: () -> Unit,
+    onOpenBills: () -> Unit = {},
     onOpenPhotos: () -> Unit,
     onOpenMatrix: () -> Unit,
     onOpenHabits: () -> Unit,
@@ -189,9 +190,17 @@ fun HomeDashboardScreen(
                     onClick = onOpenChecklist
                 )
                 QuickActionCard(
-                    icon = Icons.Rounded.PhotoLibrary,
-                    label = "Shop Photos",
+                    icon = Icons.AutoMirrored.Rounded.ReceiptLong,
+                    label = "Bills (${uiState.bills.size})",
                     tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.weight(1f),
+                    testTag = "quick_bills_button",
+                    onClick = onOpenBills
+                )
+                QuickActionCard(
+                    icon = Icons.Rounded.PhotoLibrary,
+                    label = "Photos",
+                    tint = MaterialTheme.colorScheme.tertiary,
                     modifier = Modifier.weight(1f),
                     testTag = "quick_photos_button",
                     onClick = onOpenPhotos
@@ -199,7 +208,7 @@ fun HomeDashboardScreen(
                 QuickActionCard(
                     icon = Icons.Rounded.GridView,
                     label = "Priority Grid",
-                    tint = MaterialTheme.colorScheme.tertiary,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f),
                     testTag = "quick_matrix_button",
                     onClick = onOpenMatrix
@@ -207,7 +216,7 @@ fun HomeDashboardScreen(
                 QuickActionCard(
                     icon = Icons.Rounded.Repeat,
                     label = "Routines",
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.weight(1f),
                     testTag = "quick_habits_button",
                     onClick = onOpenHabits
@@ -392,7 +401,7 @@ fun HomeDashboardScreen(
                         }
                         if (task.category.equals("Bill", ignoreCase = true)) {
                             Icon(
-                                Icons.Rounded.ReceiptLong,
+                                Icons.AutoMirrored.Rounded.ReceiptLong,
                                 contentDescription = "Bill",
                                 tint = MaterialTheme.colorScheme.secondary
                             )

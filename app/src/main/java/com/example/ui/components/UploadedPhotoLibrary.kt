@@ -1,0 +1,321 @@
+package com.example.ui.components
+
+import com.example.data.model.AreaPhoto
+import com.example.data.model.BillArticlePhoto
+import com.example.data.model.ChecklistItem
+import com.example.data.model.SharedChecklist
+import com.example.data.model.SharedChecklistItem
+import com.example.data.model.ShopBill
+
+enum class LibraryPhotoSourceType(val shortLabel: String) {
+    STOCK_LIST("My Stock"),
+    SHOP_PHOTOS("Shop Photos"),
+    BILLS("Bills"),
+    SHARED_BOARD("Live Board")
+}
+
+enum class LibrarySortOrder(val label: String) {
+    NEWEST("Newest"),
+    NAME_ASC("A → Z"),
+    NAME_DESC("Z → A")
+}
+
+data class LibraryPhotoEntry(
+    val id: String,
+    val title: String,
+    val category: String,
+    val partyName: String = "",
+    val price: String = "",
+    val purchase: String = "",
+    val profitPercentage: String = "",
+    val tags: String = "",
+    val quantity: String = "",
+    val notes: String = "",
+    val imageBase64: String,
+    val sourceType: LibraryPhotoSourceType,
+    val sourceLabel: String,
+    val sourceBoardCode: String? = null,
+    val timestamp: Long = 0L,
+    val contentHash: String = computeContentHash(imageBase64),
+    val usedInSources: List<String> = listOf(sourceLabel)
+) {
+    val sourceFilterKey: String
+        get() = when (sourceType) {
+            LibraryPhotoSourceType.STOCK_LIST -> SOURCE_STOCK_LIST
+            LibraryPhotoSourceType.SHOP_PHOTOS -> SOURCE_SHOP_PHOTOS
+            LibraryPhotoSourceType.BILLS -> SOURCE_BILLS
+            LibraryPhotoSourceType.SHARED_BOARD -> "BOARD:${sourceBoardCode.orEmpty().uppercase()}"
+        }
+
+    companion object {
+        const val SOURCE_ALL = "ALL"
+        const val SOURCE_STOCK_LIST = "STOCK_LIST"
+        const val SOURCE_SHOP_PHOTOS = "SHOP_PHOTOS"
+        const val SOURCE_BILLS = "BILLS"
+
+        fun computeContentHash(base64: String): String {
+            val clean = base64.trim()
+            if (clean.isEmpty()) return ""
+            return "${clean.length}_${clean.take(64).hashCode()}_${clean.takeLast(64).hashCode()}"
+        }
+    }
+}
+
+object UploadedPhotoLibrary {
+    const val TARGET_PERSONAL_STOCK = "__PERSONAL_STOCK__"
+    const val TARGET_SHOP_PHOTOS = "__SHOP_PHOTOS__"
+
+    private val genericTitleRegex = Regex(
+        "^(photo note|shop photo)(\\s+\\d+)?$",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun collectEntries(
+        shopPhotos: List<AreaPhoto>,
+        stockItems: List<ChecklistItem>,
+        sharedBoards: List<SharedChecklist>,
+        sharedBoardItemsByCode: Map<String, List<SharedChecklistItem>>,
+        activeSharedCode: String? = null,
+        activeSharedItems: List<SharedChecklistItem> = emptyList(),
+        bills: List<ShopBill> = emptyList(),
+        billArticlesByBillId: Map<String, List<BillArticlePhoto>> = emptyMap()
+    ): List<LibraryPhotoEntry> {
+        val entries = mutableListOf<LibraryPhotoEntry>()
+
+        // 1. Live board items (prefer activeSharedItems for currently selected board)
+        val mergedBoardMap = sharedBoardItemsByCode.toMutableMap()
+        if (!activeSharedCode.isNullOrBlank()) {
+            mergedBoardMap[activeSharedCode.trim().uppercase()] = activeSharedItems
+        }
+
+        val boardTitleByCode = sharedBoards.associate { board ->
+            board.shareCode.trim().uppercase() to board.title.trim().ifBlank { board.shareCode }
+        }
+
+        mergedBoardMap.forEach { (rawCode, items) ->
+            val code = rawCode.trim().uppercase()
+            if (code.isBlank()) return@forEach
+            val boardLabel = boardTitleByCode[code] ?: code
+            items.filter { it.imageBase64.isNotBlank() }.forEach { item ->
+                val ts = maxOf(item.updatedAt, item.createdAt)
+                entries.add(
+                    LibraryPhotoEntry(
+                        id = "board_${code}_${item.id}",
+                        title = item.title.trim().ifBlank { "Photo Note" },
+                        category = item.category.trim().ifBlank { "Supplies" },
+                        partyName = item.partyName.trim(),
+                        price = item.price.trim(),
+                        purchase = item.purchase.trim(),
+                        tags = item.tags.trim(),
+                        quantity = item.quantity.trim(),
+                        notes = item.notes.trim(),
+                        imageBase64 = item.imageBase64,
+                        sourceType = LibraryPhotoSourceType.SHARED_BOARD,
+                        sourceLabel = boardLabel,
+                        sourceBoardCode = code,
+                        timestamp = ts
+                    )
+                )
+            }
+        }
+
+        // 2. My Stock Lists photo notes
+        stockItems
+            .filter { !it.isDeleted && it.imageBase64.isNotBlank() }
+            .forEach { item ->
+                val ts = maxOf(item.updatedAt, item.createdAt)
+                entries.add(
+                    LibraryPhotoEntry(
+                        id = "stock_${item.id}",
+                        title = item.title.trim().ifBlank { "Photo Note" },
+                        category = item.category.trim().ifBlank { "General Stock" },
+                        partyName = item.partyName.trim(),
+                        price = item.price.trim(),
+                        purchase = item.purchase.trim(),
+                        tags = item.tags.trim(),
+                        quantity = item.quantity.trim(),
+                        notes = item.notes.trim(),
+                        imageBase64 = item.imageBase64,
+                        sourceType = LibraryPhotoSourceType.STOCK_LIST,
+                        sourceLabel = "My Stock Lists",
+                        sourceBoardCode = null,
+                        timestamp = ts
+                    )
+                )
+            }
+
+        // 3. Shop Photos gallery items
+        shopPhotos
+            .filter { it.imageBase64.isNotBlank() }
+            .forEach { photo ->
+                val ts = maxOf(photo.updatedAt, photo.createdAt)
+                entries.add(
+                    LibraryPhotoEntry(
+                        id = "shop_${photo.id}",
+                        title = photo.title.trim().ifBlank { "Shop Photo" },
+                        category = photo.category.trim().ifBlank { "Display Shelves" },
+                        partyName = photo.partyName.trim(),
+                        price = photo.price.trim(),
+                        purchase = photo.purchase.trim(),
+                        tags = photo.tags.trim(),
+                        quantity = "",
+                        notes = photo.notes.trim(),
+                        imageBase64 = photo.imageBase64,
+                        sourceType = LibraryPhotoSourceType.SHOP_PHOTOS,
+                        sourceLabel = "Shop Photos",
+                        sourceBoardCode = null,
+                        timestamp = ts
+                    )
+                )
+            }
+
+        // 4. Bills & attached article photos
+        val billById = bills.associateBy { it.id }
+        bills
+            .filter { it.billImageBase64.isNotBlank() }
+            .forEach { bill ->
+                val ts = maxOf(bill.updatedAt, bill.createdAt)
+                entries.add(
+                    LibraryPhotoEntry(
+                        id = "bill_${bill.id}",
+                        title = bill.title.trim().ifBlank { "Bill" },
+                        category = bill.category.trim().ifBlank { "Suits" },
+                        partyName = bill.partyName.trim(),
+                        price = bill.totalAmount.trim(),
+                        purchase = "",
+                        tags = bill.tags.trim(),
+                        quantity = "",
+                        notes = bill.notes.trim(),
+                        imageBase64 = bill.billImageBase64,
+                        sourceType = LibraryPhotoSourceType.BILLS,
+                        sourceLabel = "Bills • ${bill.title.ifBlank { bill.category }}",
+                        sourceBoardCode = null,
+                        timestamp = ts
+                    )
+                )
+            }
+
+        billArticlesByBillId.forEach { (billId, articles) ->
+            val parentBill = billById[billId]
+            val billTitle = parentBill?.title?.trim().orEmpty().ifBlank { "Bill" }
+            articles.filter { it.imageBase64.isNotBlank() }.forEach { art ->
+                val ts = maxOf(art.updatedAt, art.createdAt)
+                entries.add(
+                    LibraryPhotoEntry(
+                        id = "billart_${billId}_${art.id}",
+                        title = art.title.trim().ifBlank { "Article Photo" },
+                        category = art.category.trim().ifBlank { parentBill?.category ?: "Suits" },
+                        partyName = art.partyName.trim().ifBlank { parentBill?.partyName.orEmpty() },
+                        price = art.price.trim(),
+                        purchase = art.purchase.trim(),
+                        profitPercentage = com.example.data.model.resolveDisplayProfitPercentage(
+                            art.profitPercentage,
+                            art.price,
+                            art.purchase
+                        ),
+                        tags = art.tags.trim(),
+                        quantity = art.quantity.trim(),
+                        notes = art.notes.trim(),
+                        imageBase64 = art.imageBase64,
+                        sourceType = LibraryPhotoSourceType.BILLS,
+                        sourceLabel = "Bills • $billTitle",
+                        sourceBoardCode = null,
+                        timestamp = ts
+                    )
+                )
+            }
+        }
+
+        return entries.sortedByDescending { it.timestamp }
+    }
+
+    fun deduplicateEntries(entries: List<LibraryPhotoEntry>): List<LibraryPhotoEntry> {
+        if (entries.isEmpty()) return emptyList()
+        return entries
+            .groupBy { it.contentHash }
+            .values
+            .map { group ->
+                val best = group.maxWithOrNull(
+                    compareBy<LibraryPhotoEntry>(
+                        { it.title.isNotBlank() && !genericTitleRegex.matches(it.title.trim()) },
+                        { listOf(it.partyName, it.price, it.purchase, it.tags, it.notes).count { f -> f.isNotBlank() } },
+                        { it.title.trim().length },
+                        { it.timestamp }
+                    )
+                ) ?: group.first()
+                val sources = group.map { it.sourceLabel }.distinct()
+                best.copy(
+                    partyName = best.partyName.ifBlank { group.firstNotNullOfOrNull { it.partyName.takeIf(String::isNotBlank) } ?: "" },
+                    price = best.price.ifBlank { group.firstNotNullOfOrNull { it.price.takeIf(String::isNotBlank) } ?: "" },
+                    purchase = best.purchase.ifBlank { group.firstNotNullOfOrNull { it.purchase.takeIf(String::isNotBlank) } ?: "" },
+                    tags = best.tags.ifBlank { group.firstNotNullOfOrNull { it.tags.takeIf(String::isNotBlank) } ?: "" },
+                    notes = best.notes.ifBlank { group.firstNotNullOfOrNull { it.notes.takeIf(String::isNotBlank) } ?: "" },
+                    usedInSources = sources
+                )
+            }
+    }
+
+    fun filterAndSort(
+        entries: List<LibraryPhotoEntry>,
+        sourceFilterKey: String = LibraryPhotoEntry.SOURCE_ALL,
+        searchQuery: String = "",
+        sortOrder: LibrarySortOrder = LibrarySortOrder.NEWEST,
+        deduplicateInAll: Boolean = true
+    ): List<LibraryPhotoEntry> {
+        val base = when (sourceFilterKey) {
+            LibraryPhotoEntry.SOURCE_ALL -> {
+                if (deduplicateInAll) deduplicateEntries(entries) else entries
+            }
+            else -> entries.filter { it.sourceFilterKey.equals(sourceFilterKey, ignoreCase = true) }
+        }
+
+        val q = searchQuery.trim()
+        val searched = if (q.isBlank()) {
+            base
+        } else {
+            base.filter { entry ->
+                entry.title.contains(q, ignoreCase = true) ||
+                    entry.partyName.contains(q, ignoreCase = true) ||
+                    entry.price.contains(q, ignoreCase = true) ||
+                    entry.purchase.contains(q, ignoreCase = true) ||
+                    entry.category.contains(q, ignoreCase = true) ||
+                    entry.tags.contains(q, ignoreCase = true) ||
+                    entry.notes.contains(q, ignoreCase = true) ||
+                    entry.sourceLabel.contains(q, ignoreCase = true) ||
+                    entry.usedInSources.any { it.contains(q, ignoreCase = true) }
+            }
+        }
+
+        return when (sortOrder) {
+            LibrarySortOrder.NEWEST -> searched.sortedWith(
+                compareByDescending<LibraryPhotoEntry> { it.timestamp }
+                    .thenBy { it.title.lowercase() }
+            )
+            LibrarySortOrder.NAME_ASC -> searched.sortedWith(
+                compareBy<LibraryPhotoEntry> { it.title.lowercase() }
+                    .thenByDescending { it.timestamp }
+            )
+            LibrarySortOrder.NAME_DESC -> searched.sortedWith(
+                compareByDescending<LibraryPhotoEntry> { it.title.lowercase() }
+                    .thenByDescending { it.timestamp }
+            )
+        }
+    }
+
+    fun toPickerPhotoItems(entries: List<LibraryPhotoEntry>): List<PickerPhotoItem> {
+        return entries.map { entry ->
+            PickerPhotoItem(
+                id = if (entry.sourceType == LibraryPhotoSourceType.SHOP_PHOTOS) {
+                    entry.id
+                } else {
+                    "lib_${entry.id}"
+                },
+                displayName = entry.title.ifBlank { "Photo Note" },
+                albumName = entry.category.ifBlank { entry.sourceLabel },
+                uri = null,
+                base64 = entry.imageBase64,
+                lastModified = entry.timestamp
+            )
+        }
+    }
+}
