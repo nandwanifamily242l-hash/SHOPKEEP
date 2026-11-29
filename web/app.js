@@ -3,6 +3,10 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  setPersistence,
+  browserLocalPersistence,
   signOut,
   onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
@@ -83,8 +87,10 @@ const billsAuthBadge = document.getElementById("billsAuthBadge");
 const billsAuthTitle = document.getElementById("billsAuthTitle");
 const billsAuthDesc = document.getElementById("billsAuthDesc");
 const billsSignInBtn = document.getElementById("billsSignInBtn");
+const billsRedirectSignInBtn = document.getElementById("billsRedirectSignInBtn");
 const billsSwitchAccountBtn = document.getElementById("billsSwitchAccountBtn");
 const billsRetryBtn = document.getElementById("billsRetryBtn");
+const billsOpenAppBtn = document.getElementById("billsOpenAppBtn");
 const privateBillsSection = document.getElementById("privateBillsSection");
 const billsBoardTitle = document.getElementById("billsBoardTitle");
 const billsBoardMeta = document.getElementById("billsBoardMeta");
@@ -127,6 +133,7 @@ let currentBillsList = [];
 let currentArticlesByBillId = new Map();
 let billsCategoryFilter = "All";
 let billsClubByParty = true;
+let lastBillsSignInError = null;
 
 function normalizeShareCode(raw) {
   return String(raw || "")
@@ -538,7 +545,13 @@ function subscribeToOwnedBoards(uid) {
 
 onAuthStateChanged(auth, (user) => {
   currentUser = user;
+  if (user) {
+    lastBillsSignInError = null;
+  }
   if (isPrivateBillsMode && activeBillsCode) {
+    if (!user && lastBillsSignInError) {
+      return;
+    }
     loadPrivateSharedBills(activeBillsCode);
     return;
   }
@@ -546,29 +559,112 @@ onAuthStateChanged(auth, (user) => {
   refreshAccessUi();
 });
 
-async function triggerGoogleSignIn(forceSelectAccount = false) {
-  try {
-    const authProvider = new GoogleAuthProvider();
-    if (forceSelectAccount) {
-      authProvider.setCustomParameters({ prompt: "select_account" });
+setPersistence(auth, browserLocalPersistence).catch(() => {
+  // Ignore persistence fallback on strict private browsing
+});
+
+function showSignInError(err) {
+  lastBillsSignInError = err || new Error("Sign-in failed");
+  const code = String(err?.code || "");
+  const host = window.location.hostname || "this domain";
+  if (isPrivateBillsMode) {
+    if (code === "auth/unauthorized-domain") {
+      showBillsAuthState({
+        badgeText: `Domain Not Authorized • ${host}`,
+        isDenied: true,
+        title: "Add GitHub Pages Domain in Firebase",
+        desc: `Google Sign-In is currently blocked on ${host}. Open Firebase Console → Authentication → Settings → Authorized domains and add "${host}", or open this link directly in the ShopKeep Android app.`,
+        showSignIn: true,
+        showRedirect: false,
+        showSwitch: false,
+        showRetry: false,
+        showOpenApp: true
+      });
+      return;
     }
-    await signInWithPopup(auth, authProvider);
-  } catch (err) {
-    if (err && err.code === "auth/unauthorized-domain") {
-      alert(
-        "To enable Google Sign-In on " +
-          window.location.hostname +
-          ", add this domain in Firebase Console -> Authentication -> Settings -> Authorized domains."
-      );
-    } else if (err?.code !== "auth/popup-closed-by-user" && err?.code !== "auth/cancelled-popup-request") {
-      alert("Sign-in error: " + (err?.message || "Please try again."));
+    if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request" || code === "auth/popup-blocked") {
+      showBillsAuthState({
+        badgeText: `Private Bills Link • ${activeBillsCode}`,
+        isDenied: true,
+        title: "Browser Blocked or Closed Sign-In Window",
+        desc: "Your mobile browser closed or blocked the sign-in popup before finishing. Tap Try Redirect Sign-In below, or open directly in the ShopKeep Android app.",
+        showSignIn: true,
+        showRedirect: true,
+        showSwitch: false,
+        showRetry: false,
+        showOpenApp: true
+      });
+      return;
     }
+    showBillsAuthState({
+      badgeText: `Sign-In Issue • ${activeBillsCode}`,
+      isDenied: true,
+      title: "Google Sign-In Could Not Complete",
+      desc: (err?.message || "Please try again or use Redirect Sign-In.") + (code ? ` (${code})` : ""),
+      showSignIn: true,
+      showRedirect: true,
+      showSwitch: false,
+      showRetry: false,
+      showOpenApp: true
+    });
+    return;
+  }
+
+  if (code === "auth/unauthorized-domain") {
+    alert(
+      "To enable Google Sign-In on " +
+        host +
+        ", add this domain in Firebase Console -> Authentication -> Settings -> Authorized domains."
+    );
+  } else if (code !== "auth/popup-closed-by-user" && code !== "auth/cancelled-popup-request") {
+    alert("Sign-in error: " + (err?.message || "Please try again."));
   }
 }
 
-signInBtn.addEventListener("click", () => triggerGoogleSignIn(false));
-if (billsSignInBtn) billsSignInBtn.addEventListener("click", () => triggerGoogleSignIn(false));
-if (billsSwitchAccountBtn) billsSwitchAccountBtn.addEventListener("click", () => triggerGoogleSignIn(true));
+async function triggerGoogleSignIn(forceSelectAccount = false, preferRedirect = false) {
+  lastBillsSignInError = null;
+  const authProvider = new GoogleAuthProvider();
+  if (forceSelectAccount) {
+    authProvider.setCustomParameters({ prompt: "select_account" });
+  }
+  if (isPrivateBillsMode) {
+    showBillsAuthState({
+      badgeText: `Private Bills Link • ${activeBillsCode}`,
+      title: "Signing in with Google...",
+      desc: "Complete Google Sign-In in the browser prompt to verify your email address.",
+      showSignIn: true,
+      showRedirect: false,
+      showSwitch: false,
+      showRetry: false,
+      showOpenApp: true
+    });
+  }
+  try {
+    await setPersistence(auth, browserLocalPersistence).catch(() => {});
+    if (preferRedirect) {
+      await signInWithRedirect(auth, authProvider);
+      return;
+    }
+    await signInWithPopup(auth, authProvider);
+  } catch (err) {
+    const code = String(err?.code || "");
+    if (!preferRedirect && (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment")) {
+      try {
+        await signInWithRedirect(auth, authProvider);
+        return;
+      } catch (redirectErr) {
+        showSignInError(redirectErr);
+        return;
+      }
+    }
+    showSignInError(err);
+  }
+}
+
+signInBtn.addEventListener("click", () => triggerGoogleSignIn(false, false));
+if (billsSignInBtn) billsSignInBtn.addEventListener("click", () => triggerGoogleSignIn(false, false));
+if (billsRedirectSignInBtn) billsRedirectSignInBtn.addEventListener("click", () => triggerGoogleSignIn(false, true));
+if (billsSwitchAccountBtn) billsSwitchAccountBtn.addEventListener("click", () => triggerGoogleSignIn(true, false));
 
 signOutBtn.addEventListener("click", () => signOut(auth));
 
@@ -597,18 +693,22 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
     img.style.cursor = "pointer";
     img.addEventListener("click", () => {
       if (photoLightbox && lightboxImg && lightboxTitle) {
+        setLightboxScale(1);
         lightboxImg.src = img.src;
         lightboxTitle.textContent = item.title || "Photo Note";
-        if (lightboxFields) {
+        const renderItemLightboxFields = (targetItem) => {
+          if (!lightboxFields) return;
           lightboxFields.innerHTML = "";
           const fields = [
-            ["1. Name", item.title || ""],
-            ["2. Party Name", item.partyName || ""],
-            ["3. Price", item.price || ""],
-            ["4. Purchase", item.purchase || ""],
-            ["5. Category", item.category || ""],
-            ["6. Tags", item.tags || ""],
-            ["7. Notes", item.notes || ""]
+            ["1. Name", targetItem.title || ""],
+            ["2. Party Name", targetItem.partyName || ""],
+            ["3. Price", targetItem.price || ""],
+            ["4. Purchase", targetItem.purchase || ""],
+            ["5. Category", targetItem.category || ""],
+            ["6. Tags", targetItem.tags || ""],
+            ["7. Notes", targetItem.notes || ""],
+            ["Pieces Left", targetItem.piecesLeft || ""],
+            ["Stock Date", formatStockDateDisplay(targetItem.piecesLeftDate || "")]
           ].filter((entry) => String(entry[1] || "").trim() !== "");
           fields.forEach(([label, val]) => {
             const row = document.createElement("div");
@@ -618,7 +718,33 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
             row.appendChild(document.createTextNode(String(val)));
             lightboxFields.appendChild(row);
           });
-        }
+          renderLightboxPiecesHistory(lightboxFields, {
+            item: targetItem,
+            canManage: canManageStock(),
+            onSaveHistory: async (nextHistory, latestPieces, latestDate) => {
+              const boardCode = activeCode;
+              if (!boardCode) return;
+              const now = Date.now();
+              await updateDoc(doc(db, "shared_checklists", boardCode, "items", targetItem.id), {
+                piecesLeft: latestPieces,
+                piecesLeftDate: latestDate,
+                piecesLeftHistory: nextHistory,
+                updatedAt: now
+              });
+              const updatedItem = {
+                ...targetItem,
+                piecesLeft: latestPieces,
+                piecesLeftDate: latestDate,
+                piecesLeftHistory: nextHistory,
+                updatedAt: now
+              };
+              latestItemsList = latestItemsList.map((it) => (it.id === targetItem.id ? updatedItem : it));
+              renderItems(latestItemsList);
+              renderItemLightboxFields(updatedItem);
+            }
+          });
+        };
+        renderItemLightboxFields(item);
         lightboxCurrentItemId = item.id;
         if (toggleLightboxBtn) {
           if (canToggleChecklist()) {
@@ -681,6 +807,8 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
     if (item.price) metaParts.push(`Price: ${String(item.price).trim()}`);
     if (item.purchase) metaParts.push(`Pur: ${String(item.purchase).trim()}`);
     if (item.quantity) metaParts.push(String(item.quantity).trim());
+    const piecesSummary = formatPiecesLeftSummary(item.piecesLeft, item.piecesLeftDate);
+    if (piecesSummary) metaParts.push(piecesSummary);
     if (item.tags) metaParts.push(`#${String(item.tags).trim()}`);
     if (item.notes) metaParts.push(String(item.notes).trim());
     if (metaParts.length > 0) {
@@ -1290,7 +1418,7 @@ function closeLightbox() {
   if (photoLightbox) photoLightbox.classList.add("hidden");
 }
 
-function openLightboxPreview({ src, title, fields = [], showMarkButton = false }) {
+function openLightboxPreview({ src, title, fields = [], showMarkButton = false, historyItem = null }) {
   if (!photoLightbox || !lightboxImg || !lightboxTitle) return;
   setLightboxScale(1);
   lightboxImg.src = src;
@@ -1307,6 +1435,12 @@ function openLightboxPreview({ src, title, fields = [], showMarkButton = false }
         row.appendChild(document.createTextNode(String(val)));
         lightboxFields.appendChild(row);
       });
+    if (historyItem) {
+      renderLightboxPiecesHistory(lightboxFields, {
+        item: historyItem,
+        canManage: false
+      });
+    }
   }
   if (toggleLightboxBtn && !showMarkButton) {
     toggleLightboxBtn.classList.add("hidden");
@@ -1356,6 +1490,20 @@ if (closeLightboxBtn && photoLightbox) {
   });
 }
 
+const itemPiecesLeftInputEl = document.getElementById("itemPiecesLeftInput");
+const itemPiecesDateInputEl = document.getElementById("itemPiecesDateInput");
+if (itemPiecesLeftInputEl && itemPiecesDateInputEl) {
+  itemPiecesLeftInputEl.addEventListener("input", () => {
+    if (itemPiecesLeftInputEl.value.trim() && !itemPiecesDateInputEl.value) {
+      const now = new Date();
+      const yyyy = now.getFullYear();
+      const mm = String(now.getMonth() + 1).padStart(2, "0");
+      const dd = String(now.getDate()).padStart(2, "0");
+      itemPiecesDateInputEl.value = `${yyyy}-${mm}-${dd}`;
+    }
+  });
+}
+
 addItemForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!canManageStock() || !activeCode) return;
@@ -1367,9 +1515,20 @@ addItemForm.addEventListener("submit", async (e) => {
   const category = document.getElementById("itemCatInput").value.trim() || "Supplies";
   const tags = (document.getElementById("itemTagsInput")?.value || "").trim();
   const notes = (document.getElementById("itemNotesInput")?.value || "").trim();
+  const piecesLeft = (document.getElementById("itemPiecesLeftInput")?.value || "").trim();
+  const rawPiecesDate = (document.getElementById("itemPiecesDateInput")?.value || "").trim();
+  const piecesLeftDate = formatStockDateDisplay(rawPiecesDate || (piecesLeft ? formatTodayIsoDate() : ""));
   if (!rawTitle && draftPhotos.length === 0) return;
 
   const baseTime = Date.now();
+  const initialHistory = (piecesLeft || piecesLeftDate)
+    ? [{
+        id: crypto.randomUUID ? crypto.randomUUID() : `hist_${baseTime}`,
+        date: piecesLeftDate,
+        piecesLeft,
+        recordedAt: baseTime
+      }]
+    : [];
   try {
     if (draftPhotos.length > 0) {
       for (let i = 0; i < draftPhotos.length; i++) {
@@ -1386,6 +1545,9 @@ addItemForm.addEventListener("submit", async (e) => {
           category,
           tags,
           notes,
+          piecesLeft,
+          piecesLeftDate,
+          piecesLeftHistory: initialHistory,
           isChecked: false,
           imageBase64: draftPhotos[i].base64,
           addedByUid: currentUser ? currentUser.uid : "public",
@@ -1405,6 +1567,9 @@ addItemForm.addEventListener("submit", async (e) => {
         category,
         tags,
         notes,
+        piecesLeft,
+        piecesLeftDate,
+        piecesLeftHistory: initialHistory,
         isChecked: false,
         imageBase64: "",
         addedByUid: currentUser ? currentUser.uid : "public",
@@ -1413,7 +1578,7 @@ addItemForm.addEventListener("submit", async (e) => {
         updatedAt: baseTime
       });
     }
-    ["itemTitleInput", "itemPartyInput", "itemPriceInput", "itemPurchaseInput", "itemTagsInput", "itemNotesInput", "itemQtyInput"].forEach((id) => {
+    ["itemTitleInput", "itemPartyInput", "itemPriceInput", "itemPurchaseInput", "itemTagsInput", "itemNotesInput", "itemQtyInput", "itemPiecesLeftInput", "itemPiecesDateInput"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.value = "";
     });
@@ -1487,6 +1652,214 @@ function resolveDisplayProfitPercentage(explicitProfit, price, purchase) {
   return computeProfitPercentage(price, purchase);
 }
 
+function formatTodayIsoDate() {
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function formatStockDateDisplay(rawDate) {
+  const trimmed = String(rawDate || "").trim();
+  if (!trimmed) return "";
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const monthIdx = Number(isoMatch[2]) - 1;
+    const monthName = months[monthIdx] || isoMatch[2];
+    return `${isoMatch[3]} ${monthName} ${isoMatch[1]}`;
+  }
+  return trimmed;
+}
+
+function formatPiecesLeftSummary(piecesLeft, piecesLeftDate) {
+  const qty = String(piecesLeft || "").trim();
+  const date = formatStockDateDisplay(piecesLeftDate);
+  if (qty && date) return `Left: ${qty} (${date})`;
+  if (qty) return `Left: ${qty}`;
+  if (date) return `Date: ${date}`;
+  return "";
+}
+
+function resolvePiecesLeftHistory(item) {
+  const rawList = Array.isArray(item?.piecesLeftHistory) ? item.piecesLeftHistory : [];
+  const clean = rawList
+    .filter((e) => e && (String(e.date || "").trim() || String(e.piecesLeft || "").trim()))
+    .map((e, idx) => ({
+      id: String(e.id || `entry_${idx}_${Number(e.recordedAt || 0)}`),
+      date: formatStockDateDisplay(String(e.date || "").trim()),
+      piecesLeft: String(e.piecesLeft || "").trim(),
+      recordedAt: Number(e.recordedAt || 0)
+    }));
+  if (clean.length > 0) return clean;
+  const legacyPieces = String(item?.piecesLeft || "").trim();
+  const legacyDate = formatStockDateDisplay(String(item?.piecesLeftDate || "").trim());
+  if (!legacyPieces && !legacyDate) return [];
+  return [{
+    id: "legacy_initial",
+    date: legacyDate || formatStockDateDisplay(formatTodayIsoDate()),
+    piecesLeft: legacyPieces,
+    recordedAt: Number(item?.updatedAt || Date.now())
+  }];
+}
+
+function renderLightboxPiecesHistory(container, { item, canManage = false, onSaveHistory = null }) {
+  if (!container) return;
+  const entries = resolvePiecesLeftHistory(item);
+  if (entries.length === 0 && !canManage) return;
+
+  const section = document.createElement("div");
+  section.className = "pieces-history-section";
+
+  const header = document.createElement("div");
+  header.className = "pieces-history-header";
+  header.textContent = `Pieces Left History (${entries.length})`;
+  section.appendChild(header);
+
+  let editingEntryId = null;
+
+  if (entries.length > 0) {
+    const tbl = document.createElement("table");
+    tbl.className = "pieces-history-table";
+    const thead = document.createElement("thead");
+    const hRow = document.createElement("tr");
+    const thDate = document.createElement("th");
+    thDate.textContent = "Date";
+    const thCount = document.createElement("th");
+    thCount.textContent = "Pieces Left";
+    hRow.appendChild(thDate);
+    hRow.appendChild(thCount);
+    if (canManage && onSaveHistory) {
+      const thAct = document.createElement("th");
+      thAct.textContent = "Edit";
+      hRow.appendChild(thAct);
+    }
+    thead.appendChild(hRow);
+    tbl.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    entries.forEach((entry) => {
+      const tr = document.createElement("tr");
+      const tdDate = document.createElement("td");
+      tdDate.textContent = entry.date || "—";
+      const tdCount = document.createElement("td");
+      tdCount.textContent = entry.piecesLeft || "—";
+      tr.appendChild(tdDate);
+      tr.appendChild(tdCount);
+
+      if (canManage && onSaveHistory) {
+        const tdAct = document.createElement("td");
+        const actWrap = document.createElement("div");
+        actWrap.className = "pieces-row-actions";
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "btn-tiny";
+        editBtn.textContent = "Edit";
+        editBtn.addEventListener("click", () => {
+          editingEntryId = entry.id;
+          dateInput.value = entry.date;
+          countInput.value = entry.piecesLeft;
+          saveBtn.textContent = "Save Row";
+          cancelBtn.classList.remove("hidden");
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn-tiny danger";
+        delBtn.textContent = "×";
+        delBtn.title = "Delete entry";
+        delBtn.addEventListener("click", async () => {
+          const next = entries.filter((e) => e.id !== entry.id);
+          const latest = next[next.length - 1];
+          try {
+            await onSaveHistory(next, latest ? latest.piecesLeft : "", latest ? latest.date : "");
+          } catch (err) {
+            alert("Could not delete entry: " + (err?.message || "Permission denied"));
+          }
+        });
+
+        actWrap.appendChild(editBtn);
+        actWrap.appendChild(delBtn);
+        tdAct.appendChild(actWrap);
+        tr.appendChild(tdAct);
+      }
+
+      tbody.appendChild(tr);
+    });
+    tbl.appendChild(tbody);
+    section.appendChild(tbl);
+  }
+
+  let dateInput;
+  let countInput;
+  let saveBtn;
+  let cancelBtn;
+
+  if (canManage && onSaveHistory) {
+    const form = document.createElement("form");
+    form.className = "pieces-history-form";
+
+    dateInput = document.createElement("input");
+    dateInput.type = "text";
+    dateInput.placeholder = "Date (e.g. 05/11/2026)";
+    dateInput.value = formatStockDateDisplay(formatTodayIsoDate());
+
+    countInput = document.createElement("input");
+    countInput.type = "text";
+    countInput.placeholder = "Pieces left (e.g. 20)";
+
+    saveBtn = document.createElement("button");
+    saveBtn.type = "submit";
+    saveBtn.className = "btn-tiny";
+    saveBtn.textContent = "+ Add Entry";
+
+    cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-tiny hidden";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => {
+      editingEntryId = null;
+      dateInput.value = formatStockDateDisplay(formatTodayIsoDate());
+      countInput.value = "";
+      saveBtn.textContent = "+ Add Entry";
+      cancelBtn.classList.add("hidden");
+    });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const d = formatStockDateDisplay(dateInput.value.trim()) || formatStockDateDisplay(formatTodayIsoDate());
+      const p = countInput.value.trim();
+      if (!d && !p) return;
+      let next;
+      if (editingEntryId) {
+        next = entries.map((en) => (en.id === editingEntryId ? { ...en, date: d, piecesLeft: p } : en));
+      } else {
+        const newId = crypto.randomUUID ? crypto.randomUUID() : `hist_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        next = [...entries, { id: newId, date: d, piecesLeft: p, recordedAt: Date.now() }];
+      }
+      const latest = next[next.length - 1];
+      saveBtn.disabled = true;
+      try {
+        await onSaveHistory(next, latest ? latest.piecesLeft : "", latest ? latest.date : "");
+      } catch (err) {
+        alert("Could not save entry: " + (err?.message || "Permission denied"));
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+
+    form.appendChild(dateInput);
+    form.appendChild(countInput);
+    form.appendChild(saveBtn);
+    form.appendChild(cancelBtn);
+    section.appendChild(form);
+  }
+
+  container.appendChild(section);
+}
+
 function resolveBillPhotoSrc(base64OrUrl) {
   const raw = String(base64OrUrl || "").trim();
   if (!raw) return "";
@@ -1494,7 +1867,17 @@ function resolveBillPhotoSrc(base64OrUrl) {
   return `data:image/jpeg;base64,${raw}`;
 }
 
-function showBillsAuthState({ badgeText, isDenied = false, title, desc, showSignIn = false, showSwitch = false, showRetry = false }) {
+function showBillsAuthState({
+  badgeText,
+  isDenied = false,
+  title,
+  desc,
+  showSignIn = false,
+  showRedirect = false,
+  showSwitch = false,
+  showRetry = false,
+  showOpenApp = false
+}) {
   if (privateBillsSection) privateBillsSection.classList.add("hidden");
   if (privateBillsAuthCard) privateBillsAuthCard.classList.remove("hidden");
   if (billsAuthBadge) {
@@ -1504,8 +1887,15 @@ function showBillsAuthState({ badgeText, isDenied = false, title, desc, showSign
   if (billsAuthTitle) billsAuthTitle.textContent = title;
   if (billsAuthDesc) billsAuthDesc.textContent = desc;
   if (billsSignInBtn) billsSignInBtn.classList.toggle("hidden", !showSignIn);
+  if (billsRedirectSignInBtn) billsRedirectSignInBtn.classList.toggle("hidden", !showRedirect);
   if (billsSwitchAccountBtn) billsSwitchAccountBtn.classList.toggle("hidden", !showSwitch);
   if (billsRetryBtn) billsRetryBtn.classList.toggle("hidden", !showRetry);
+  if (billsOpenAppBtn) {
+    if (activeBillsCode) {
+      billsOpenAppBtn.href = `shopkeep://bills/${encodeURIComponent(activeBillsCode)}`;
+    }
+    billsOpenAppBtn.classList.toggle("hidden", !showOpenApp || !activeBillsCode);
+  }
 }
 
 function renderSharedBillsCategoryChips() {
@@ -1690,6 +2080,14 @@ function buildSharedBillCard(bill) {
         info.appendChild(profEl);
       }
 
+      const piecesSummary = formatPiecesLeftSummary(art.piecesLeft, art.piecesLeftDate);
+      if (piecesSummary) {
+        const piecesEl = document.createElement("span");
+        piecesEl.className = "bill-article-sub";
+        piecesEl.textContent = piecesSummary;
+        info.appendChild(piecesEl);
+      }
+
       chip.appendChild(info);
       chip.addEventListener("click", () => {
         if (!artSrc) return;
@@ -1705,9 +2103,12 @@ function buildSharedBillCard(bill) {
             ["Profit %", profit],
             ["5. Category", art.category || bill.category || ""],
             ["6. Tags", art.tags || ""],
-            ["7. Notes", art.notes || ""]
+            ["7. Notes", art.notes || ""],
+            ["Pieces Left", art.piecesLeft || ""],
+            ["Stock Date", formatStockDateDisplay(art.piecesLeftDate || "")]
           ],
-          showMarkButton: false
+          showMarkButton: false,
+          historyItem: art
         });
       });
       rail.appendChild(chip);
@@ -1805,8 +2206,10 @@ async function loadPrivateSharedBills(code) {
       title: "Sign in with Google to View Bills",
       desc: "Only Google email addresses explicitly allowed by the shop owner can open this Bills link.",
       showSignIn: true,
+      showRedirect: false,
       showSwitch: false,
-      showRetry: false
+      showRetry: false,
+      showOpenApp: true
     });
     return;
   }
@@ -1953,7 +2356,16 @@ if (initialBillsCode) {
     headerSubtitle.textContent = "Private email-restricted Bills viewer — read-only";
   }
   document.title = "ShopKeep Shared Bills";
-  loadPrivateSharedBills(initialBillsCode);
+  getRedirectResult(auth)
+    .then((res) => {
+      if (res && res.user) {
+        currentUser = res.user;
+      }
+      loadPrivateSharedBills(initialBillsCode);
+    })
+    .catch((err) => {
+      showSignInError(err);
+    });
 } else {
   const initialCode = extractInitialShareCodeFromUrl();
   renderBoardSwitcher();

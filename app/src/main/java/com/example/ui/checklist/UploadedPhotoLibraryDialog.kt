@@ -480,7 +480,11 @@ fun UploadedPhotoLibraryBrowser(
                         category = entry.category,
                         tags = entry.tags,
                         notes = entry.notes,
-                        quantity = entry.quantity
+                        quantity = entry.quantity,
+                        profitPercentage = entry.profitPercentage,
+                        piecesLeft = entry.piecesLeft,
+                        piecesLeftDate = entry.piecesLeftDate,
+                        piecesLeftHistory = entry.piecesLeftHistory
                     )
                     Text(
                         text = "Uploaded in: ${entry.usedInSources.joinToString(", ")}",
@@ -629,7 +633,11 @@ private fun LibraryPhotoGridCard(
                     partyName = entry.partyName,
                     price = entry.price,
                     purchase = entry.purchase,
-                    tags = entry.tags
+                    profitPercentage = entry.profitPercentage,
+                    tags = entry.tags,
+                    quantity = entry.quantity,
+                    piecesLeft = entry.piecesLeft,
+                    piecesLeftDate = entry.piecesLeftDate
                 )
                 if (extraMeta.isNotBlank()) {
                     Text(

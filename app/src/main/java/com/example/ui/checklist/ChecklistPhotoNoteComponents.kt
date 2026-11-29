@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ChecklistItem
+import com.example.data.model.PiecesLeftEntry
 import com.example.data.model.SharedChecklistItem
 import com.example.ui.components.ImageUtils
 
@@ -99,7 +100,9 @@ fun ChecklistPhotoNoteCard(
     partyName: String = "",
     price: String = "",
     purchase: String = "",
-    tags: String = ""
+    tags: String = "",
+    piecesLeft: String = "",
+    piecesLeftDate: String = ""
 ) {
     val bitmap = remember(imageBase64) {
         ImageUtils.decodeBitmapFromBase64(imageBase64)
@@ -245,7 +248,9 @@ fun ChecklistPhotoNoteCard(
                         purchase = purchase,
                         tags = tags,
                         quantity = quantity,
-                        notes = notes
+                        notes = notes,
+                        piecesLeft = piecesLeft,
+                        piecesLeftDate = piecesLeftDate
                     )
                     if (subtitle.isNotBlank()) {
                         Text(
@@ -298,7 +303,12 @@ fun ChecklistPhotoNotePreviewDialog(
     price: String = "",
     purchase: String = "",
     category: String = "",
-    tags: String = ""
+    tags: String = "",
+    piecesLeft: String = "",
+    piecesLeftDate: String = "",
+    piecesLeftHistory: List<PiecesLeftEntry> = emptyList(),
+    onPiecesLeftHistoryChange: ((List<PiecesLeftEntry>) -> Unit)? = null,
+    onEditDetails: (() -> Unit)? = null
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -358,7 +368,11 @@ fun ChecklistPhotoNotePreviewDialog(
                     category = category,
                     tags = tags,
                     notes = notes,
-                    quantity = quantity
+                    quantity = quantity,
+                    piecesLeft = piecesLeft,
+                    piecesLeftDate = piecesLeftDate,
+                    piecesLeftHistory = piecesLeftHistory,
+                    onPiecesLeftHistoryChange = onPiecesLeftHistoryChange
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -371,6 +385,16 @@ fun ChecklistPhotoNotePreviewDialog(
                         Icon(Icons.Rounded.CropRotate, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Crop / Edit")
+                    }
+                    if (onEditDetails != null) {
+                        OutlinedButton(
+                            onClick = onEditDetails,
+                            modifier = Modifier.weight(1f).testTag("preview_edit_details_button")
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Edit Info")
+                        }
                     }
                     Button(
                         onClick = onToggleSelect,

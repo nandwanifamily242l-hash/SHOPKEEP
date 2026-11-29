@@ -418,14 +418,15 @@ input[type="text"] {
 .photo-lightbox-content {
   background: #fff;
   border-radius: 16px;
-  max-width: 520px;
+  max-width: 540px;
   width: 100%;
-  overflow: hidden;
+  max-height: 92vh;
+  overflow-y: auto;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
 }
 .photo-lightbox-content img {
   width: 100%;
-  max-height: 70vh;
+  max-height: 55vh;
   object-fit: contain;
   background: #0f172a;
   display: block;
@@ -441,12 +442,88 @@ input[type="text"] {
 .photo-lightbox-fields {
   padding: 0 16px 14px;
   display: grid;
-  gap: 4px;
+  gap: 6px;
   font-size: 12px;
   color: #334155;
 }
 .photo-lightbox-fields strong {
   color: #1a3878;
+}
+.pieces-history-section {
+  margin-top: 6px;
+  display: grid;
+  gap: 6px;
+}
+.pieces-history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #1a3878;
+}
+.pieces-history-table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #fff;
+}
+.pieces-history-table th,
+.pieces-history-table td {
+  padding: 6px 9px;
+  text-align: left;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 12px;
+  color: #1e293b;
+}
+.pieces-history-table th {
+  background: #eef2ff;
+  color: #1a3878;
+  font-weight: 700;
+}
+.pieces-history-table tbody tr:nth-child(even) td {
+  background: #f8fafc;
+}
+.pieces-history-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.pieces-row-actions {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+.btn-tiny {
+  padding: 3px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #1a3878;
+  cursor: pointer;
+}
+.btn-tiny.danger {
+  color: #b91c1c;
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+.pieces-history-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 2px;
+}
+.pieces-history-form input {
+  flex: 1 1 110px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 12px;
 }
 .hidden { display: none !important; }
 .empty-state { text-align: center; padding: 36px 20px; }

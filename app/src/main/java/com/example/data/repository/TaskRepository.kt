@@ -19,6 +19,8 @@ import com.example.data.model.SharedChecklistItem
 import com.example.data.model.ShopBill
 import com.example.data.model.isValidEmailAddress
 import com.example.data.model.normalizeEmailAddress
+import com.example.data.model.piecesLeftHistoryToMaps
+import com.example.data.model.resolvePiecesLeftHistory
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -278,6 +280,11 @@ class TaskRepository(
             "category" to photo.category.trim().ifBlank { "Display Shelves" },
             "tags" to photo.tags.trim(),
             "notes" to photo.notes.trim(),
+            "piecesLeft" to photo.piecesLeft.trim(),
+            "piecesLeftDate" to photo.piecesLeftDate.trim(),
+            "piecesLeftHistory" to piecesLeftHistoryToMaps(
+                resolvePiecesLeftHistory(photo.piecesLeftHistory, photo.piecesLeft, photo.piecesLeftDate)
+            ),
             "imageUri" to photo.imageUri,
             "imageBase64" to photo.imageBase64,
             "mediaType" to photo.mediaType,
@@ -307,6 +314,11 @@ class TaskRepository(
                     "category" to photo.category.trim().ifBlank { "Display Shelves" },
                     "tags" to photo.tags.trim(),
                     "notes" to photo.notes.trim(),
+                    "piecesLeft" to photo.piecesLeft.trim(),
+                    "piecesLeftDate" to photo.piecesLeftDate.trim(),
+                    "piecesLeftHistory" to piecesLeftHistoryToMaps(
+                        resolvePiecesLeftHistory(photo.piecesLeftHistory, photo.piecesLeft, photo.piecesLeftDate)
+                    ),
                     "imageUri" to photo.imageUri,
                     "imageBase64" to photo.imageBase64,
                     "mediaType" to photo.mediaType,
@@ -375,6 +387,11 @@ class TaskRepository(
             "category" to item.category.trim().ifBlank { "General Stock" },
             "tags" to item.tags.trim(),
             "notes" to item.notes.trim(),
+            "piecesLeft" to item.piecesLeft.trim(),
+            "piecesLeftDate" to item.piecesLeftDate.trim(),
+            "piecesLeftHistory" to piecesLeftHistoryToMaps(
+                resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate)
+            ),
             "isChecked" to item.isChecked,
             "isDeleted" to item.isDeleted,
             "imageBase64" to item.imageBase64,
@@ -406,6 +423,11 @@ class TaskRepository(
                     "category" to item.category.trim().ifBlank { "General Stock" },
                     "tags" to item.tags.trim(),
                     "notes" to item.notes.trim(),
+                    "piecesLeft" to item.piecesLeft.trim(),
+                    "piecesLeftDate" to item.piecesLeftDate.trim(),
+                    "piecesLeftHistory" to piecesLeftHistoryToMaps(
+                        resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate)
+                    ),
                     "isChecked" to item.isChecked,
                     "isDeleted" to false,
                     "imageBase64" to item.imageBase64,
@@ -835,6 +857,11 @@ class TaskRepository(
                             "category" to item.category.trim().ifBlank { "General Stock" },
                             "tags" to item.tags.trim(),
                             "notes" to item.notes.trim(),
+                            "piecesLeft" to item.piecesLeft.trim(),
+                            "piecesLeftDate" to item.piecesLeftDate.trim(),
+                            "piecesLeftHistory" to piecesLeftHistoryToMaps(
+                                resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate)
+                            ),
                             "isChecked" to item.isChecked,
                             "imageBase64" to item.imageBase64,
                             "addedByUid" to user.uid,
@@ -893,6 +920,11 @@ class TaskRepository(
             "category" to item.category.trim().ifBlank { "Supplies" },
             "tags" to item.tags.trim(),
             "notes" to item.notes.trim(),
+            "piecesLeft" to item.piecesLeft.trim(),
+            "piecesLeftDate" to item.piecesLeftDate.trim(),
+            "piecesLeftHistory" to piecesLeftHistoryToMaps(
+                resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate)
+            ),
             "isChecked" to item.isChecked,
             "imageBase64" to item.imageBase64,
             "addedByUid" to (item.addedByUid.ifBlank { user.uid }),
@@ -927,6 +959,11 @@ class TaskRepository(
                     "category" to item.category.trim().ifBlank { "Supplies" },
                     "tags" to item.tags.trim(),
                     "notes" to item.notes.trim(),
+                    "piecesLeft" to item.piecesLeft.trim(),
+                    "piecesLeftDate" to item.piecesLeftDate.trim(),
+                    "piecesLeftHistory" to piecesLeftHistoryToMaps(
+                        resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate)
+                    ),
                     "isChecked" to item.isChecked,
                     "imageBase64" to item.imageBase64,
                     "addedByUid" to user.uid,
@@ -1320,6 +1357,11 @@ class TaskRepository(
                 val cleanTitle = article.title.trim().ifBlank {
                     if (article.isBillPage) "Bill Page" else "Article ${saved.size + 1}"
                 }.take(200)
+                val resolvedHist = resolvePiecesLeftHistory(
+                    article.piecesLeftHistory,
+                    article.piecesLeft,
+                    article.piecesLeftDate
+                )
                 val payload = mapOf(
                     "billId" to billId,
                     "title" to cleanTitle,
@@ -1331,6 +1373,9 @@ class TaskRepository(
                     "category" to cleanCat.take(100),
                     "tags" to article.tags.trim(),
                     "notes" to article.notes.trim(),
+                    "piecesLeft" to article.piecesLeft.trim(),
+                    "piecesLeftDate" to article.piecesLeftDate.trim(),
+                    "piecesLeftHistory" to piecesLeftHistoryToMaps(resolvedHist),
                     "imageBase64" to article.imageBase64,
                     "sortOrder" to article.sortOrder,
                     "isBillPage" to article.isBillPage,
@@ -1346,6 +1391,9 @@ class TaskRepository(
                         title = cleanTitle,
                         quantity = article.quantity.trim(),
                         profitPercentage = article.profitPercentage.trim(),
+                        piecesLeft = article.piecesLeft.trim(),
+                        piecesLeftDate = article.piecesLeftDate.trim(),
+                        piecesLeftHistory = resolvedHist,
                         category = cleanCat,
                         createdAt = ts,
                         updatedAt = ts,
@@ -1369,6 +1417,11 @@ class TaskRepository(
             if (article.isBillPage) "Bill Page" else "Article Photo"
         }.take(200)
         val created = if (article.id.isBlank()) now else article.createdAt
+        val resolvedHist = resolvePiecesLeftHistory(
+            article.piecesLeftHistory,
+            article.piecesLeft,
+            article.piecesLeftDate
+        )
         val payload = mapOf(
             "billId" to billId,
             "title" to cleanTitle,
@@ -1380,6 +1433,9 @@ class TaskRepository(
             "category" to cleanCat.take(100),
             "tags" to article.tags.trim(),
             "notes" to article.notes.trim(),
+            "piecesLeft" to article.piecesLeft.trim(),
+            "piecesLeftDate" to article.piecesLeftDate.trim(),
+            "piecesLeftHistory" to piecesLeftHistoryToMaps(resolvedHist),
             "imageBase64" to article.imageBase64,
             "sortOrder" to article.sortOrder,
             "isBillPage" to article.isBillPage,
@@ -1395,6 +1451,9 @@ class TaskRepository(
             title = cleanTitle,
             quantity = article.quantity.trim(),
             profitPercentage = article.profitPercentage.trim(),
+            piecesLeft = article.piecesLeft.trim(),
+            piecesLeftDate = article.piecesLeftDate.trim(),
+            piecesLeftHistory = resolvedHist,
             category = cleanCat,
             createdAt = created,
             updatedAt = now,
@@ -1952,6 +2011,11 @@ class TaskRepository(
                     "category" to art.category.trim().ifBlank { "Suits" }.take(100),
                     "tags" to art.tags.trim(),
                     "notes" to art.notes.trim(),
+                    "piecesLeft" to art.piecesLeft.trim(),
+                    "piecesLeftDate" to art.piecesLeftDate.trim(),
+                    "piecesLeftHistory" to piecesLeftHistoryToMaps(
+                        resolvePiecesLeftHistory(art.piecesLeftHistory, art.piecesLeft, art.piecesLeftDate)
+                    ),
                     "imageBase64" to art.imageBase64,
                     "sortOrder" to art.sortOrder,
                     "isBillPage" to art.isBillPage,

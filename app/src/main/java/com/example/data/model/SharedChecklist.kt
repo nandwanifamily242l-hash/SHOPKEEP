@@ -36,6 +36,9 @@ data class SharedChecklistItem(
     val category: String = "Supplies",
     val tags: String = "",
     val notes: String = "",
+    val piecesLeft: String = "",
+    val piecesLeftDate: String = "",
+    val piecesLeftHistory: List<PiecesLeftEntry> = emptyList(),
     @get:PropertyName("isChecked")
     @PropertyName("isChecked")
     val isChecked: Boolean = false,

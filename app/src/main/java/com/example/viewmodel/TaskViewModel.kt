@@ -15,12 +15,16 @@ import com.example.data.model.DEFAULT_BILL_CATEGORIES
 import com.example.data.model.HouseArea
 import com.example.data.model.HouseholdHabit
 import com.example.data.model.HouseholdTask
+import com.example.data.model.PiecesLeftEntry
 import com.example.data.model.SharedBillBundle
 import com.example.data.model.SharedBillLink
 import com.example.data.model.SharedChecklist
 import com.example.data.model.SharedChecklistItem
 import com.example.data.model.ShopBill
 import com.example.data.model.TaskPriority
+import com.example.data.model.finalizePiecesLeftHistory
+import com.example.data.model.latestPiecesSnapshot
+import com.example.data.model.resolvePiecesLeftHistory
 import com.example.data.repository.FirestoreError
 import com.example.data.repository.TaskRepository
 import com.example.reminder.TaskReminderManager
@@ -440,10 +444,21 @@ class TaskViewModel(
         partyName: String = "",
         price: String = "",
         purchase: String = "",
-        tags: String = ""
+        tags: String = "",
+        piecesLeft: String = "",
+        piecesLeftDate: String = "",
+        piecesLeftHistory: List<PiecesLeftEntry>? = null
     ) {
         viewModelScope.launch {
             val existing = _uiState.value.photos.firstOrNull { it.id == id }
+            val finalizedHistory = finalizePiecesLeftHistory(
+                existingHistory = piecesLeftHistory ?: existing?.piecesLeftHistory.orEmpty(),
+                legacyPiecesLeft = if (piecesLeftHistory == null) existing?.piecesLeft.orEmpty() else "",
+                legacyPiecesLeftDate = if (piecesLeftHistory == null) existing?.piecesLeftDate.orEmpty() else "",
+                currentPiecesLeft = piecesLeft,
+                currentPiecesLeftDate = piecesLeftDate
+            )
+            val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
             val photo = (existing ?: AreaPhoto()).copy(
                 id = id,
                 title = title,
@@ -453,6 +468,9 @@ class TaskViewModel(
                 category = category,
                 tags = tags,
                 notes = notes,
+                piecesLeft = snapPieces,
+                piecesLeftDate = snapDate,
+                piecesLeftHistory = finalizedHistory,
                 imageUri = imageUri,
                 imageBase64 = imageBase64,
                 mediaType = mediaType
@@ -474,11 +492,22 @@ class TaskViewModel(
         partyName: String = "",
         price: String = "",
         purchase: String = "",
-        tags: String = ""
+        tags: String = "",
+        piecesLeft: String = "",
+        piecesLeftDate: String = "",
+        piecesLeftHistory: List<PiecesLeftEntry>? = null
     ) {
         if (encodedPhotos.isEmpty()) return
         val typedPrefix = baseTitle.trim()
         val cleanCategory = category.trim().ifBlank { "Display Shelves" }
+        val finalizedHistory = finalizePiecesLeftHistory(
+            existingHistory = piecesLeftHistory.orEmpty(),
+            legacyPiecesLeft = "",
+            legacyPiecesLeftDate = "",
+            currentPiecesLeft = piecesLeft,
+            currentPiecesLeftDate = piecesLeftDate
+        )
+        val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
         viewModelScope.launch {
             val models = encodedPhotos.mapIndexed { idx, (uri, b64) ->
                 val resolvedTitle = when {
@@ -495,6 +524,9 @@ class TaskViewModel(
                     category = cleanCategory,
                     tags = tags.trim(),
                     notes = notes.trim(),
+                    piecesLeft = snapPieces,
+                    piecesLeftDate = snapDate,
+                    piecesLeftHistory = finalizedHistory,
                     imageUri = uri,
                     imageBase64 = b64
                 )
@@ -656,13 +688,24 @@ class TaskViewModel(
         partyName: String = "",
         price: String = "",
         purchase: String = "",
-        tags: String = ""
+        tags: String = "",
+        piecesLeft: String = "",
+        piecesLeftDate: String = "",
+        piecesLeftHistory: List<PiecesLeftEntry>? = null
     ) {
         viewModelScope.launch {
             val existing = _uiState.value.checklistItems.firstOrNull { it.id == id }
             val resolvedPhoto = imageBase64 ?: existing?.imageBase64 ?: ""
             val resolvedTitle = title.trim().ifBlank { if (resolvedPhoto.isNotBlank()) "Photo Note" else "" }
             if (resolvedTitle.isBlank()) return@launch
+            val finalizedHistory = finalizePiecesLeftHistory(
+                existingHistory = piecesLeftHistory ?: existing?.piecesLeftHistory.orEmpty(),
+                legacyPiecesLeft = if (piecesLeftHistory == null) existing?.piecesLeft.orEmpty() else "",
+                legacyPiecesLeftDate = if (piecesLeftHistory == null) existing?.piecesLeftDate.orEmpty() else "",
+                currentPiecesLeft = piecesLeft,
+                currentPiecesLeftDate = piecesLeftDate
+            )
+            val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
             val item = (existing ?: ChecklistItem()).copy(
                 id = id,
                 title = resolvedTitle,
@@ -673,6 +716,9 @@ class TaskViewModel(
                 category = category,
                 tags = tags,
                 notes = notes,
+                piecesLeft = snapPieces,
+                piecesLeftDate = snapDate,
+                piecesLeftHistory = finalizedHistory,
                 imageBase64 = resolvedPhoto
             )
             repository.upsertChecklistItem(item)
@@ -697,11 +743,22 @@ class TaskViewModel(
         partyName: String = "",
         price: String = "",
         purchase: String = "",
-        tags: String = ""
+        tags: String = "",
+        piecesLeft: String = "",
+        piecesLeftDate: String = "",
+        piecesLeftHistory: List<PiecesLeftEntry>? = null
     ) {
         if (photosBase64.isEmpty()) return
         val typedPrefix = baseTitle.trim()
         val cleanCategory = category.trim().ifBlank { "General Stock" }
+        val finalizedHistory = finalizePiecesLeftHistory(
+            existingHistory = piecesLeftHistory.orEmpty(),
+            legacyPiecesLeft = "",
+            legacyPiecesLeftDate = "",
+            currentPiecesLeft = piecesLeft,
+            currentPiecesLeftDate = piecesLeftDate
+        )
+        val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
         viewModelScope.launch {
             val items = photosBase64.mapIndexed { idx, b64 ->
                 val resolvedTitle = when {
@@ -719,6 +776,9 @@ class TaskViewModel(
                     category = cleanCategory,
                     tags = tags.trim(),
                     notes = notes.trim(),
+                    piecesLeft = snapPieces,
+                    piecesLeftDate = snapDate,
+                    piecesLeftHistory = finalizedHistory,
                     imageBase64 = b64
                 )
             }
@@ -938,6 +998,11 @@ class TaskViewModel(
             when (targetBoardKey) {
                 UploadedPhotoLibrary.TARGET_PERSONAL_STOCK -> {
                     val items = entries.map { entry ->
+                        val resolvedHistory = resolvePiecesLeftHistory(
+                            entry.piecesLeftHistory,
+                            entry.piecesLeft,
+                            entry.piecesLeftDate
+                        )
                         ChecklistItem(
                             title = entry.title.trim().ifBlank { "Photo Note" },
                             partyName = entry.partyName.trim(),
@@ -947,6 +1012,9 @@ class TaskViewModel(
                             category = cleanOverrideCategory ?: entry.category.ifBlank { "General Stock" },
                             tags = entry.tags.trim(),
                             notes = cleanCustomNotes.ifBlank { entry.notes.trim() },
+                            piecesLeft = entry.piecesLeft.trim(),
+                            piecesLeftDate = entry.piecesLeftDate.trim(),
+                            piecesLeftHistory = resolvedHistory,
                             imageBase64 = entry.imageBase64
                         )
                     }
@@ -962,6 +1030,11 @@ class TaskViewModel(
 
                 UploadedPhotoLibrary.TARGET_SHOP_PHOTOS -> {
                     val areaPhotos = entries.map { entry ->
+                        val resolvedHistory = resolvePiecesLeftHistory(
+                            entry.piecesLeftHistory,
+                            entry.piecesLeft,
+                            entry.piecesLeftDate
+                        )
                         AreaPhoto(
                             title = entry.title.trim().ifBlank { "Shop Photo" },
                             partyName = entry.partyName.trim(),
@@ -970,6 +1043,9 @@ class TaskViewModel(
                             category = cleanOverrideCategory ?: entry.category.ifBlank { "Display Shelves" },
                             tags = entry.tags.trim(),
                             notes = cleanCustomNotes.ifBlank { entry.notes.trim() },
+                            piecesLeft = entry.piecesLeft.trim(),
+                            piecesLeftDate = entry.piecesLeftDate.trim(),
+                            piecesLeftHistory = resolvedHistory,
                             imageUri = "",
                             imageBase64 = entry.imageBase64
                         )
@@ -991,6 +1067,11 @@ class TaskViewModel(
                         ?.ifBlank { code }
                         ?: code
                     val sharedItems = entries.map { entry ->
+                        val resolvedHistory = resolvePiecesLeftHistory(
+                            entry.piecesLeftHistory,
+                            entry.piecesLeft,
+                            entry.piecesLeftDate
+                        )
                         SharedChecklistItem(
                             title = entry.title.trim().ifBlank { "Photo Note" },
                             partyName = entry.partyName.trim(),
@@ -1000,6 +1081,9 @@ class TaskViewModel(
                             category = cleanOverrideCategory ?: entry.category.ifBlank { "Supplies" },
                             tags = entry.tags.trim(),
                             notes = cleanCustomNotes.ifBlank { entry.notes.trim() },
+                            piecesLeft = entry.piecesLeft.trim(),
+                            piecesLeftDate = entry.piecesLeftDate.trim(),
+                            piecesLeftHistory = resolvedHistory,
                             imageBase64 = entry.imageBase64
                         )
                     }
@@ -1034,7 +1118,10 @@ class TaskViewModel(
         partyName: String = "",
         price: String = "",
         purchase: String = "",
-        tags: String = ""
+        tags: String = "",
+        piecesLeft: String = "",
+        piecesLeftDate: String = "",
+        piecesLeftHistory: List<PiecesLeftEntry>? = null
     ) {
         val code = _uiState.value.activeSharedCode ?: return
         viewModelScope.launch {
@@ -1042,6 +1129,14 @@ class TaskViewModel(
             val resolvedPhoto = imageBase64 ?: existing?.imageBase64 ?: ""
             val resolvedTitle = title.trim().ifBlank { if (resolvedPhoto.isNotBlank()) "Photo Note" else "" }
             if (resolvedTitle.isBlank()) return@launch
+            val finalizedHistory = finalizePiecesLeftHistory(
+                existingHistory = piecesLeftHistory ?: existing?.piecesLeftHistory.orEmpty(),
+                legacyPiecesLeft = if (piecesLeftHistory == null) existing?.piecesLeft.orEmpty() else "",
+                legacyPiecesLeftDate = if (piecesLeftHistory == null) existing?.piecesLeftDate.orEmpty() else "",
+                currentPiecesLeft = piecesLeft,
+                currentPiecesLeftDate = piecesLeftDate
+            )
+            val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
             val item = (existing ?: SharedChecklistItem()).copy(
                 id = id,
                 title = resolvedTitle,
@@ -1052,6 +1147,9 @@ class TaskViewModel(
                 category = category,
                 tags = tags,
                 notes = notes,
+                piecesLeft = snapPieces,
+                piecesLeftDate = snapDate,
+                piecesLeftHistory = finalizedHistory,
                 imageBase64 = resolvedPhoto
             )
             repository.upsertSharedItem(code, item)
@@ -1076,12 +1174,23 @@ class TaskViewModel(
         partyName: String = "",
         price: String = "",
         purchase: String = "",
-        tags: String = ""
+        tags: String = "",
+        piecesLeft: String = "",
+        piecesLeftDate: String = "",
+        piecesLeftHistory: List<PiecesLeftEntry>? = null
     ) {
         val code = _uiState.value.activeSharedCode ?: return
         if (photosBase64.isEmpty()) return
         val typedPrefix = baseTitle.trim()
         val cleanCategory = category.trim().ifBlank { "Supplies" }
+        val finalizedHistory = finalizePiecesLeftHistory(
+            existingHistory = piecesLeftHistory.orEmpty(),
+            legacyPiecesLeft = "",
+            legacyPiecesLeftDate = "",
+            currentPiecesLeft = piecesLeft,
+            currentPiecesLeftDate = piecesLeftDate
+        )
+        val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
         viewModelScope.launch {
             val items = photosBase64.mapIndexed { idx, b64 ->
                 val resolvedTitle = when {
@@ -1099,6 +1208,9 @@ class TaskViewModel(
                     category = cleanCategory,
                     tags = tags.trim(),
                     notes = notes.trim(),
+                    piecesLeft = snapPieces,
+                    piecesLeftDate = snapDate,
+                    piecesLeftHistory = finalizedHistory,
                     imageBase64 = b64
                 )
             }

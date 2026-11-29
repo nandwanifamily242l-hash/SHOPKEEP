@@ -92,12 +92,15 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.BillArticlePhoto
 import com.example.data.model.CategorySortHelper
 import com.example.data.model.ShopBill
+import com.example.data.model.finalizePiecesLeftHistory
+import com.example.data.model.latestPiecesSnapshot
 import com.example.data.model.resolveDisplayProfitPercentage
 import com.example.ui.checklist.DraftMultiPhoto
 import com.example.ui.checklist.EditableCategoryEntry
 import com.example.ui.checklist.ManageCategoriesDialog
 import com.example.ui.checklist.MultiPhotoUploadDialog
 import com.example.ui.checklist.SmartPhotoSourceDialog
+import com.example.ui.checklist.formatPiecesLeftSummary
 import com.example.ui.components.DeviceAlbumBrowser
 import com.example.ui.components.ImageEditorDialog
 import com.example.ui.components.ImageUtils
@@ -343,6 +346,12 @@ fun BillsScreen(
                             art.price.contains(q, ignoreCase = true) ||
                             art.quantity.contains(q, ignoreCase = true) ||
                             art.profitPercentage.contains(q, ignoreCase = true) ||
+                            art.piecesLeft.contains(q, ignoreCase = true) ||
+                            art.piecesLeftDate.contains(q, ignoreCase = true) ||
+                            art.piecesLeftHistory.any { entry ->
+                                entry.date.contains(q, ignoreCase = true) ||
+                                    entry.piecesLeft.contains(q, ignoreCase = true)
+                            } ||
                             art.tags.contains(q, ignoreCase = true) ||
                             art.notes.contains(q, ignoreCase = true)
                     }
@@ -1250,6 +1259,14 @@ fun BillsScreen(
             },
             onSave = { title, partyName, category, billNumber, billDate, totalAmount, tags, notes ->
                 val mappedArticles = draftBillArticles.mapIndexed { idx, d ->
+                    val finalHistory = finalizePiecesLeftHistory(
+                        existingHistory = d.piecesLeftHistory,
+                        legacyPiecesLeft = "",
+                        legacyPiecesLeftDate = "",
+                        currentPiecesLeft = d.piecesLeft,
+                        currentPiecesLeftDate = d.piecesLeftDate
+                    )
+                    val (snapPieces, snapDate) = latestPiecesSnapshot(finalHistory, d.piecesLeft, d.piecesLeftDate)
                     BillArticlePhoto(
                         title = d.title,
                         partyName = d.partyName,
@@ -1260,6 +1277,9 @@ fun BillsScreen(
                         category = d.category.ifBlank { category.ifBlank { "Suits" } },
                         tags = d.tags,
                         notes = d.notes,
+                        piecesLeft = snapPieces,
+                        piecesLeftDate = snapDate,
+                        piecesLeftHistory = finalHistory,
                         imageBase64 = d.imageBase64,
                         isBillPage = false,
                         sortOrder = idx + 1
@@ -1466,6 +1486,9 @@ fun BillsScreen(
                         category = meta.category.ifBlank { targetBill.category },
                         tags = meta.tags,
                         notes = meta.notes,
+                        piecesLeft = meta.piecesLeft,
+                        piecesLeftDate = meta.piecesLeftDate,
+                        piecesLeftHistory = meta.piecesLeftHistory,
                         imageBase64 = draft.base64,
                         isBillPage = false
                     )
@@ -2567,6 +2590,16 @@ private fun BillCardArticleThumbnail(
                     text = "Profit: $resolvedProfit",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            val piecesSummary = formatPiecesLeftSummary(article.piecesLeft, article.piecesLeftDate)
+            if (piecesSummary.isNotBlank()) {
+                Text(
+                    text = piecesSummary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

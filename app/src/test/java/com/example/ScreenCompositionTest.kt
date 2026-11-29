@@ -1,10 +1,18 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -16,6 +24,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.BillArticlePhoto
 import com.example.data.model.ChecklistItem
@@ -1662,5 +1671,368 @@ class ScreenCompositionTest {
         composeRule.onNodeWithTag("detail_add_articles_button").assertDoesNotExist()
         composeRule.onNodeWithTag("detail_reorder_articles_button").assertDoesNotExist()
     }
+
+    @Test
+    fun imageMetadataFormFields_tracksPiecesLeftAndAutoFillsTodayDate() {
+        var piecesLeft by mutableStateOf("")
+        var piecesLeftDate by mutableStateOf("")
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                androidx.compose.foundation.layout.Column(
+                    modifier = androidx.compose.ui.Modifier.verticalScroll(rememberScrollState())
+                ) {
+                    com.example.ui.checklist.ImageMetadataFormFields(
+                        name = "Kurta Set",
+                        onNameChange = {},
+                        partyName = "Jaipur Loom",
+                        onPartyNameChange = {},
+                        price = "1500",
+                        onPriceChange = {},
+                        purchase = "1000",
+                        onPurchaseChange = {},
+                        category = "Suits",
+                        onCategoryChange = {},
+                        tags = "",
+                        onTagsChange = {},
+                        notes = "",
+                        onNotesChange = {},
+                        piecesLeft = piecesLeft,
+                        onPiecesLeftChange = { piecesLeft = it },
+                        piecesLeftDate = piecesLeftDate,
+                        onPiecesLeftDateChange = { piecesLeftDate = it }
+                    )
+                    com.example.ui.checklist.ImageMetadataDetailCard(
+                        name = "Kurta Set",
+                        partyName = "Jaipur Loom",
+                        price = "1500",
+                        purchase = "1000",
+                        category = "Suits",
+                        tags = "",
+                        notes = "",
+                        piecesLeft = piecesLeft,
+                        piecesLeftDate = piecesLeftDate
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val expectedToday = com.example.ui.checklist.formatTodayStockDate()
+        composeRule.onNodeWithTag("photo_pieces_left_input").performScrollTo().performTextReplacement("7 pcs")
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals("7 pcs", piecesLeft)
+        org.junit.Assert.assertEquals(expectedToday, piecesLeftDate)
+
+        // Clear resets both pieces left & date
+        composeRule.onNodeWithTag("photo_pieces_clear_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals("", piecesLeft)
+        org.junit.Assert.assertEquals("", piecesLeftDate)
+
+        // Custom date + pieces left render cleanly in detail card
+        composeRule.onNodeWithTag("photo_pieces_left_date_input").performScrollTo().performTextReplacement("25 Nov 2026")
+        composeRule.onNodeWithTag("photo_pieces_left_input").performScrollTo().performTextReplacement("4 pcs")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Pieces Left:").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Stock Date:").performScrollTo().assertIsDisplayed()
+        composeRule.onAllNodes(androidx.compose.ui.test.hasText("4 pcs"))[1].assertExists()
+        composeRule.onAllNodes(androidx.compose.ui.test.hasText("25 Nov 2026"))[1].assertExists()
+    }
+
+    @Test
+    fun multiPhotoUploadDialog_capturesPiecesLeftAndDateInDraft() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val drafts = listOf(com.example.ui.checklist.DraftMultiPhoto(id = "m1", base64 = encoded))
+        var capturedDraft: com.example.ui.checklist.ImageMetadataDraft? = null
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                com.example.ui.checklist.MultiPhotoUploadDialog(
+                    title = "Add Photos",
+                    photos = drafts,
+                    availableCategories = listOf("Suits", "Sarees"),
+                    initialCategory = "Suits",
+                    onAddMoreClick = {},
+                    onRemovePhoto = {},
+                    onSaveMetadata = { capturedDraft = it },
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("photo_pieces_left_date_input").performScrollTo().performTextReplacement("21 Nov 2026")
+        composeRule.onNodeWithTag("photo_pieces_left_input").performScrollTo().performTextReplacement("9 pcs")
+        composeRule.onNodeWithTag("confirm_save_multi_photos_button").performClick()
+        composeRule.waitForIdle()
+
+        org.junit.Assert.assertNotNull(capturedDraft)
+        org.junit.Assert.assertEquals("9 pcs", capturedDraft?.piecesLeft)
+        org.junit.Assert.assertEquals("21 Nov 2026", capturedDraft?.piecesLeftDate)
+    }
+
+    @Test
+    fun uploadedPhotoLibrary_andHtmlExport_includePiecesLeftAndDate() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+
+        val entries = com.example.ui.components.UploadedPhotoLibrary.collectEntries(
+            shopPhotos = listOf(
+                com.example.data.model.AreaPhoto(
+                    id = "ap_stock",
+                    title = "Silk Shawl",
+                    piecesLeft = "7 pcs",
+                    piecesLeftDate = "25 Nov 2026",
+                    imageBase64 = encoded
+                )
+            ),
+            stockItems = emptyList(),
+            sharedBoards = emptyList(),
+            sharedBoardItemsByCode = emptyMap()
+        )
+        org.junit.Assert.assertEquals(1, entries.size)
+        org.junit.Assert.assertEquals("7 pcs", entries.first().piecesLeft)
+        org.junit.Assert.assertEquals("25 Nov 2026", entries.first().piecesLeftDate)
+
+        val filteredByDate = com.example.ui.components.UploadedPhotoLibrary.filterAndSort(
+            entries = entries,
+            sourceFilterKey = com.example.ui.components.LibraryPhotoEntry.SOURCE_ALL,
+            searchQuery = "25 Nov",
+            sortOrder = com.example.ui.components.LibrarySortOrder.NEWEST
+        )
+        org.junit.Assert.assertEquals(1, filteredByDate.size)
+
+        val html = com.example.ui.components.ShareUtils.buildChecklistHtml(
+            title = "Stock Snapshot",
+            sections = listOf(
+                "Shawls" to listOf(
+                    com.example.ui.components.HtmlChecklistItem(
+                        title = "Silk Shawl",
+                        imageBase64 = encoded,
+                        piecesLeft = "7 pcs",
+                        piecesLeftDate = "25 Nov 2026"
+                    )
+                )
+            )
+        )
+        org.junit.Assert.assertTrue(html.contains("Left: 7 pcs (25 Nov 2026)"))
+        org.junit.Assert.assertTrue(html.contains("data-pieces-left=\"7 pcs\""))
+        org.junit.Assert.assertTrue(html.contains("data-pieces-date=\"25 Nov 2026\""))
+    }
+
+    @Test
+    fun billsScreen_displaysAndEditsPiecesLeftAndDateOnArticles() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val (baseState, vm) = makeStateAndVm()
+
+        val bill = ShopBill(
+            id = "bill_pieces_1",
+            title = "Winter Stock Invoice",
+            partyName = "Apex Textiles",
+            category = "Suits",
+            billImageBase64 = encoded
+        )
+        val article = BillArticlePhoto(
+            id = "art_pieces_1",
+            billId = bill.id,
+            title = "Velvet Suit",
+            price = "2200",
+            quantity = "10 pcs",
+            purchase = "1600",
+            piecesLeft = "5 pcs",
+            piecesLeftDate = "20 Nov 2026",
+            category = "Suits",
+            imageBase64 = encoded,
+            sortOrder = 1
+        )
+        val stateWithBills = baseState.copy(
+            bills = listOf(bill),
+            billArticlesByBillId = mapOf(bill.id to listOf(article))
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                BillsScreen(uiState = stateWithBills, viewModel = vm)
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Left: 5 pcs (20 Nov 2026)").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("bill_article_thumb_art_pieces_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("article_preview_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("Pieces Left:").performScrollTo().assertIsDisplayed()
+        composeRule.onAllNodes(androidx.compose.ui.test.hasText("5 pcs"))[0].assertExists()
+        composeRule.onNodeWithText("Stock Date:").performScrollTo().assertIsDisplayed()
+        composeRule.onAllNodes(androidx.compose.ui.test.hasText("20 Nov 2026"))[0].assertExists()
+        composeRule.onNodeWithTag("pieces_left_history_table").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("edit_article_metadata_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_pieces_left_input").performScrollTo().performTextReplacement("3 pcs")
+        composeRule.onNodeWithTag("photo_pieces_left_date_input").performScrollTo().performTextReplacement("25 Nov 2026")
+        composeRule.onNodeWithTag("confirm_save_article_metadata_button").performClick()
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun photosScreen_displaysPiecesLeftSummaryAndOpensEditDialog() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val (baseState, vm) = makeStateAndVm()
+
+        val photo = com.example.data.model.AreaPhoto(
+            id = "ap_pieces_1",
+            title = "Front Rack Saree",
+            category = "Sarees",
+            price = "1800",
+            piecesLeft = "3 sets",
+            piecesLeftDate = "24 Nov 2026",
+            imageBase64 = encoded
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                PhotosScreen(
+                    uiState = baseState.copy(photos = listOf(photo)),
+                    viewModel = vm
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Price: 1800 • Left: 3 sets (24 Nov 2026)")
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        composeRule.onNodeWithTag("edit_photo_metadata_ap_pieces_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_pieces_left_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("photo_pieces_left_date_input").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun imageMetadataFormFields_tracksMultiplePiecesLeftTableEntriesAndSupportsEditing() {
+        var latestPieces = ""
+        var latestDate = ""
+        var latestHistory: List<com.example.data.model.PiecesLeftEntry> = emptyList()
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                var piecesLeft by remember { mutableStateOf("") }
+                var piecesLeftDate by remember { mutableStateOf("") }
+                var history by remember {
+                    mutableStateOf<List<com.example.data.model.PiecesLeftEntry>>(emptyList())
+                }
+                latestPieces = piecesLeft
+                latestDate = piecesLeftDate
+                latestHistory = history
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp)
+                ) {
+                    com.example.ui.checklist.ImageMetadataFormFields(
+                        name = "Cotton Suit",
+                        onNameChange = {},
+                        partyName = "Raj Textiles",
+                        onPartyNameChange = {},
+                        price = "1500",
+                        onPriceChange = {},
+                        purchase = "1100",
+                        onPurchaseChange = {},
+                        category = "Suits",
+                        onCategoryChange = {},
+                        tags = "",
+                        onTagsChange = {},
+                        notes = "",
+                        onNotesChange = {},
+                        piecesLeft = piecesLeft,
+                        onPiecesLeftChange = { piecesLeft = it },
+                        piecesLeftDate = piecesLeftDate,
+                        onPiecesLeftDateChange = { piecesLeftDate = it },
+                        piecesLeftHistory = history,
+                        onPiecesLeftHistoryChange = { history = it }
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("photo_pieces_left_input").performScrollTo().performTextReplacement("25")
+        composeRule.onNodeWithTag("photo_pieces_left_date_input").performScrollTo().performTextReplacement("1/11/2026")
+        composeRule.onNodeWithTag("photo_pieces_add_entry_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("photo_pieces_left_input").performScrollTo().performTextReplacement("20")
+        composeRule.onNodeWithTag("photo_pieces_left_date_input").performScrollTo().performTextReplacement("05/11/2026")
+        composeRule.onNodeWithTag("photo_pieces_add_entry_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("pieces_left_history_table").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("pieces_history_date_0").assertTextEquals("1/11/2026")
+        composeRule.onNodeWithTag("pieces_history_count_0").assertTextEquals("25")
+        composeRule.onNodeWithTag("pieces_history_date_1").assertTextEquals("05/11/2026")
+        composeRule.onNodeWithTag("pieces_history_count_1").assertTextEquals("20")
+        org.junit.Assert.assertEquals(2, latestHistory.size)
+
+        composeRule.onNodeWithTag("edit_pieces_entry_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("edit_pieces_entry_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_entry_date_input").performTextReplacement("06/11/2026")
+        composeRule.onNodeWithTag("edit_entry_pieces_input").performTextReplacement("18")
+        composeRule.onNodeWithTag("confirm_edit_pieces_entry_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("pieces_history_date_1").assertTextEquals("06/11/2026")
+        composeRule.onNodeWithTag("pieces_history_count_1").assertTextEquals("18")
+        org.junit.Assert.assertEquals("18", latestPieces)
+        org.junit.Assert.assertEquals("06/11/2026", latestDate)
+
+        composeRule.onNodeWithTag("delete_pieces_entry_0").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals(1, latestHistory.size)
+        composeRule.onNodeWithTag("pieces_history_date_0").assertTextEquals("06/11/2026")
+        composeRule.onNodeWithTag("pieces_history_count_0").assertTextEquals("18")
+    }
+
+    @Test
+    fun htmlExport_includesPiecesLeftHistoryTableAndJsonAttribute() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val history = listOf(
+            com.example.data.model.PiecesLeftEntry(id = "e1", date = "1/11/2026", piecesLeft = "25", recordedAt = 100L),
+            com.example.data.model.PiecesLeftEntry(id = "e2", date = "05/11/2026", piecesLeft = "20", recordedAt = 200L)
+        )
+        val html = com.example.ui.components.ShareUtils.buildChecklistHtml(
+            title = "Stock History Export",
+            sections = listOf(
+                "Suits" to listOf(
+                    com.example.ui.components.HtmlChecklistItem(
+                        title = "Cotton Suit",
+                        imageBase64 = encoded,
+                        piecesLeft = "20",
+                        piecesLeftDate = "05/11/2026",
+                        piecesLeftHistory = history
+                    )
+                )
+            )
+        )
+        org.junit.Assert.assertTrue(html.contains("data-pieces-history="))
+        org.junit.Assert.assertTrue(html.contains("1\\/11\\/2026") || html.contains("1/11/2026"))
+        org.junit.Assert.assertTrue(html.contains("05\\/11\\/2026") || html.contains("05/11/2026"))
+        org.junit.Assert.assertTrue(html.contains("&quot;piecesLeft&quot;:&quot;25&quot;"))
+        org.junit.Assert.assertTrue(html.contains("&quot;piecesLeft&quot;:&quot;20&quot;"))
+        org.junit.Assert.assertTrue(html.contains("pieces-table"))
+        org.junit.Assert.assertTrue(html.contains("Pieces Left History ("))
+    }
 }
+
+
 

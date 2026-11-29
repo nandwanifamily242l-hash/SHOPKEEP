@@ -3,9 +3,11 @@ package com.example.ui.components
 import com.example.data.model.AreaPhoto
 import com.example.data.model.BillArticlePhoto
 import com.example.data.model.ChecklistItem
+import com.example.data.model.PiecesLeftEntry
 import com.example.data.model.SharedChecklist
 import com.example.data.model.SharedChecklistItem
 import com.example.data.model.ShopBill
+import com.example.data.model.resolvePiecesLeftHistory
 
 enum class LibraryPhotoSourceType(val shortLabel: String) {
     STOCK_LIST("My Stock"),
@@ -31,6 +33,9 @@ data class LibraryPhotoEntry(
     val tags: String = "",
     val quantity: String = "",
     val notes: String = "",
+    val piecesLeft: String = "",
+    val piecesLeftDate: String = "",
+    val piecesLeftHistory: List<PiecesLeftEntry> = emptyList(),
     val imageBase64: String,
     val sourceType: LibraryPhotoSourceType,
     val sourceLabel: String,
@@ -109,6 +114,9 @@ object UploadedPhotoLibrary {
                         tags = item.tags.trim(),
                         quantity = item.quantity.trim(),
                         notes = item.notes.trim(),
+                        piecesLeft = item.piecesLeft.trim(),
+                        piecesLeftDate = item.piecesLeftDate.trim(),
+                        piecesLeftHistory = resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate),
                         imageBase64 = item.imageBase64,
                         sourceType = LibraryPhotoSourceType.SHARED_BOARD,
                         sourceLabel = boardLabel,
@@ -135,6 +143,9 @@ object UploadedPhotoLibrary {
                         tags = item.tags.trim(),
                         quantity = item.quantity.trim(),
                         notes = item.notes.trim(),
+                        piecesLeft = item.piecesLeft.trim(),
+                        piecesLeftDate = item.piecesLeftDate.trim(),
+                        piecesLeftHistory = resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate),
                         imageBase64 = item.imageBase64,
                         sourceType = LibraryPhotoSourceType.STOCK_LIST,
                         sourceLabel = "My Stock Lists",
@@ -160,6 +171,9 @@ object UploadedPhotoLibrary {
                         tags = photo.tags.trim(),
                         quantity = "",
                         notes = photo.notes.trim(),
+                        piecesLeft = photo.piecesLeft.trim(),
+                        piecesLeftDate = photo.piecesLeftDate.trim(),
+                        piecesLeftHistory = resolvePiecesLeftHistory(photo.piecesLeftHistory, photo.piecesLeft, photo.piecesLeftDate),
                         imageBase64 = photo.imageBase64,
                         sourceType = LibraryPhotoSourceType.SHOP_PHOTOS,
                         sourceLabel = "Shop Photos",
@@ -216,6 +230,9 @@ object UploadedPhotoLibrary {
                         tags = art.tags.trim(),
                         quantity = art.quantity.trim(),
                         notes = art.notes.trim(),
+                        piecesLeft = art.piecesLeft.trim(),
+                        piecesLeftDate = art.piecesLeftDate.trim(),
+                        piecesLeftHistory = resolvePiecesLeftHistory(art.piecesLeftHistory, art.piecesLeft, art.piecesLeftDate),
                         imageBase64 = art.imageBase64,
                         sourceType = LibraryPhotoSourceType.BILLS,
                         sourceLabel = "Bills • $billTitle",
@@ -238,7 +255,7 @@ object UploadedPhotoLibrary {
                 val best = group.maxWithOrNull(
                     compareBy<LibraryPhotoEntry>(
                         { it.title.isNotBlank() && !genericTitleRegex.matches(it.title.trim()) },
-                        { listOf(it.partyName, it.price, it.purchase, it.tags, it.notes).count { f -> f.isNotBlank() } },
+                        { listOf(it.partyName, it.price, it.purchase, it.tags, it.notes, it.piecesLeft, it.piecesLeftDate).count { f -> f.isNotBlank() } },
                         { it.title.trim().length },
                         { it.timestamp }
                     )
@@ -250,6 +267,11 @@ object UploadedPhotoLibrary {
                     purchase = best.purchase.ifBlank { group.firstNotNullOfOrNull { it.purchase.takeIf(String::isNotBlank) } ?: "" },
                     tags = best.tags.ifBlank { group.firstNotNullOfOrNull { it.tags.takeIf(String::isNotBlank) } ?: "" },
                     notes = best.notes.ifBlank { group.firstNotNullOfOrNull { it.notes.takeIf(String::isNotBlank) } ?: "" },
+                    piecesLeft = best.piecesLeft.ifBlank { group.firstNotNullOfOrNull { it.piecesLeft.takeIf(String::isNotBlank) } ?: "" },
+                    piecesLeftDate = best.piecesLeftDate.ifBlank { group.firstNotNullOfOrNull { it.piecesLeftDate.takeIf(String::isNotBlank) } ?: "" },
+                    piecesLeftHistory = best.piecesLeftHistory.ifEmpty {
+                        group.firstOrNull { it.piecesLeftHistory.isNotEmpty() }?.piecesLeftHistory ?: emptyList()
+                    },
                     usedInSources = sources
                 )
             }
@@ -281,6 +303,11 @@ object UploadedPhotoLibrary {
                     entry.category.contains(q, ignoreCase = true) ||
                     entry.tags.contains(q, ignoreCase = true) ||
                     entry.notes.contains(q, ignoreCase = true) ||
+                    entry.piecesLeft.contains(q, ignoreCase = true) ||
+                    entry.piecesLeftDate.contains(q, ignoreCase = true) ||
+                    entry.piecesLeftHistory.any { h ->
+                        h.date.contains(q, ignoreCase = true) || h.piecesLeft.contains(q, ignoreCase = true)
+                    } ||
                     entry.sourceLabel.contains(q, ignoreCase = true) ||
                     entry.usedInSources.any { it.contains(q, ignoreCase = true) }
             }

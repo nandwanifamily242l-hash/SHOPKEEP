@@ -52,6 +52,9 @@ data class BillArticlePhoto(
     val category: String = "Suits",
     val tags: String = "",
     val notes: String = "",
+    val piecesLeft: String = "",
+    val piecesLeftDate: String = "",
+    val piecesLeftHistory: List<PiecesLeftEntry> = emptyList(),
     val imageBase64: String = "",
     val sortOrder: Int = 0,
     @get:PropertyName("isBillPage") @PropertyName("isBillPage")

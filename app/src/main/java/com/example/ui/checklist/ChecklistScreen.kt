@@ -90,6 +90,9 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.ChecklistItem
 import com.example.data.model.ChecklistSortOption
 import com.example.data.model.SharedChecklistItem
+import com.example.data.model.finalizePiecesLeftHistory
+import com.example.data.model.latestPiecesSnapshot
+import com.example.data.model.resolvePiecesLeftHistory
 import com.example.ui.components.DeviceAlbumBrowser
 import com.example.ui.components.HtmlChecklistItem
 import com.example.ui.components.ImageEditorDialog
@@ -308,7 +311,13 @@ fun ChecklistScreen(
                     it.purchase.contains(searchQuery, ignoreCase = true) ||
                     it.category.contains(searchQuery, ignoreCase = true) ||
                     it.tags.contains(searchQuery, ignoreCase = true) ||
-                    it.notes.contains(searchQuery, ignoreCase = true)
+                    it.notes.contains(searchQuery, ignoreCase = true) ||
+                    it.piecesLeft.contains(searchQuery, ignoreCase = true) ||
+                    it.piecesLeftDate.contains(searchQuery, ignoreCase = true) ||
+                    it.piecesLeftHistory.any { entry ->
+                        entry.date.contains(searchQuery, ignoreCase = true) ||
+                            entry.piecesLeft.contains(searchQuery, ignoreCase = true)
+                    }
             }
     }
 
@@ -538,7 +547,14 @@ fun ChecklistScreen(
                                                         price = it.price,
                                                         purchase = it.purchase,
                                                         category = it.category,
-                                                        tags = it.tags
+                                                        tags = it.tags,
+                                                        piecesLeft = it.piecesLeft,
+                                                        piecesLeftDate = it.piecesLeftDate,
+                                                        piecesLeftHistory = resolvePiecesLeftHistory(
+                                                            it.piecesLeftHistory,
+                                                            it.piecesLeft,
+                                                            it.piecesLeftDate
+                                                        )
                                                     )
                                                 }
                                         }.filter { it.second.isNotEmpty() }
@@ -673,7 +689,9 @@ fun ChecklistScreen(
                                                     partyName = photoItem.partyName,
                                                     price = photoItem.price,
                                                     purchase = photoItem.purchase,
-                                                    tags = photoItem.tags
+                                                    tags = photoItem.tags,
+                                                    piecesLeft = photoItem.piecesLeft,
+                                                    piecesLeftDate = photoItem.piecesLeftDate
                                                 )
                                         }
                                     }
@@ -755,7 +773,9 @@ fun ChecklistScreen(
                                                 partyName = photoItem.partyName,
                                                 price = photoItem.price,
                                                 purchase = photoItem.purchase,
-                                                tags = photoItem.tags
+                                                tags = photoItem.tags,
+                                                piecesLeft = photoItem.piecesLeft,
+                                                piecesLeftDate = photoItem.piecesLeftDate
                                             )
                                         }
                                     }
@@ -882,7 +902,14 @@ fun ChecklistScreen(
                                                             price = it.price,
                                                             purchase = it.purchase,
                                                             category = it.category,
-                                                            tags = it.tags
+                                                            tags = it.tags,
+                                                            piecesLeft = it.piecesLeft,
+                                                            piecesLeftDate = it.piecesLeftDate,
+                                                            piecesLeftHistory = resolvePiecesLeftHistory(
+                                                                it.piecesLeftHistory,
+                                                                it.piecesLeft,
+                                                                it.piecesLeftDate
+                                                            )
                                                         )
                                                     }
                                             }.filter { it.second.isNotEmpty() }
@@ -1047,7 +1074,9 @@ fun ChecklistScreen(
                                                     partyName = photoItem.partyName,
                                                     price = photoItem.price,
                                                     purchase = photoItem.purchase,
-                                                    tags = photoItem.tags
+                                                    tags = photoItem.tags,
+                                                    piecesLeft = photoItem.piecesLeft,
+                                                    piecesLeftDate = photoItem.piecesLeftDate
                                                 )
                                             }
                                         }
@@ -1108,7 +1137,9 @@ fun ChecklistScreen(
                                                     partyName = photoItem.partyName,
                                                     price = photoItem.price,
                                                     purchase = photoItem.purchase,
-                                                    tags = photoItem.tags
+                                                    tags = photoItem.tags,
+                                                    piecesLeft = photoItem.piecesLeft,
+                                                    piecesLeftDate = photoItem.piecesLeftDate
                                                 )
                                             }
                                         }
@@ -1132,6 +1163,17 @@ fun ChecklistScreen(
         var category by remember(editingPersonalItem?.id, preselectedCategory) { mutableStateOf(preselectedCategory) }
         var tags by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.tags ?: "") }
         var notes by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.notes ?: "") }
+        var piecesLeft by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.piecesLeft ?: "") }
+        var piecesLeftDate by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.piecesLeftDate ?: "") }
+        var piecesLeftHistory by remember(editingPersonalItem?.id) {
+            mutableStateOf(
+                resolvePiecesLeftHistory(
+                    editingPersonalItem?.piecesLeftHistory.orEmpty(),
+                    editingPersonalItem?.piecesLeft.orEmpty(),
+                    editingPersonalItem?.piecesLeftDate.orEmpty()
+                )
+            )
+        }
         val draftBitmap = remember(draftPersonalPhotoBase64) {
             ImageUtils.decodeBitmapFromBase64(draftPersonalPhotoBase64)
         }
@@ -1219,6 +1261,12 @@ fun ChecklistScreen(
                         nameLabel = if (draftBitmap != null) "1. Name (optional)" else "1. Name",
                         quantity = qty,
                         onQuantityChange = { qty = it },
+                        piecesLeft = piecesLeft,
+                        onPiecesLeftChange = { piecesLeft = it },
+                        piecesLeftDate = piecesLeftDate,
+                        onPiecesLeftDateChange = { piecesLeftDate = it },
+                        piecesLeftHistory = piecesLeftHistory,
+                        onPiecesLeftHistoryChange = { piecesLeftHistory = it },
                         nameTestTag = "checklist_item_title_input",
                         categoryTestTag = "checklist_item_category_input"
                     )
@@ -1229,6 +1277,14 @@ fun ChecklistScreen(
                     onClick = {
                         val effectiveTitle = title.ifBlank { if (draftBitmap != null) "Photo Note" else "" }
                         if (effectiveTitle.isNotBlank()) {
+                            val finalHistory = finalizePiecesLeftHistory(
+                                existingHistory = piecesLeftHistory,
+                                legacyPiecesLeft = "",
+                                legacyPiecesLeftDate = "",
+                                currentPiecesLeft = piecesLeft,
+                                currentPiecesLeftDate = piecesLeftDate
+                            )
+                            val (snapPieces, snapDate) = latestPiecesSnapshot(finalHistory, piecesLeft, piecesLeftDate)
                             viewModel.saveChecklistItem(
                                 id = editingPersonalItem?.id ?: "",
                                 title = effectiveTitle,
@@ -1239,7 +1295,10 @@ fun ChecklistScreen(
                                 partyName = partyName,
                                 price = price,
                                 purchase = purchase,
-                                tags = tags
+                                tags = tags,
+                                piecesLeft = snapPieces,
+                                piecesLeftDate = snapDate,
+                                piecesLeftHistory = finalHistory
                             )
                             draftPersonalPhotoBase64 = ""
                             showAddPersonalItemDialog = false
@@ -1419,6 +1478,17 @@ fun ChecklistScreen(
         }
         var tags by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.tags ?: "") }
         var notes by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.notes ?: "") }
+        var piecesLeft by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.piecesLeft ?: "") }
+        var piecesLeftDate by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.piecesLeftDate ?: "") }
+        var piecesLeftHistory by remember(editingSharedItem?.id) {
+            mutableStateOf(
+                resolvePiecesLeftHistory(
+                    editingSharedItem?.piecesLeftHistory.orEmpty(),
+                    editingSharedItem?.piecesLeft.orEmpty(),
+                    editingSharedItem?.piecesLeftDate.orEmpty()
+                )
+            )
+        }
         val draftBitmap = remember(draftSharedPhotoBase64) {
             ImageUtils.decodeBitmapFromBase64(draftSharedPhotoBase64)
         }
@@ -1511,6 +1581,12 @@ fun ChecklistScreen(
                         nameLabel = if (draftBitmap != null) "1. Name (optional)" else "1. Name",
                         quantity = qty,
                         onQuantityChange = { qty = it },
+                        piecesLeft = piecesLeft,
+                        onPiecesLeftChange = { piecesLeft = it },
+                        piecesLeftDate = piecesLeftDate,
+                        onPiecesLeftDateChange = { piecesLeftDate = it },
+                        piecesLeftHistory = piecesLeftHistory,
+                        onPiecesLeftHistoryChange = { piecesLeftHistory = it },
                         nameTestTag = "shared_item_title_input",
                         categoryTestTag = "shared_item_category_input"
                     )
@@ -1520,6 +1596,14 @@ fun ChecklistScreen(
                 Button(onClick = {
                     val effectiveTitle = title.ifBlank { if (draftBitmap != null) "Photo Note" else "" }
                     if (effectiveTitle.isNotBlank()) {
+                        val finalHistory = finalizePiecesLeftHistory(
+                            existingHistory = piecesLeftHistory,
+                            legacyPiecesLeft = "",
+                            legacyPiecesLeftDate = "",
+                            currentPiecesLeft = piecesLeft,
+                            currentPiecesLeftDate = piecesLeftDate
+                        )
+                        val (snapPieces, snapDate) = latestPiecesSnapshot(finalHistory, piecesLeft, piecesLeftDate)
                         viewModel.saveSharedItem(
                             id = editingSharedItem?.id ?: "",
                             title = effectiveTitle,
@@ -1530,7 +1614,10 @@ fun ChecklistScreen(
                             partyName = partyName,
                             price = price,
                             purchase = purchase,
-                            tags = tags
+                            tags = tags,
+                            piecesLeft = snapPieces,
+                            piecesLeftDate = snapDate,
+                            piecesLeftHistory = finalHistory
                         )
                         draftSharedPhotoBase64 = ""
                         editingSharedItem = null
@@ -1548,6 +1635,11 @@ fun ChecklistScreen(
         val latest = uiState.checklistItems.firstOrNull { it.id == item.id } ?: item
         val bmp = remember(latest.imageBase64) { ImageUtils.decodeBitmapFromBase64(latest.imageBase64) }
         if (bmp != null) {
+            val resolvedHist = resolvePiecesLeftHistory(
+                latest.piecesLeftHistory,
+                latest.piecesLeft,
+                latest.piecesLeftDate
+            )
             ChecklistPhotoNotePreviewDialog(
                 title = latest.title,
                 quantity = latest.quantity,
@@ -1566,7 +1658,35 @@ fun ChecklistScreen(
                 price = latest.price,
                 purchase = latest.purchase,
                 category = latest.category,
-                tags = latest.tags
+                tags = latest.tags,
+                piecesLeft = latest.piecesLeft,
+                piecesLeftDate = latest.piecesLeftDate,
+                piecesLeftHistory = resolvedHist,
+                onPiecesLeftHistoryChange = { updated ->
+                    val (snapPieces, snapDate) = latestPiecesSnapshot(updated)
+                    viewModel.saveChecklistItem(
+                        id = latest.id,
+                        title = latest.title,
+                        quantity = latest.quantity,
+                        category = latest.category,
+                        notes = latest.notes,
+                        imageBase64 = latest.imageBase64,
+                        partyName = latest.partyName,
+                        price = latest.price,
+                        purchase = latest.purchase,
+                        tags = latest.tags,
+                        piecesLeft = snapPieces,
+                        piecesLeftDate = snapDate,
+                        piecesLeftHistory = updated
+                    )
+                },
+                onEditDetails = {
+                    editingPersonalItem = latest
+                    draftPersonalPhotoBase64 = latest.imageBase64
+                    preselectedCategory = latest.category
+                    previewPersonalPhotoItem = null
+                    showAddPersonalItemDialog = true
+                }
             )
         } else {
             previewPersonalPhotoItem = null
@@ -1577,6 +1697,11 @@ fun ChecklistScreen(
         val latest = uiState.activeSharedItems.firstOrNull { it.id == item.id } ?: item
         val bmp = remember(latest.imageBase64) { ImageUtils.decodeBitmapFromBase64(latest.imageBase64) }
         if (bmp != null) {
+            val resolvedHist = resolvePiecesLeftHistory(
+                latest.piecesLeftHistory,
+                latest.piecesLeft,
+                latest.piecesLeftDate
+            )
             ChecklistPhotoNotePreviewDialog(
                 title = latest.title,
                 quantity = latest.quantity,
@@ -1595,7 +1720,34 @@ fun ChecklistScreen(
                 price = latest.price,
                 purchase = latest.purchase,
                 category = latest.category,
-                tags = latest.tags
+                tags = latest.tags,
+                piecesLeft = latest.piecesLeft,
+                piecesLeftDate = latest.piecesLeftDate,
+                piecesLeftHistory = resolvedHist,
+                onPiecesLeftHistoryChange = { updated ->
+                    val (snapPieces, snapDate) = latestPiecesSnapshot(updated)
+                    viewModel.saveSharedItem(
+                        id = latest.id,
+                        title = latest.title,
+                        quantity = latest.quantity,
+                        category = latest.category,
+                        notes = latest.notes,
+                        imageBase64 = latest.imageBase64,
+                        partyName = latest.partyName,
+                        price = latest.price,
+                        purchase = latest.purchase,
+                        tags = latest.tags,
+                        piecesLeft = snapPieces,
+                        piecesLeftDate = snapDate,
+                        piecesLeftHistory = updated
+                    )
+                },
+                onEditDetails = {
+                    editingSharedItem = latest
+                    draftSharedPhotoBase64 = latest.imageBase64
+                    previewSharedPhotoItem = null
+                    showAddSharedItemDialog = true
+                }
             )
         } else {
             previewSharedPhotoItem = null
@@ -1625,7 +1777,10 @@ fun ChecklistScreen(
                         partyName = directPersonal.partyName,
                         price = directPersonal.price,
                         purchase = directPersonal.purchase,
-                        tags = directPersonal.tags
+                        tags = directPersonal.tags,
+                        piecesLeft = directPersonal.piecesLeft,
+                        piecesLeftDate = directPersonal.piecesLeftDate,
+                        piecesLeftHistory = directPersonal.piecesLeftHistory
                     )
                 } else if (directShared != null) {
                     viewModel.saveSharedItem(
@@ -1638,7 +1793,10 @@ fun ChecklistScreen(
                         partyName = directShared.partyName,
                         price = directShared.price,
                         purchase = directShared.purchase,
-                        tags = directShared.tags
+                        tags = directShared.tags,
+                        piecesLeft = directShared.piecesLeft,
+                        piecesLeftDate = directShared.piecesLeftDate,
+                        piecesLeftHistory = directShared.piecesLeftHistory
                     )
                 } else if (editorForShared) {
                     draftSharedPhotoBase64 = encoded
@@ -1692,7 +1850,10 @@ fun ChecklistScreen(
                     partyName = meta.partyName,
                     price = meta.price,
                     purchase = meta.purchase,
-                    tags = meta.tags
+                    tags = meta.tags,
+                    piecesLeft = meta.piecesLeft,
+                    piecesLeftDate = meta.piecesLeftDate,
+                    piecesLeftHistory = meta.piecesLeftHistory
                 )
                 draftMultiPersonalPhotos = emptyList()
             },
@@ -1731,7 +1892,10 @@ fun ChecklistScreen(
                     partyName = meta.partyName,
                     price = meta.price,
                     purchase = meta.purchase,
-                    tags = meta.tags
+                    tags = meta.tags,
+                    piecesLeft = meta.piecesLeft,
+                    piecesLeftDate = meta.piecesLeftDate,
+                    piecesLeftHistory = meta.piecesLeftHistory
                 )
                 draftMultiSharedPhotos = emptyList()
             },

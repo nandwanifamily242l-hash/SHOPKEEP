@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ShopKeep Live Checklist</title>
-  <link rel="stylesheet" href="web/styles.css?v=16" />
+  <link rel="stylesheet" href="web/styles.css?v=19" />
 </head>
 <body>
   <header class="topbar">
@@ -29,8 +29,10 @@
       <p id="billsAuthDesc">Sign in with an invited Google email address to view these private shop bills.</p>
       <div class="bills-auth-actions">
         <button id="billsSignInBtn" type="button" class="btn btn-primary">Sign in with Google to View Bills</button>
+        <button id="billsRedirectSignInBtn" type="button" class="btn btn-secondary hidden">Try Redirect Sign-In</button>
         <button id="billsSwitchAccountBtn" type="button" class="btn btn-secondary hidden">Switch Google Account</button>
         <button id="billsRetryBtn" type="button" class="btn btn-secondary hidden">Retry</button>
+        <a id="billsOpenAppBtn" href="#" class="btn btn-secondary hidden" style="text-decoration:none;display:inline-flex;align-items:center;">Open in ShopKeep App</a>
       </div>
     </section>
 
@@ -101,6 +103,8 @@
         <input id="itemTagsInput" type="text" placeholder="6. Tags" />
         <input id="itemNotesInput" type="text" placeholder="7. Notes" />
         <input id="itemQtyInput" type="text" placeholder="Qty (optional)" />
+        <input id="itemPiecesLeftInput" type="text" placeholder="Pieces left (e.g. 5 pcs)" />
+        <input id="itemPiecesDateInput" type="date" title="Stock count date" aria-label="Stock count date" />
         <input id="itemPhotoInput" type="file" accept="image/*" multiple class="hidden" />
         <button id="attachPhotoBtn" type="button" class="btn btn-secondary">📷 Photo(s)</button>
         <button type="submit" class="btn btn-primary">Add</button>
@@ -150,6 +154,6 @@
     </div>
   </div>
 
-  <script type="module" src="web/app.js?v=16"></script>
+  <script type="module" src="web/app.js?v=19"></script>
 </body>
 </html>

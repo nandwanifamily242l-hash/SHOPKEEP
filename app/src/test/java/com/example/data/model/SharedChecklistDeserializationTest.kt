@@ -316,4 +316,92 @@ class SharedChecklistDeserializationTest {
         assertThat(repo.extractBillShareCode("  bills-998877  "))
             .isEqualTo("BILLS-998877")
     }
+
+    @Test
+    fun piecesLeftHistory_deserializesAcrossAllModelsAndSupportsChronologicalTrackingAndEdits() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val app = FirebaseApp.getApps(context).firstOrNull() ?: FirebaseApp.initializeApp(
+            context,
+            FirebaseOptions.Builder()
+                .setApplicationId("com.aistudio.applet.abgygd")
+                .setProjectId("demo-no-project")
+                .setApiKey("fake-api-key")
+                .build()
+        )
+        val firestore = FirebaseFirestore.getInstance(app, "ai-studio-android-homekeep-8502e84b-2339-4853-b108-eaf44e3bbe94")
+        val userDoc = firestore.collection("users").document("uid1")
+
+        val historyMaps = listOf(
+            mapOf("id" to "h1", "date" to "1/11/2026", "piecesLeft" to "25", "recordedAt" to 1000L),
+            mapOf("id" to "h2", "date" to "05/11/2026", "piecesLeft" to "20", "recordedAt" to 2000L)
+        )
+
+        val areaPhoto = CustomClassMapper.convertToCustomClass(
+            mapOf("title" to "Rack", "piecesLeft" to "20", "piecesLeftDate" to "05/11/2026", "piecesLeftHistory" to historyMaps),
+            AreaPhoto::class.java,
+            userDoc.collection("photos").document("p1")
+        )
+        assertThat(areaPhoto.piecesLeftHistory).hasSize(2)
+        assertThat(areaPhoto.piecesLeftHistory[0].date).isEqualTo("1/11/2026")
+        assertThat(areaPhoto.piecesLeftHistory[0].piecesLeft).isEqualTo("25")
+
+        val stockItem = CustomClassMapper.convertToCustomClass(
+            mapOf("title" to "Kurti", "piecesLeftHistory" to historyMaps),
+            ChecklistItem::class.java,
+            userDoc.collection("checklist_items").document("c1")
+        )
+        assertThat(stockItem.piecesLeftHistory).hasSize(2)
+
+        val sharedItem = CustomClassMapper.convertToCustomClass(
+            mapOf("title" to "Suit", "piecesLeftHistory" to historyMaps),
+            SharedChecklistItem::class.java,
+            firestore.collection("shared_checklists").document("SHOP-123").collection("items").document("s1")
+        )
+        assertThat(sharedItem.piecesLeftHistory).hasSize(2)
+
+        val billArticle = CustomClassMapper.convertToCustomClass(
+            mapOf("title" to "Anarkali", "piecesLeftHistory" to historyMaps),
+            BillArticlePhoto::class.java,
+            userDoc.collection("bills").document("b1").collection("articles").document("a1")
+        )
+        assertThat(billArticle.piecesLeftHistory).hasSize(2)
+        assertThat(billArticle.piecesLeftHistory[1].piecesLeft).isEqualTo("20")
+
+        // Appending on Save avoids duplicates for identical latest entry and records changes
+        val step1 = finalizePiecesLeftHistory(
+            existingHistory = emptyList(),
+            legacyPiecesLeft = "",
+            legacyPiecesLeftDate = "",
+            currentPiecesLeft = "25",
+            currentPiecesLeftDate = "1/11/2026"
+        )
+        assertThat(step1).hasSize(1)
+        val step1Repeat = finalizePiecesLeftHistory(step1, "", "", "25", "1/11/2026")
+        assertThat(step1Repeat).hasSize(1)
+
+        val step2 = finalizePiecesLeftHistory(step1Repeat, "", "", "20", "05/11/2026")
+        assertThat(step2).hasSize(2)
+        assertThat(latestPiecesSnapshot(step2)).isEqualTo("20" to "05/11/2026")
+
+        // Editing an entry updates date/count in place
+        val edited = upsertPiecesLeftHistoryEntry(
+            history = step2,
+            entryId = step2[0].id,
+            newDate = "01/11/2026",
+            newPiecesLeft = "24"
+        )
+        assertThat(edited[0].date).isEqualTo("01/11/2026")
+        assertThat(edited[0].piecesLeft).isEqualTo("24")
+        assertThat(edited).hasSize(2)
+
+        // Deleting newest entry rolls latest snapshot back to the previous remaining entry
+        val afterDelete = deletePiecesLeftHistoryEntry(edited, edited[1].id)
+        assertThat(afterDelete).hasSize(1)
+        assertThat(latestPiecesSnapshot(afterDelete)).isEqualTo("24" to "01/11/2026")
+
+        // Serialization helper produces Firestore-friendly maps
+        val serialized = piecesLeftHistoryToMaps(edited)
+        assertThat(serialized).hasSize(2)
+        assertThat(serialized[1]["piecesLeft"]).isEqualTo("20")
+    }
 }

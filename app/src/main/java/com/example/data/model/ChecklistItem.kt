@@ -17,6 +17,9 @@ data class ChecklistItem(
     val category: String = "General Stock",
     val tags: String = "",
     val notes: String = "",
+    val piecesLeft: String = "",
+    val piecesLeftDate: String = "",
+    val piecesLeftHistory: List<PiecesLeftEntry> = emptyList(),
     @get:PropertyName("isChecked")
     @PropertyName("isChecked")
     val isChecked: Boolean = false,

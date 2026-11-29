@@ -48,7 +48,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.PiecesLeftEntry
 import com.example.data.model.computeProfitPercentage
+import com.example.data.model.finalizePiecesLeftHistory
+import com.example.data.model.latestPiecesSnapshot
 import com.example.ui.components.ImageUtils
 
 data class DraftMultiPhoto(
@@ -82,6 +85,9 @@ fun MultiPhotoUploadDialog(
     var category by remember(initialCategory) { mutableStateOf(initialCategory) }
     var tags by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
+    var piecesLeft by remember { mutableStateOf("") }
+    var piecesLeftDate by remember { mutableStateOf("") }
+    var piecesLeftHistory by remember { mutableStateOf<List<PiecesLeftEntry>>(emptyList()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -203,6 +209,12 @@ fun MultiPhotoUploadDialog(
                     } else {
                         null
                     },
+                    piecesLeft = piecesLeft,
+                    onPiecesLeftChange = { piecesLeft = it },
+                    piecesLeftDate = piecesLeftDate,
+                    onPiecesLeftDateChange = { piecesLeftDate = it },
+                    piecesLeftHistory = piecesLeftHistory,
+                    onPiecesLeftHistoryChange = { piecesLeftHistory = it },
                     nameTestTag = "multi_photo_title_input",
                     categoryTestTag = "multi_photo_category_input"
                 )
@@ -212,6 +224,15 @@ fun MultiPhotoUploadDialog(
             Button(
                 onClick = {
                     val resolvedCategory = category.trim().ifBlank { initialCategory }
+                    val finalizedHistory = finalizePiecesLeftHistory(
+                        existingHistory = piecesLeftHistory,
+                        legacyPiecesLeft = "",
+                        legacyPiecesLeftDate = "",
+                        currentPiecesLeft = piecesLeft,
+                        currentPiecesLeftDate = piecesLeftDate,
+                        todayDateProvider = ::formatTodayStockDate
+                    )
+                    val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
                     val draft = ImageMetadataDraft(
                         name = baseTitle,
                         partyName = partyName,
@@ -221,7 +242,10 @@ fun MultiPhotoUploadDialog(
                         category = resolvedCategory,
                         tags = tags,
                         notes = notes,
-                        quantity = quantity
+                        quantity = quantity,
+                        piecesLeft = snapPieces,
+                        piecesLeftDate = snapDate,
+                        piecesLeftHistory = finalizedHistory
                     )
                     if (onSaveMetadata != null) {
                         onSaveMetadata(draft)

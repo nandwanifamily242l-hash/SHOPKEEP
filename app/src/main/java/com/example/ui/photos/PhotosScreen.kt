@@ -72,6 +72,9 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AreaPhoto
 import com.example.data.model.CategorySortHelper
 import com.example.data.model.ChecklistSortOption
+import com.example.data.model.finalizePiecesLeftHistory
+import com.example.data.model.latestPiecesSnapshot
+import com.example.data.model.resolvePiecesLeftHistory
 import com.example.ui.ai.ShopAiAssistantDialog
 import com.example.ui.checklist.DraftMultiPhoto
 import com.example.ui.checklist.ImageMetadataFormFields
@@ -445,7 +448,9 @@ fun PhotosScreen(
                                         price = photo.price,
                                         purchase = photo.purchase,
                                         tags = photo.tags,
-                                        notes = photo.notes
+                                        notes = photo.notes,
+                                        piecesLeft = photo.piecesLeft,
+                                        piecesLeftDate = photo.piecesLeftDate
                                     )
                                     if (metaLine.isNotBlank()) {
                                         Text(
@@ -461,6 +466,20 @@ fun PhotosScreen(
                                         horizontalArrangement = Arrangement.End
                                     ) {
                                         if (decodedBitmap != null) {
+                                            IconButton(
+                                                onClick = {
+                                                    editingExistingPhoto = photo
+                                                    draftBitmap = decodedBitmap
+                                                    showMetadataDialog = true
+                                                },
+                                                modifier = Modifier.size(34.dp).testTag("edit_photo_metadata_${photo.id}")
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Edit,
+                                                    contentDescription = "Edit photo details",
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                             IconButton(
                                                 onClick = {
                                                     editingExistingPhoto = photo
@@ -534,6 +553,17 @@ fun PhotosScreen(
         }
         var tags by remember(existing?.id) { mutableStateOf(existing?.tags ?: "") }
         var notes by remember(existing?.id) { mutableStateOf(existing?.notes ?: "") }
+        var piecesLeft by remember(existing?.id) { mutableStateOf(existing?.piecesLeft ?: "") }
+        var piecesLeftDate by remember(existing?.id) { mutableStateOf(existing?.piecesLeftDate ?: "") }
+        var piecesLeftHistory by remember(existing?.id) {
+            mutableStateOf(
+                resolvePiecesLeftHistory(
+                    existing?.piecesLeftHistory.orEmpty(),
+                    existing?.piecesLeft.orEmpty(),
+                    existing?.piecesLeftDate.orEmpty()
+                )
+            )
+        }
         AlertDialog(
             onDismissRequest = { showMetadataDialog = false },
             title = { Text(if (existing == null) "Save Edited Photo" else "Update Shop Photo") },
@@ -561,6 +591,12 @@ fun PhotosScreen(
                         onNotesChange = { notes = it },
                         availableCategories = availableCategories,
                         nameLabel = "1. Name (e.g. Beverage Shelf)",
+                        piecesLeft = piecesLeft,
+                        onPiecesLeftChange = { piecesLeft = it },
+                        piecesLeftDate = piecesLeftDate,
+                        onPiecesLeftDateChange = { piecesLeftDate = it },
+                        piecesLeftHistory = piecesLeftHistory,
+                        onPiecesLeftHistoryChange = { piecesLeftHistory = it },
                         nameTestTag = "photo_title_input",
                         categoryTestTag = "photo_category_input"
                     )
@@ -583,6 +619,14 @@ fun PhotosScreen(
                         val finalBmp = draftBitmap ?: return@Button
                         val base64 = ImageUtils.encodeToBase64(finalBmp)
                         val cachedUri = ImageUtils.saveBitmapToCacheFile(context, finalBmp).toString()
+                        val finalHistory = finalizePiecesLeftHistory(
+                            existingHistory = piecesLeftHistory,
+                            legacyPiecesLeft = "",
+                            legacyPiecesLeftDate = "",
+                            currentPiecesLeft = piecesLeft,
+                            currentPiecesLeftDate = piecesLeftDate
+                        )
+                        val (snapPieces, snapDate) = latestPiecesSnapshot(finalHistory, piecesLeft, piecesLeftDate)
                         viewModel.savePhoto(
                             id = existing?.id ?: "",
                             title = title.ifBlank { "Shop Photo" },
@@ -593,7 +637,10 @@ fun PhotosScreen(
                             partyName = partyName,
                             price = price,
                             purchase = purchase,
-                            tags = tags
+                            tags = tags,
+                            piecesLeft = snapPieces,
+                            piecesLeftDate = snapDate,
+                            piecesLeftHistory = finalHistory
                         )
                         draftBitmap = null
                         editingExistingPhoto = null
@@ -677,7 +724,10 @@ fun PhotosScreen(
                     partyName = meta.partyName,
                     price = meta.price,
                     purchase = meta.purchase,
-                    tags = meta.tags
+                    tags = meta.tags,
+                    piecesLeft = meta.piecesLeft,
+                    piecesLeftDate = meta.piecesLeftDate,
+                    piecesLeftHistory = meta.piecesLeftHistory
                 )
                 draftMultiPhotos = emptyList()
             },

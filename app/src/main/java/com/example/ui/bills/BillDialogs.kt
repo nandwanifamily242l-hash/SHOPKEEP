@@ -79,12 +79,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.BillArticlePhoto
+import com.example.data.model.PiecesLeftEntry
 import com.example.data.model.ShopBill
 import com.example.data.model.computeProfitPercentage
+import com.example.data.model.finalizePiecesLeftHistory
+import com.example.data.model.latestPiecesSnapshot
 import com.example.data.model.resolveDisplayProfitPercentage
+import com.example.data.model.resolvePiecesLeftHistory
 import com.example.ui.checklist.ImageMetadataDetailCard
 import com.example.ui.checklist.ImageMetadataDraft
 import com.example.ui.checklist.ImageMetadataFormFields
+import com.example.ui.checklist.formatPiecesLeftSummary
 import com.example.ui.components.ImageUtils
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -102,6 +107,9 @@ data class DraftBillArticle(
     val category: String = "Suits",
     val tags: String = "",
     val notes: String = "",
+    val piecesLeft: String = "",
+    val piecesLeftDate: String = "",
+    val piecesLeftHistory: List<PiecesLeftEntry> = emptyList(),
     val imageBase64: String
 )
 
@@ -795,6 +803,9 @@ fun AddOrEditBillDialog(
             initialCategory = target.category.ifBlank { category },
             initialTags = target.tags,
             initialNotes = target.notes,
+            initialPiecesLeft = target.piecesLeft,
+            initialPiecesLeftDate = target.piecesLeftDate,
+            initialPiecesLeftHistory = target.piecesLeftHistory,
             availableCategories = availableCategories,
             onCropClick = if (bmp != null) {
                 {
@@ -815,7 +826,10 @@ fun AddOrEditBillDialog(
                         profitPercentage = meta.profitPercentage,
                         category = meta.category,
                         tags = meta.tags,
-                        notes = meta.notes
+                        notes = meta.notes,
+                        piecesLeft = meta.piecesLeft,
+                        piecesLeftDate = meta.piecesLeftDate,
+                        piecesLeftHistory = meta.piecesLeftHistory
                     )
                 )
                 editingDraftArticle = null
@@ -905,6 +919,16 @@ private fun DraftArticleThumbnailCell(
                 text = "Profit: $resolvedProfit",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        val piecesSummary = formatPiecesLeftSummary(article.piecesLeft, article.piecesLeftDate)
+        if (piecesSummary.isNotBlank()) {
+            Text(
+                text = piecesSummary,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.tertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1382,6 +1406,16 @@ fun BillDetailDialog(
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
+                                                val piecesSummary = formatPiecesLeftSummary(article.piecesLeft, article.piecesLeftDate)
+                                                if (piecesSummary.isNotBlank()) {
+                                                    Text(
+                                                        text = piecesSummary,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.tertiary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1470,6 +1504,9 @@ fun ArticlePreviewDialog(
             initialCategory = article.category,
             initialTags = article.tags,
             initialNotes = article.notes,
+            initialPiecesLeft = article.piecesLeft,
+            initialPiecesLeftDate = article.piecesLeftDate,
+            initialPiecesLeftHistory = article.piecesLeftHistory,
             availableCategories = availableCategories,
             onCropClick = if (bmp != null) {
                 { onCropPhoto(bmp) }
@@ -1487,7 +1524,10 @@ fun ArticlePreviewDialog(
                         profitPercentage = meta.profitPercentage,
                         category = meta.category.ifBlank { article.category },
                         tags = meta.tags,
-                        notes = meta.notes
+                        notes = meta.notes,
+                        piecesLeft = meta.piecesLeft,
+                        piecesLeftDate = meta.piecesLeftDate,
+                        piecesLeftHistory = meta.piecesLeftHistory
                     )
                 )
                 isEditing = false
@@ -1573,7 +1613,28 @@ fun ArticlePreviewDialog(
                     category = article.category,
                     tags = article.tags,
                     notes = article.notes,
-                    quantity = article.quantity
+                    quantity = article.quantity,
+                    piecesLeft = article.piecesLeft,
+                    piecesLeftDate = article.piecesLeftDate,
+                    piecesLeftHistory = resolvePiecesLeftHistory(
+                        article.piecesLeftHistory,
+                        article.piecesLeft,
+                        article.piecesLeftDate
+                    ),
+                    onPiecesLeftHistoryChange = if (!isReadOnly) {
+                        { updated ->
+                            val (snapPieces, snapDate) = latestPiecesSnapshot(updated)
+                            onSaveUpdated(
+                                article.copy(
+                                    piecesLeft = snapPieces,
+                                    piecesLeftDate = snapDate,
+                                    piecesLeftHistory = updated
+                                )
+                            )
+                        }
+                    } else {
+                        null
+                    }
                 )
             }
         },
@@ -1623,6 +1684,9 @@ private fun ArticleMetadataEditDialog(
     initialCategory: String,
     initialTags: String,
     initialNotes: String,
+    initialPiecesLeft: String = "",
+    initialPiecesLeftDate: String = "",
+    initialPiecesLeftHistory: List<PiecesLeftEntry> = emptyList(),
     availableCategories: List<String>,
     onCropClick: (() -> Unit)?,
     onSave: (ImageMetadataDraft) -> Unit,
@@ -1649,6 +1713,17 @@ private fun ArticleMetadataEditDialog(
     var category by remember { mutableStateOf(initialCategory) }
     var tags by remember { mutableStateOf(initialTags) }
     var notes by remember { mutableStateOf(initialNotes) }
+    var piecesLeft by remember { mutableStateOf(initialPiecesLeft) }
+    var piecesLeftDate by remember { mutableStateOf(initialPiecesLeftDate) }
+    var piecesLeftHistory by remember(initialPiecesLeftHistory, initialPiecesLeft, initialPiecesLeftDate) {
+        mutableStateOf(
+            resolvePiecesLeftHistory(
+                initialPiecesLeftHistory,
+                initialPiecesLeft,
+                initialPiecesLeftDate
+            )
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1716,13 +1791,27 @@ private fun ArticleMetadataEditDialog(
                         profitPercentage = newProfit
                         val autoVal = computeProfitPercentage(price, purchase)
                         profitEditedManually = newProfit.isNotBlank() && newProfit.trim() != autoVal
-                    }
+                    },
+                    piecesLeft = piecesLeft,
+                    onPiecesLeftChange = { piecesLeft = it },
+                    piecesLeftDate = piecesLeftDate,
+                    onPiecesLeftDateChange = { piecesLeftDate = it },
+                    piecesLeftHistory = piecesLeftHistory,
+                    onPiecesLeftHistoryChange = { piecesLeftHistory = it }
                 )
             }
         },
         confirmButton = {
             Button(
                 onClick = {
+                    val finalHistory = finalizePiecesLeftHistory(
+                        existingHistory = piecesLeftHistory,
+                        legacyPiecesLeft = "",
+                        legacyPiecesLeftDate = "",
+                        currentPiecesLeft = piecesLeft,
+                        currentPiecesLeftDate = piecesLeftDate
+                    )
+                    val (snapPieces, snapDate) = latestPiecesSnapshot(finalHistory, piecesLeft, piecesLeftDate)
                     onSave(
                         ImageMetadataDraft(
                             name = name.trim(),
@@ -1733,7 +1822,10 @@ private fun ArticleMetadataEditDialog(
                             category = category.trim(),
                             tags = tags.trim(),
                             notes = notes.trim(),
-                            quantity = quantity.trim()
+                            quantity = quantity.trim(),
+                            piecesLeft = snapPieces,
+                            piecesLeftDate = snapDate,
+                            piecesLeftHistory = finalHistory
                         )
                     )
                 },
@@ -1852,7 +1944,8 @@ fun ReorderBillArticlesDialog(
                                     article.quantity.takeIf { it.isNotBlank() }?.let { "Qty: $it" },
                                     article.purchase.takeIf { it.isNotBlank() }?.let { "Pur: $it" },
                                     resolvedProfit.takeIf { it.isNotBlank() }?.let { "Profit: $it" },
-                                    article.price.takeIf { it.isNotBlank() }?.let { "Price: $it" }
+                                    article.price.takeIf { it.isNotBlank() }?.let { "Price: $it" },
+                                    formatPiecesLeftSummary(article.piecesLeft, article.piecesLeftDate).takeIf { it.isNotBlank() }
                                 ).joinToString(" • ")
                                 if (sub.isNotBlank()) {
                                     Text(

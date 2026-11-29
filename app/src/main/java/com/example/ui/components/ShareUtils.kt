@@ -10,9 +10,13 @@ import android.os.Build
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.example.data.model.ChecklistItem
+import com.example.data.model.PiecesLeftEntry
 import com.example.data.model.SharedBillLink
 import com.example.data.model.SharedChecklist
 import com.example.data.model.SharedChecklistItem
+import com.example.data.model.resolvePiecesLeftHistory
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
 
@@ -27,7 +31,10 @@ data class HtmlChecklistItem(
     val price: String = "",
     val purchase: String = "",
     val category: String = "",
-    val tags: String = ""
+    val tags: String = "",
+    val piecesLeft: String = "",
+    val piecesLeftDate: String = "",
+    val piecesLeftHistory: List<PiecesLeftEntry> = emptyList()
 )
 
 object ShareUtils {
@@ -293,11 +300,17 @@ object ShareUtils {
                     .marked-label { font-size: 12px; font-weight: 700; color: #64748b; margin: 10px 0 6px; }
                     .hidden { display: none !important; }
                     .lightbox { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.85); display: grid; place-items: center; padding: 16px; z-index: 999; }
-                    .lightbox-box { background: #fff; border-radius: 16px; max-width: 560px; width: 100%; overflow: hidden; }
-                    .lightbox-box img { width: 100%; max-height: 62vh; object-fit: contain; background: #0f172a; display: block; }
+                    .lightbox-box { background: #fff; border-radius: 16px; max-width: 560px; width: 100%; max-height: 92vh; overflow-y: auto; }
+                    .lightbox-box img { width: 100%; max-height: 55vh; object-fit: contain; background: #0f172a; display: block; }
                     .lightbox-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; font-weight: 600; }
-                    .lightbox-fields { padding: 0 16px 12px; display: grid; gap: 4px; font-size: 12px; color: #334155; }
+                    .lightbox-fields { padding: 0 16px 14px; display: grid; gap: 6px; font-size: 12px; color: #334155; }
                     .lightbox-fields b { color: #1a3878; }
+                    .pieces-table-title { margin-top: 6px; font-weight: 700; color: #1a3878; font-size: 12px; }
+                    .pieces-table { width: 100%; border-collapse: collapse; margin-top: 2px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden; }
+                    .pieces-table th, .pieces-table td { padding: 6px 10px; text-align: left; border-bottom: 1px solid #e2e8f0; font-size: 12px; }
+                    .pieces-table th { background: #eef2ff; color: #1a3878; font-weight: 700; }
+                    .pieces-table tr:nth-child(even) td { background: #f8fafc; }
+                    .pieces-table tr:last-child td { border-bottom: none; }
                     .lightbox-btn { border: none; background: #1a3878; color: #fff; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
                   </style>
                 </head>
@@ -425,7 +438,9 @@ object ShareUtils {
                                 ["4. Purchase", card.dataset.purchase || ""],
                                 ["5. Category", card.dataset.category || ""],
                                 ["6. Tags", card.dataset.tags || ""],
-                                ["7. Notes", card.dataset.notes || ""]
+                                ["7. Notes", card.dataset.notes || ""],
+                                ["Pieces Left", card.dataset.piecesLeft || ""],
+                                ["Stock Date", card.dataset.piecesDate || ""]
                               ].filter((entry) => entry[1].trim() !== "");
                               pairs.forEach(([k, v]) => {
                                 const row = document.createElement("div");
@@ -435,6 +450,39 @@ object ShareUtils {
                                 row.appendChild(document.createTextNode(v));
                                 lbFields.appendChild(row);
                               });
+                              try {
+                                const history = JSON.parse(card.dataset.piecesHistory || "[]");
+                                if (Array.isArray(history) && history.length > 0) {
+                                  const hTitle = document.createElement("div");
+                                  hTitle.className = "pieces-table-title";
+                                  hTitle.textContent = "Pieces Left History (" + history.length + ")";
+                                  lbFields.appendChild(hTitle);
+                                  const tbl = document.createElement("table");
+                                  tbl.className = "pieces-table";
+                                  const thead = document.createElement("thead");
+                                  const hRow = document.createElement("tr");
+                                  ["Date", "Pieces Left"].forEach((col) => {
+                                    const th = document.createElement("th");
+                                    th.textContent = col;
+                                    hRow.appendChild(th);
+                                  });
+                                  thead.appendChild(hRow);
+                                  tbl.appendChild(thead);
+                                  const tbody = document.createElement("tbody");
+                                  history.forEach((entry) => {
+                                    const tr = document.createElement("tr");
+                                    const tdDate = document.createElement("td");
+                                    tdDate.textContent = (entry && entry.date) ? entry.date : "\u2014";
+                                    const tdCount = document.createElement("td");
+                                    tdCount.textContent = (entry && entry.piecesLeft) ? entry.piecesLeft : "\u2014";
+                                    tr.appendChild(tdDate);
+                                    tr.appendChild(tdCount);
+                                    tbody.appendChild(tr);
+                                  });
+                                  tbl.appendChild(tbody);
+                                  lbFields.appendChild(tbl);
+                                }
+                              } catch (_err) {}
                             }
                             lb.classList.remove("hidden");
                           });
@@ -477,9 +525,28 @@ object ShareUtils {
         if (item.price.isNotBlank()) subParts.add("Price: ${item.price.trim()}")
         if (item.purchase.isNotBlank()) subParts.add("Pur: ${item.purchase.trim()}")
         if (item.quantity.isNotBlank()) subParts.add(item.quantity.trim())
+        val piecesSummary = com.example.ui.checklist.formatPiecesLeftSummary(item.piecesLeft, item.piecesLeftDate)
+        if (piecesSummary.isNotBlank()) subParts.add(piecesSummary)
         if (item.tags.isNotBlank()) subParts.add("#${item.tags.trim()}")
         if (item.notes.isNotBlank()) subParts.add(item.notes.trim())
         val sub = subParts.joinToString(" • ")
+        val resolvedHistory = resolvePiecesLeftHistory(
+            history = item.piecesLeftHistory,
+            legacyPiecesLeft = item.piecesLeft,
+            legacyPiecesLeftDate = item.piecesLeftDate
+        )
+        val historyJson = JSONArray().apply {
+            resolvedHistory.forEach { entry ->
+                put(
+                    JSONObject().apply {
+                        put("id", entry.id)
+                        put("date", entry.date)
+                        put("piecesLeft", entry.piecesLeft)
+                        put("recordedAt", entry.recordedAt)
+                    }
+                )
+            }
+        }.toString()
         sb.append("<div class=\"photo-card${if (checked) " checked" else ""}\"")
         sb.append(" data-name=\"${escapeHtml(item.title.ifBlank { "Photo Note" })}\"")
         sb.append(" data-party=\"${escapeHtml(item.partyName.trim())}\"")
@@ -487,7 +554,10 @@ object ShareUtils {
         sb.append(" data-purchase=\"${escapeHtml(item.purchase.trim())}\"")
         sb.append(" data-category=\"${escapeHtml(item.category.trim())}\"")
         sb.append(" data-tags=\"${escapeHtml(item.tags.trim())}\"")
-        sb.append(" data-notes=\"${escapeHtml(item.notes.trim())}\">")
+        sb.append(" data-notes=\"${escapeHtml(item.notes.trim())}\"")
+        sb.append(" data-pieces-left=\"${escapeHtml(item.piecesLeft.trim())}\"")
+        sb.append(" data-pieces-date=\"${escapeHtml(item.piecesLeftDate.trim())}\"")
+        sb.append(" data-pieces-history=\"${escapeHtml(historyJson)}\">")
         sb.append("<div class=\"photo-wrap\">")
         sb.append("<img src=\"${escapeHtml(dataSrc)}\" alt=\"${escapeHtml(item.title)}\" loading=\"lazy\" />")
         sb.append("<button type=\"button\" class=\"mark-circle\" title=\"Mark or Unmark\">${if (checked) "✓" else ""}</button>")
