@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -86,8 +87,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CategorySortHelper
 import com.example.data.model.ChecklistItem
+import com.example.data.model.ChecklistItemSortOption
 import com.example.data.model.ChecklistSortOption
 import com.example.data.model.SharedChecklistItem
 import com.example.data.model.finalizePiecesLeftHistory
@@ -125,6 +129,10 @@ fun ChecklistScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showSortMenu by remember { mutableStateOf(false) }
     var showSharedSortMenu by remember { mutableStateOf(false) }
+    var showItemSortMenu by remember { mutableStateOf(false) }
+    var showSharedItemSortMenu by remember { mutableStateOf(false) }
+    var reorderPersonalCategoryTarget by remember { mutableStateOf<String?>(null) }
+    var reorderSharedCategoryTarget by remember { mutableStateOf<String?>(null) }
 
     var showAddPersonalItemDialog by remember { mutableStateOf(false) }
     var editingPersonalItem by remember { mutableStateOf<ChecklistItem?>(null) }
@@ -191,6 +199,20 @@ fun ChecklistScreen(
 
     var pickForSharedBoard by rememberSaveable { mutableStateOf(false) }
 
+    fun resetPersonalItemDialog() {
+        showAddPersonalItemDialog = false
+        editingPersonalItem = null
+        draftPersonalPhotoBase64 = ""
+        draftPersonalPhotoTitle = ""
+    }
+
+    fun resetSharedItemDialog() {
+        showAddSharedItemDialog = false
+        editingSharedItem = null
+        draftSharedPhotoBase64 = ""
+        draftSharedPhotoTitle = ""
+    }
+
     fun applyEncodedPhotos(encodedList: List<DraftMultiPhoto>) {
         if (encodedList.isEmpty()) {
             Toast.makeText(context, "Could not load selected photo(s)", Toast.LENGTH_SHORT).show()
@@ -200,27 +222,29 @@ fun ChecklistScreen(
             val alreadyMulti = draftMultiSharedPhotos.isNotEmpty()
             if (encodedList.size == 1 && !alreadyMulti) {
                 draftSharedPhotoBase64 = encodedList.first().base64
-                draftSharedPhotoTitle = encodedList.first().displayName
-                if (!showAddSharedItemDialog && uiState.activeSharedBoard != null) {
-                    editingSharedItem = null
-                    showAddSharedItemDialog = true
+                if (!showAddSharedItemDialog) {
+                    draftSharedPhotoTitle = encodedList.first().displayName
+                    if (uiState.activeSharedBoard != null) {
+                        editingSharedItem = null
+                        showAddSharedItemDialog = true
+                    }
                 }
             } else {
-                showAddSharedItemDialog = false
+                resetSharedItemDialog()
                 draftMultiSharedPhotos = draftMultiSharedPhotos + encodedList
             }
         } else {
             val alreadyMulti = draftMultiPersonalPhotos.isNotEmpty()
             if (encodedList.size == 1 && !alreadyMulti) {
                 draftPersonalPhotoBase64 = encodedList.first().base64
-                draftPersonalPhotoTitle = encodedList.first().displayName
                 if (!showAddPersonalItemDialog) {
+                    draftPersonalPhotoTitle = encodedList.first().displayName
                     editingPersonalItem = null
                     preselectedCategory = sortedCategories.firstOrNull() ?: "General Stock"
                     showAddPersonalItemDialog = true
                 }
             } else {
-                showAddPersonalItemDialog = false
+                resetPersonalItemDialog()
                 draftMultiPersonalPhotos = draftMultiPersonalPhotos + encodedList
             }
         }
@@ -529,12 +553,39 @@ fun ChecklistScreen(
                                     label = { Text("Categories") },
                                     modifier = Modifier.height(32.dp).testTag("edit_categories_button")
                                 )
+                                Box {
+                                    FilterChip(
+                                        selected = uiState.checklistItemSortOption != ChecklistItemSortOption.SAVED_ORDER,
+                                        onClick = { showItemSortMenu = true },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.SwapVert, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        },
+                                        label = { Text("Items: ${uiState.checklistItemSortOption.label}") },
+                                        modifier = Modifier.height(32.dp).testTag("checklist_item_sort_button")
+                                    )
+                                    DropdownMenu(
+                                        expanded = showItemSortMenu,
+                                        onDismissRequest = { showItemSortMenu = false }
+                                    ) {
+                                        ChecklistItemSortOption.entries.forEach { option ->
+                                            DropdownMenuItem(
+                                                text = { Text(option.label) },
+                                                onClick = {
+                                                    viewModel.setChecklistItemSortOption(option)
+                                                    showItemSortMenu = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
                                 FilterChip(
                                     selected = false,
                                     onClick = {
                                         val grouped = sortedCategories.map { cat ->
-                                            cat to activePersonalItems
-                                                .filter { it.category.equals(cat, ignoreCase = true) }
+                                            cat to CategorySortHelper.sortChecklistItems(
+                                                activePersonalItems.filter { it.category.equals(cat, ignoreCase = true) },
+                                                uiState.checklistItemSortOption
+                                            )
                                                 .map {
                                                     HtmlChecklistItem(
                                                         title = it.title,
@@ -604,8 +655,13 @@ fun ChecklistScreen(
                     }
 
                     items(sortedCategories, key = { it }) { category ->
-                        val catItems = activePersonalItems.filter {
-                            it.category.equals(category, ignoreCase = true)
+                        val catItems = remember(activePersonalItems, category, uiState.checklistItemSortOption) {
+                            CategorySortHelper.sortChecklistItems(
+                                items = activePersonalItems.filter {
+                                    it.category.equals(category, ignoreCase = true)
+                                },
+                                sortOption = uiState.checklistItemSortOption
+                            )
                         }
                         Card(
                             shape = RoundedCornerShape(14.dp),
@@ -633,6 +689,17 @@ fun ChecklistScreen(
                                         )
                                     }
                                     Row {
+                                        if (catItems.size >= 2) {
+                                            IconButton(
+                                                onClick = { reorderPersonalCategoryTarget = category },
+                                                modifier = Modifier.testTag("reorder_category_items_$category")
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.SwapVert,
+                                                    contentDescription = "Reorder or sort items in $category"
+                                                )
+                                            }
+                                        }
                                         IconButton(
                                             onClick = { renamingCategoryTarget = category to false },
                                             modifier = Modifier.testTag("rename_category_${category}")
@@ -884,12 +951,37 @@ fun ChecklistScreen(
                                             }
                                         }
                                     }
+                                    Box {
+                                        FilterChip(
+                                            selected = uiState.sharedItemSortOption != ChecklistItemSortOption.SAVED_ORDER,
+                                            onClick = { showSharedItemSortMenu = true },
+                                            leadingIcon = { Icon(Icons.Rounded.SwapVert, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                            label = { Text("Items: ${uiState.sharedItemSortOption.label}") },
+                                            modifier = Modifier.height(32.dp).testTag("shared_item_sort_button")
+                                        )
+                                        DropdownMenu(
+                                            expanded = showSharedItemSortMenu,
+                                            onDismissRequest = { showSharedItemSortMenu = false }
+                                        ) {
+                                            ChecklistItemSortOption.entries.forEach { option ->
+                                                DropdownMenuItem(
+                                                    text = { Text(option.label) },
+                                                    onClick = {
+                                                        viewModel.setSharedItemSortOption(option)
+                                                        showSharedItemSortMenu = false
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
                                     FilterChip(
                                         selected = false,
                                         onClick = {
                                             val grouped = sharedCategories.map { cat ->
-                                                cat to uiState.activeSharedItems
-                                                    .filter { it.category.equals(cat, ignoreCase = true) }
+                                                cat to CategorySortHelper.sortSharedChecklistItems(
+                                                    uiState.activeSharedItems.filter { it.category.equals(cat, ignoreCase = true) },
+                                                    uiState.sharedItemSortOption
+                                                )
                                                     .map {
                                                         HtmlChecklistItem(
                                                             title = it.title,
@@ -1019,8 +1111,13 @@ fun ChecklistScreen(
                         }
                     } else {
                         items(sharedCategories, key = { it }) { cat ->
-                                val itemsInCat = uiState.activeSharedItems.filter {
-                                    it.category.equals(cat, ignoreCase = true)
+                                val itemsInCat = remember(uiState.activeSharedItems, cat, uiState.sharedItemSortOption) {
+                                    CategorySortHelper.sortSharedChecklistItems(
+                                        items = uiState.activeSharedItems.filter {
+                                            it.category.equals(cat, ignoreCase = true)
+                                        },
+                                        sortOption = uiState.sharedItemSortOption
+                                    )
                                 }
                                 Card(
                                     shape = RoundedCornerShape(14.dp),
@@ -1037,13 +1134,27 @@ fun ChecklistScreen(
                                                 text = cat,
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.weight(1f)
                                             )
-                                            IconButton(
-                                                onClick = { renamingCategoryTarget = cat to true },
-                                                modifier = Modifier.testTag("rename_shared_category_$cat")
-                                            ) {
-                                                Icon(Icons.Rounded.Edit, contentDescription = "Rename shared category")
+                                            Row {
+                                                if (itemsInCat.size >= 2) {
+                                                    IconButton(
+                                                        onClick = { reorderSharedCategoryTarget = cat },
+                                                        modifier = Modifier.testTag("reorder_shared_category_items_$cat")
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.SwapVert,
+                                                            contentDescription = "Reorder or sort items in $cat"
+                                                        )
+                                                    }
+                                                }
+                                                IconButton(
+                                                    onClick = { renamingCategoryTarget = cat to true },
+                                                    modifier = Modifier.testTag("rename_shared_category_$cat")
+                                                ) {
+                                                    Icon(Icons.Rounded.Edit, contentDescription = "Rename shared category")
+                                                }
                                             }
                                         }
 
@@ -1083,7 +1194,15 @@ fun ChecklistScreen(
 
                                         orderedSharedText.forEach { item ->
                                             Row(
-                                                modifier = Modifier.fillMaxWidth(),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        editingSharedItem = item
+                                                        draftSharedPhotoBase64 = item.imageBase64
+                                                        draftSharedPhotoTitle = ""
+                                                        showAddSharedItemDialog = true
+                                                    }
+                                                    .padding(vertical = 2.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Checkbox(
@@ -1153,19 +1272,25 @@ fun ChecklistScreen(
         }
 
     if (showAddPersonalItemDialog) {
-        var title by remember(editingPersonalItem?.id, draftPersonalPhotoTitle) {
+        val dialogSessionKey = editingPersonalItem?.id ?: "new_personal"
+        var title by remember(dialogSessionKey) {
             mutableStateOf(editingPersonalItem?.title ?: draftPersonalPhotoTitle)
         }
-        var partyName by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.partyName ?: "") }
-        var price by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.price ?: "") }
-        var purchase by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.purchase ?: "") }
-        var qty by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.quantity ?: "") }
-        var category by remember(editingPersonalItem?.id, preselectedCategory) { mutableStateOf(preselectedCategory) }
-        var tags by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.tags ?: "") }
-        var notes by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.notes ?: "") }
-        var piecesLeft by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.piecesLeft ?: "") }
-        var piecesLeftDate by remember(editingPersonalItem?.id) { mutableStateOf(editingPersonalItem?.piecesLeftDate ?: "") }
-        var piecesLeftHistory by remember(editingPersonalItem?.id) {
+        LaunchedEffect(draftPersonalPhotoTitle, dialogSessionKey) {
+            if (editingPersonalItem == null && title.isBlank() && draftPersonalPhotoTitle.isNotBlank()) {
+                title = draftPersonalPhotoTitle
+            }
+        }
+        var partyName by remember(dialogSessionKey) { mutableStateOf(editingPersonalItem?.partyName ?: "") }
+        var price by remember(dialogSessionKey) { mutableStateOf(editingPersonalItem?.price ?: "") }
+        var purchase by remember(dialogSessionKey) { mutableStateOf(editingPersonalItem?.purchase ?: "") }
+        var qty by remember(dialogSessionKey) { mutableStateOf(editingPersonalItem?.quantity ?: "") }
+        var category by remember(dialogSessionKey, preselectedCategory) { mutableStateOf(preselectedCategory) }
+        var tags by remember(dialogSessionKey) { mutableStateOf(editingPersonalItem?.tags ?: "") }
+        var notes by remember(dialogSessionKey) { mutableStateOf(editingPersonalItem?.notes ?: "") }
+        var piecesLeft by remember(dialogSessionKey) { mutableStateOf(editingPersonalItem?.piecesLeft ?: "") }
+        var piecesLeftDate by remember(dialogSessionKey) { mutableStateOf(editingPersonalItem?.piecesLeftDate ?: "") }
+        var piecesLeftHistory by remember(dialogSessionKey) {
             mutableStateOf(
                 resolvePiecesLeftHistory(
                     editingPersonalItem?.piecesLeftHistory.orEmpty(),
@@ -1178,7 +1303,7 @@ fun ChecklistScreen(
             ImageUtils.decodeBitmapFromBase64(draftPersonalPhotoBase64)
         }
         AlertDialog(
-            onDismissRequest = { showAddPersonalItemDialog = false },
+            onDismissRequest = { resetPersonalItemDialog() },
             title = {
                 Text(
                     when {
@@ -1211,7 +1336,8 @@ fun ChecklistScreen(
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             OutlinedButton(
                                 onClick = {
@@ -1219,20 +1345,43 @@ fun ChecklistScreen(
                                     editorDirectSavePersonal = null
                                     editorTargetBitmap = draftBitmap
                                 },
-                                modifier = Modifier.weight(1f)
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("edit_dialog_crop_photo_button")
                             ) {
-                                Icon(Icons.Rounded.CropRotate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.CropRotate, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Crop / Edit")
+                                Text("Crop / Edit", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
-                            TextButton(onClick = { draftPersonalPhotoBase64 = "" }) {
-                                Text("Remove")
+                            OutlinedButton(
+                                onClick = {
+                                    pickForSharedBoard = false
+                                    viewModel.loadAllBoardsForPhotoLibrary(force = false)
+                                    showSmartPhotoSourceDialog = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("edit_dialog_replace_photo_button")
+                            ) {
+                                Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Replace", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                            TextButton(
+                                onClick = { draftPersonalPhotoBase64 = "" },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("edit_dialog_remove_photo_button")
+                            ) {
+                                Text("Remove", maxLines = 1)
                             }
                         }
                     } else {
                         OutlinedButton(
                             onClick = {
                                 pickForSharedBoard = false
+                                viewModel.loadAllBoardsForPhotoLibrary(force = false)
                                 showSmartPhotoSourceDialog = true
                             },
                             modifier = Modifier.fillMaxWidth().testTag("attach_checklist_photo_button")
@@ -1300,15 +1449,14 @@ fun ChecklistScreen(
                                 piecesLeftDate = snapDate,
                                 piecesLeftHistory = finalHistory
                             )
-                            draftPersonalPhotoBase64 = ""
-                            showAddPersonalItemDialog = false
+                            resetPersonalItemDialog()
                         }
                     },
                     modifier = Modifier.testTag("save_checklist_item_button")
                 ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { showAddPersonalItemDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { resetPersonalItemDialog() }) { Text("Cancel") }
             }
         )
     }
@@ -1466,21 +1614,27 @@ fun ChecklistScreen(
 
     if (showAddSharedItemDialog) {
         val board = uiState.activeSharedBoard
-        var title by remember(editingSharedItem?.id, draftSharedPhotoTitle) {
+        val dialogSessionKey = editingSharedItem?.id ?: "new_shared"
+        var title by remember(dialogSessionKey) {
             mutableStateOf(editingSharedItem?.title ?: draftSharedPhotoTitle)
         }
-        var partyName by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.partyName ?: "") }
-        var price by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.price ?: "") }
-        var purchase by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.purchase ?: "") }
-        var qty by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.quantity ?: "") }
-        var category by remember(editingSharedItem?.id, board?.shareCode) {
+        LaunchedEffect(draftSharedPhotoTitle, dialogSessionKey) {
+            if (editingSharedItem == null && title.isBlank() && draftSharedPhotoTitle.isNotBlank()) {
+                title = draftSharedPhotoTitle
+            }
+        }
+        var partyName by remember(dialogSessionKey) { mutableStateOf(editingSharedItem?.partyName ?: "") }
+        var price by remember(dialogSessionKey) { mutableStateOf(editingSharedItem?.price ?: "") }
+        var purchase by remember(dialogSessionKey) { mutableStateOf(editingSharedItem?.purchase ?: "") }
+        var qty by remember(dialogSessionKey) { mutableStateOf(editingSharedItem?.quantity ?: "") }
+        var category by remember(dialogSessionKey, board?.shareCode) {
             mutableStateOf(editingSharedItem?.category ?: board?.categories?.firstOrNull() ?: "Supplies")
         }
-        var tags by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.tags ?: "") }
-        var notes by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.notes ?: "") }
-        var piecesLeft by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.piecesLeft ?: "") }
-        var piecesLeftDate by remember(editingSharedItem?.id) { mutableStateOf(editingSharedItem?.piecesLeftDate ?: "") }
-        var piecesLeftHistory by remember(editingSharedItem?.id) {
+        var tags by remember(dialogSessionKey) { mutableStateOf(editingSharedItem?.tags ?: "") }
+        var notes by remember(dialogSessionKey) { mutableStateOf(editingSharedItem?.notes ?: "") }
+        var piecesLeft by remember(dialogSessionKey) { mutableStateOf(editingSharedItem?.piecesLeft ?: "") }
+        var piecesLeftDate by remember(dialogSessionKey) { mutableStateOf(editingSharedItem?.piecesLeftDate ?: "") }
+        var piecesLeftHistory by remember(dialogSessionKey) {
             mutableStateOf(
                 resolvePiecesLeftHistory(
                     editingSharedItem?.piecesLeftHistory.orEmpty(),
@@ -1493,7 +1647,7 @@ fun ChecklistScreen(
             ImageUtils.decodeBitmapFromBase64(draftSharedPhotoBase64)
         }
         AlertDialog(
-            onDismissRequest = { showAddSharedItemDialog = false },
+            onDismissRequest = { resetSharedItemDialog() },
             title = {
                 Text(
                     when {
@@ -1526,7 +1680,8 @@ fun ChecklistScreen(
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             OutlinedButton(
                                 onClick = {
@@ -1534,20 +1689,42 @@ fun ChecklistScreen(
                                     editorDirectSaveShared = null
                                     editorTargetBitmap = draftBitmap
                                 },
-                                modifier = Modifier.weight(1f)
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("shared_edit_dialog_crop_photo_button")
                             ) {
-                                Icon(Icons.Rounded.CropRotate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.CropRotate, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Crop / Edit")
+                                Text("Crop / Edit", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
-                            TextButton(onClick = { draftSharedPhotoBase64 = "" }) {
-                                Text("Remove")
+                            OutlinedButton(
+                                onClick = {
+                                    pickForSharedBoard = true
+                                    viewModel.loadAllBoardsForPhotoLibrary(force = false)
+                                    showSmartPhotoSourceDialog = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("shared_edit_dialog_replace_photo_button")
+                            ) {
+                                Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Replace", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                            TextButton(
+                                onClick = { draftSharedPhotoBase64 = "" },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                            ) {
+                                Text("Remove", maxLines = 1)
                             }
                         }
                     } else {
                         OutlinedButton(
                             onClick = {
                                 pickForSharedBoard = true
+                                viewModel.loadAllBoardsForPhotoLibrary(force = false)
                                 showSmartPhotoSourceDialog = true
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -1593,40 +1770,41 @@ fun ChecklistScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val effectiveTitle = title.ifBlank { if (draftBitmap != null) "Photo Note" else "" }
-                    if (effectiveTitle.isNotBlank()) {
-                        val finalHistory = finalizePiecesLeftHistory(
-                            existingHistory = piecesLeftHistory,
-                            legacyPiecesLeft = "",
-                            legacyPiecesLeftDate = "",
-                            currentPiecesLeft = piecesLeft,
-                            currentPiecesLeftDate = piecesLeftDate
-                        )
-                        val (snapPieces, snapDate) = latestPiecesSnapshot(finalHistory, piecesLeft, piecesLeftDate)
-                        viewModel.saveSharedItem(
-                            id = editingSharedItem?.id ?: "",
-                            title = effectiveTitle,
-                            quantity = qty,
-                            category = category,
-                            notes = notes,
-                            imageBase64 = draftSharedPhotoBase64,
-                            partyName = partyName,
-                            price = price,
-                            purchase = purchase,
-                            tags = tags,
-                            piecesLeft = snapPieces,
-                            piecesLeftDate = snapDate,
-                            piecesLeftHistory = finalHistory
-                        )
-                        draftSharedPhotoBase64 = ""
-                        editingSharedItem = null
-                        showAddSharedItemDialog = false
-                    }
-                }) { Text(if (editingSharedItem != null) "Save" else "Add Item") }
+                Button(
+                    onClick = {
+                        val effectiveTitle = title.ifBlank { if (draftBitmap != null) "Photo Note" else "" }
+                        if (effectiveTitle.isNotBlank()) {
+                            val finalHistory = finalizePiecesLeftHistory(
+                                existingHistory = piecesLeftHistory,
+                                legacyPiecesLeft = "",
+                                legacyPiecesLeftDate = "",
+                                currentPiecesLeft = piecesLeft,
+                                currentPiecesLeftDate = piecesLeftDate
+                            )
+                            val (snapPieces, snapDate) = latestPiecesSnapshot(finalHistory, piecesLeft, piecesLeftDate)
+                            viewModel.saveSharedItem(
+                                id = editingSharedItem?.id ?: "",
+                                title = effectiveTitle,
+                                quantity = qty,
+                                category = category,
+                                notes = notes,
+                                imageBase64 = draftSharedPhotoBase64,
+                                partyName = partyName,
+                                price = price,
+                                purchase = purchase,
+                                tags = tags,
+                                piecesLeft = snapPieces,
+                                piecesLeftDate = snapDate,
+                                piecesLeftHistory = finalHistory
+                            )
+                            resetSharedItemDialog()
+                        }
+                    },
+                    modifier = Modifier.testTag("save_shared_item_button")
+                ) { Text(if (editingSharedItem != null) "Save" else "Add Item") }
             },
             dismissButton = {
-                TextButton(onClick = { showAddSharedItemDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { resetSharedItemDialog() }) { Text("Cancel") }
             }
         )
     }
@@ -1839,6 +2017,11 @@ fun ChecklistScreen(
             onRemovePhoto = { id ->
                 draftMultiPersonalPhotos = draftMultiPersonalPhotos.filterNot { it.id == id }
             },
+            onUpdatePhoto = { id, updatedBase64 ->
+                draftMultiPersonalPhotos = draftMultiPersonalPhotos.map {
+                    if (it.id == id) it.copy(base64 = updatedBase64) else it
+                }
+            },
             onSaveMetadata = { meta ->
                 viewModel.saveMultipleChecklistPhotos(
                     photosBase64 = draftMultiPersonalPhotos.map { it.base64 },
@@ -1881,6 +2064,11 @@ fun ChecklistScreen(
             onRemovePhoto = { id ->
                 draftMultiSharedPhotos = draftMultiSharedPhotos.filterNot { it.id == id }
             },
+            onUpdatePhoto = { id, updatedBase64 ->
+                draftMultiSharedPhotos = draftMultiSharedPhotos.map {
+                    if (it.id == id) it.copy(base64 = updatedBase64) else it
+                }
+            },
             onSaveMetadata = { meta ->
                 viewModel.saveMultipleSharedPhotos(
                     photosBase64 = draftMultiSharedPhotos.map { it.base64 },
@@ -1910,6 +2098,8 @@ fun ChecklistScreen(
             uploadedLibraryPhotos = uploadedLibraryEntries,
             isLoadingLibrary = uiState.isLoadingLibrary,
             folderRefreshKey = albumRefreshKey,
+            sortOrder = uiState.photoPickerSortOrder,
+            onSortOrderChange = { viewModel.setPhotoPickerSortOrder(it) },
             onOpenFileSearchPicker = {
                 showSmartPhotoSourceDialog = false
                 checklistFileSearchPicker.launch(arrayOf("image/*"))
@@ -1949,6 +2139,8 @@ fun ChecklistScreen(
             photoCategories = photoCategories,
             defaultTargetBoardKey = defaultTargetKey,
             isLoadingLibrary = uiState.isLoadingLibrary,
+            sortOrder = uiState.librarySortOrder,
+            onSortOrderChange = { viewModel.setLibrarySortOrder(it) },
             onRefreshLibrary = { viewModel.loadAllBoardsForPhotoLibrary(force = true) },
             onCopyPhotosToBoard = { picked, boardKey, overrideCategory, customNotes ->
                 viewModel.copyLibraryPhotosToTarget(
@@ -1960,5 +2152,85 @@ fun ChecklistScreen(
             },
             onDismiss = { showPhotoLibraryDialog = false }
         )
+    }
+
+    reorderPersonalCategoryTarget?.let { targetCategory ->
+        val itemsForCategory = CategorySortHelper.sortChecklistItems(
+            items = uiState.checklistItems.filter {
+                !it.isDeleted && it.category.equals(targetCategory, ignoreCase = true)
+            },
+            sortOption = uiState.checklistItemSortOption
+        )
+        val entries = itemsForCategory.map { item ->
+            val sub = listOfNotNull(
+                item.price.takeIf { it.isNotBlank() }?.let { "Price: $it" },
+                item.quantity.takeIf { it.isNotBlank() }?.let { "Qty: $it" },
+                item.piecesLeft.takeIf { it.isNotBlank() }?.let { "Left: $it" },
+                if (item.isChecked) "Marked" else null
+            ).joinToString(" • ")
+            ReorderableChecklistEntry(
+                id = item.id,
+                title = item.title,
+                subtitle = sub,
+                imageBase64 = item.imageBase64,
+                price = item.price,
+                orderIndex = item.orderIndex,
+                createdAt = item.createdAt,
+                isChecked = item.isChecked
+            )
+        }
+        if (entries.isNotEmpty()) {
+            val byId = itemsForCategory.associateBy { it.id }
+            ReorderChecklistItemsDialog(
+                categoryName = targetCategory,
+                entries = entries,
+                onSaveOrder = { orderedEntries ->
+                    val reorderedItems = orderedEntries.mapNotNull { byId[it.id] }
+                    viewModel.reorderPersonalCategoryItems(targetCategory, reorderedItems)
+                    reorderPersonalCategoryTarget = null
+                },
+                onDismiss = { reorderPersonalCategoryTarget = null }
+            )
+        }
+    }
+
+    reorderSharedCategoryTarget?.let { targetCategory ->
+        val itemsForCategory = CategorySortHelper.sortSharedChecklistItems(
+            items = uiState.activeSharedItems.filter {
+                it.category.equals(targetCategory, ignoreCase = true)
+            },
+            sortOption = uiState.sharedItemSortOption
+        )
+        val entries = itemsForCategory.map { item ->
+            val sub = listOfNotNull(
+                item.price.takeIf { it.isNotBlank() }?.let { "Price: $it" },
+                item.quantity.takeIf { it.isNotBlank() }?.let { "Qty: $it" },
+                item.piecesLeft.takeIf { it.isNotBlank() }?.let { "Left: $it" },
+                if (item.isChecked) "Marked" else null
+            ).joinToString(" • ")
+            ReorderableChecklistEntry(
+                id = item.id,
+                title = item.title,
+                subtitle = sub,
+                imageBase64 = item.imageBase64,
+                price = item.price,
+                orderIndex = item.orderIndex,
+                createdAt = item.createdAt,
+                isChecked = item.isChecked
+            )
+        }
+        if (entries.isNotEmpty()) {
+            val byId = itemsForCategory.associateBy { it.id }
+            ReorderChecklistItemsDialog(
+                categoryName = targetCategory,
+                entries = entries,
+                onSaveOrder = { orderedEntries ->
+                    val reorderedItems = orderedEntries.mapNotNull { byId[it.id] }
+                    viewModel.reorderSharedCategoryItems(targetCategory, reorderedItems)
+                    reorderSharedCategoryTarget = null
+                },
+                onDismiss = { reorderSharedCategoryTarget = null }
+            )
+        }
     }
 }

@@ -85,6 +85,8 @@ fun UploadedPhotoLibraryDialog(
     defaultTargetBoardKey: String,
     defaultTargetCategory: String? = null,
     isLoadingLibrary: Boolean,
+    sortOrder: LibrarySortOrder? = null,
+    onSortOrderChange: ((LibrarySortOrder) -> Unit)? = null,
     onRefreshLibrary: () -> Unit,
     onCopyPhotosToBoard: (
         selected: List<LibraryPhotoEntry>,
@@ -149,6 +151,8 @@ fun UploadedPhotoLibraryDialog(
                     defaultTargetBoardKey = defaultTargetBoardKey,
                     defaultTargetCategory = defaultTargetCategory,
                     isLoadingLibrary = isLoadingLibrary,
+                    sortOrder = sortOrder,
+                    onSortOrderChange = onSortOrderChange,
                     onRefreshLibrary = onRefreshLibrary,
                     onCopyPhotosToBoard = { picked, boardKey, overrideCategory, customNotes ->
                         onCopyPhotosToBoard(picked, boardKey, overrideCategory, customNotes)
@@ -170,6 +174,8 @@ fun UploadedPhotoLibraryBrowser(
     defaultTargetBoardKey: String = UploadedPhotoLibrary.TARGET_PERSONAL_STOCK,
     defaultTargetCategory: String? = null,
     isLoadingLibrary: Boolean = false,
+    sortOrder: LibrarySortOrder? = null,
+    onSortOrderChange: ((LibrarySortOrder) -> Unit)? = null,
     onRefreshLibrary: () -> Unit = {},
     onCopyPhotosToBoard: (
         selected: List<LibraryPhotoEntry>,
@@ -181,7 +187,8 @@ fun UploadedPhotoLibraryBrowser(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedSourceKey by remember { mutableStateOf(LibraryPhotoEntry.SOURCE_ALL) }
-    var sortOrder by remember { mutableStateOf(LibrarySortOrder.NEWEST) }
+    var localSortOrder by remember { mutableStateOf(sortOrder ?: LibrarySortOrder.NEWEST) }
+    val activeSortOrder = sortOrder ?: localSortOrder
     var showSortMenu by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var previewEntry by remember { mutableStateOf<LibraryPhotoEntry?>(null) }
@@ -207,12 +214,12 @@ fun UploadedPhotoLibraryBrowser(
             .eachCount()
     }
 
-    val filteredEntries = remember(entries, selectedSourceKey, searchQuery, sortOrder) {
+    val filteredEntries = remember(entries, selectedSourceKey, searchQuery, activeSortOrder) {
         UploadedPhotoLibrary.filterAndSort(
             entries = entries,
             sourceFilterKey = selectedSourceKey,
             searchQuery = searchQuery,
-            sortOrder = sortOrder,
+            sortOrder = activeSortOrder,
             deduplicateInAll = true
         )
     }
@@ -259,7 +266,7 @@ fun UploadedPhotoLibraryBrowser(
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort photos", modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(sortOrder.label, style = MaterialTheme.typography.labelMedium)
+                    Text(activeSortOrder.label, style = MaterialTheme.typography.labelMedium)
                 }
                 DropdownMenu(
                     expanded = showSortMenu,
@@ -269,7 +276,8 @@ fun UploadedPhotoLibraryBrowser(
                         DropdownMenuItem(
                             text = { Text(option.label) },
                             onClick = {
-                                sortOrder = option
+                                localSortOrder = option
+                                onSortOrderChange?.invoke(option)
                                 showSortMenu = false
                             }
                         )

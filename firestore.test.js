@@ -52,6 +52,55 @@ test("Unauthenticated user cannot read or write user tasks", async () => {
   );
 });
 
+test("Authenticated owner can create and update tasks with omitted, null, or int dates", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("tasks").doc("t_omit").set({
+      title: "Restock Cold Drinks",
+      category: "Restock",
+      isCompleted: false,
+      isDeleted: false,
+      createdAt: 1000,
+      updatedAt: 1000,
+      userId: ALICE_UID,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("tasks").doc("t_null").set({
+      title: "Pay Milk Supplier",
+      category: "Bill",
+      isCompleted: false,
+      isDeleted: false,
+      dueDateMillis: null,
+      reminderTimeMillis: null,
+      createdAt: 1005,
+      updatedAt: 1005,
+      userId: ALICE_UID,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("tasks").doc("t_omit").update({
+      isCompleted: true,
+      reminderTimeMillis: 2000,
+      updatedAt: 1010,
+    })
+  );
+
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("tasks").doc("t_hijack").set({
+      title: "Hijacked Task",
+      isCompleted: false,
+      isDeleted: false,
+      createdAt: 1020,
+      userId: BOB_UID,
+    })
+  );
+});
+
 test("Authenticated user cannot read or write another user's checklist items or photos", async () => {
   await testEnv.withSecurityRulesDisabled(async (context) => {
     const db = context.firestore();

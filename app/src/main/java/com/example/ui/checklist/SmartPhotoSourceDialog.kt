@@ -84,6 +84,8 @@ fun SmartPhotoSourceDialog(
     isLoadingLibrary: Boolean = false,
     folderRefreshKey: Int = 0,
     maxSelection: Int = 20,
+    sortOrder: PhotoPickerSortOrder? = null,
+    onSortOrderChange: ((PhotoPickerSortOrder) -> Unit)? = null,
     onOpenFileSearchPicker: () -> Unit,
     onOpenGalleryPicker: () -> Unit,
     onLaunchLinkAlbumFolder: () -> Unit,
@@ -96,7 +98,8 @@ fun SmartPhotoSourceDialog(
     var viewLibraryTab by remember { mutableStateOf(false) }
     var librarySourceKey by remember { mutableStateOf(LibraryPhotoEntry.SOURCE_ALL) }
     var selectedAlbum by remember { mutableStateOf<String?>(null) }
-    var sortOrder by remember { mutableStateOf(PhotoPickerSortOrder.NAME_ASC) }
+    var localSortOrder by remember { mutableStateOf(sortOrder ?: PhotoPickerSortOrder.NAME_ASC) }
+    val activeSortOrder = sortOrder ?: localSortOrder
     var selectedIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var visibleLimit by remember { mutableIntStateOf(60) }
 
@@ -138,7 +141,7 @@ fun SmartPhotoSourceDialog(
         UploadedPhotoLibrary.deduplicateEntries(uploadedLibraryPhotos)
     }
 
-    val librarySortOrder = when (sortOrder) {
+    val librarySortOrder = when (activeSortOrder) {
         PhotoPickerSortOrder.NAME_ASC -> LibrarySortOrder.NAME_ASC
         PhotoPickerSortOrder.NAME_DESC -> LibrarySortOrder.NAME_DESC
         PhotoPickerSortOrder.NEWEST -> LibrarySortOrder.NEWEST
@@ -178,12 +181,12 @@ fun SmartPhotoSourceDialog(
         )
     }
 
-    val filteredSortedPhotos = remember(allPhotos, selectedAlbum, searchQuery, sortOrder) {
+    val filteredSortedPhotos = remember(allPhotos, selectedAlbum, searchQuery, activeSortOrder) {
         DeviceAlbumBrowser.filterAndSortPickerPhotos(
             photos = allPhotos,
             selectedAlbum = selectedAlbum,
             searchQuery = searchQuery,
-            sortOrder = sortOrder
+            sortOrder = activeSortOrder
         )
     }
 
@@ -318,17 +321,19 @@ fun SmartPhotoSourceDialog(
                     )
                     TextButton(
                         onClick = {
-                            sortOrder = when (sortOrder) {
+                            val next = when (activeSortOrder) {
                                 PhotoPickerSortOrder.NAME_ASC -> PhotoPickerSortOrder.NAME_DESC
                                 PhotoPickerSortOrder.NAME_DESC -> PhotoPickerSortOrder.NEWEST
                                 PhotoPickerSortOrder.NEWEST -> PhotoPickerSortOrder.NAME_ASC
                             }
+                            localSortOrder = next
+                            onSortOrderChange?.invoke(next)
                         },
                         modifier = Modifier.testTag("picker_sort_button")
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(3.dp))
-                        Text(sortOrder.label, style = MaterialTheme.typography.labelMedium)
+                        Text(activeSortOrder.label, style = MaterialTheme.typography.labelMedium)
                     }
                 }
 
@@ -385,7 +390,7 @@ fun SmartPhotoSourceDialog(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = "Album: $selectedAlbum (${sortOrder.label})",
+                                    text = "Album: $selectedAlbum (${activeSortOrder.label})",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.primary,

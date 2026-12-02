@@ -114,7 +114,7 @@ fun PhotosScreen(
     var albumRefreshKey by remember { mutableIntStateOf(0) }
     var aiPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var renamingPhotoCategory by remember { mutableStateOf<String?>(null) }
-    var photoCategorySortOption by remember { mutableStateOf(ChecklistSortOption.ALPHABETICAL_ASC) }
+    val photoCategorySortOption = uiState.photoCategorySortOption
     var showPhotoCategorySortMenu by remember { mutableStateOf(false) }
 
     val uploadedLibraryEntries = remember(
@@ -281,6 +281,8 @@ fun PhotosScreen(
                     photoCategories = availableCategories,
                     defaultTargetBoardKey = uiState.activeSharedCode ?: UploadedPhotoLibrary.TARGET_PERSONAL_STOCK,
                     isLoadingLibrary = uiState.isLoadingLibrary,
+                    sortOrder = uiState.librarySortOrder,
+                    onSortOrderChange = { viewModel.setLibrarySortOrder(it) },
                     onRefreshLibrary = { viewModel.loadAllBoardsForPhotoLibrary(force = true) },
                     onCopyPhotosToBoard = { picked, boardKey, overrideCategory, customNotes ->
                         viewModel.copyLibraryPhotosToTarget(
@@ -348,7 +350,7 @@ fun PhotosScreen(
                             DropdownMenuItem(
                                 text = { Text(label) },
                                 onClick = {
-                                    photoCategorySortOption = option
+                                    viewModel.setPhotoCategorySortOption(option)
                                     showPhotoCategorySortMenu = false
                                 }
                             )
@@ -714,6 +716,11 @@ fun PhotosScreen(
             onRemovePhoto = { id ->
                 draftMultiPhotos = draftMultiPhotos.filterNot { it.id == id }
             },
+            onUpdatePhoto = { id, updatedBase64 ->
+                draftMultiPhotos = draftMultiPhotos.map {
+                    if (it.id == id) it.copy(base64 = updatedBase64) else it
+                }
+            },
             onSaveMetadata = { meta ->
                 viewModel.saveMultipleAreaPhotos(
                     encodedPhotos = draftMultiPhotos.map { it.cacheUri to it.base64 },
@@ -742,6 +749,8 @@ fun PhotosScreen(
             uploadedLibraryPhotos = uploadedLibraryEntries,
             isLoadingLibrary = uiState.isLoadingLibrary,
             folderRefreshKey = albumRefreshKey,
+            sortOrder = uiState.photoPickerSortOrder,
+            onSortOrderChange = { viewModel.setPhotoPickerSortOrder(it) },
             onOpenFileSearchPicker = {
                 showSmartPhotoSourceDialog = false
                 fileSearchPicker.launch(arrayOf("image/*"))

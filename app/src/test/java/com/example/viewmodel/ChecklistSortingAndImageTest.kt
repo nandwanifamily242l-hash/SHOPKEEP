@@ -1,20 +1,54 @@
 package com.example.viewmodel
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.ChecklistItem
+import com.example.data.model.ChecklistItemSortOption
 import com.example.data.model.ChecklistSortOption
+import com.example.data.preferences.SortPreferences
+import com.example.data.preferences.SortPreferencesStore
+import com.example.data.repository.TaskRepository
 import com.example.ui.components.ImageUtils
+import com.example.ui.components.LibrarySortOrder
 import com.example.ui.components.PhotoEditSpec
 import com.example.ui.components.PhotoFilterPreset
+import com.example.ui.components.PhotoPickerSortOrder
 import com.google.common.truth.Truth.assertThat
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(manifest = Config.NONE)
+@Config(sdk = [36])
 class ChecklistSortingAndImageTest {
+
+    private fun createViewModel(): Pair<Context, TaskViewModel> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val app = FirebaseApp.getApps(context).firstOrNull() ?: FirebaseApp.initializeApp(
+            context,
+            FirebaseOptions.Builder()
+                .setApplicationId("com.aistudio.applet.abgygd")
+                .setProjectId("demo-no-project")
+                .setApiKey("fake-api-key")
+                .build()
+        )
+        val firestore = FirebaseFirestore.getInstance(
+            app,
+            "ai-studio-android-homekeep-8502e84b-2339-4853-b108-eaf44e3bbe94"
+        )
+        return context to TaskViewModel(TaskRepository(firestore), context)
+    }
 
     @Test
     fun sortCategoryNames_alphabeticalAscIsDefaultAndAccurate() {
@@ -109,5 +143,145 @@ class ChecklistSortingAndImageTest {
         )
         assertThat(custom).containsExactly("20.Daily", "10.Zebra", "1.Bridal", "2.Med-1").inOrder()
     }
-}
 
+    @Test
+    fun categorySortHelper_sortChecklistItems_supportsSavedOrderNameDateAndPrice() {
+        val itemA = ChecklistItem(id = "a", title = "Zebra Suit", price = "1200", orderIndex = 2, createdAt = 300L)
+        val itemB = ChecklistItem(id = "b", title = "Anarkali 2", price = "850", orderIndex = 1, createdAt = 100L)
+        val itemC = ChecklistItem(id = "c", title = "Anarkali 10", price = "2500", orderIndex = 0, createdAt = 500L)
+        val items = listOf(itemA, itemB, itemC)
+
+        val savedOrder = com.example.data.model.CategorySortHelper.sortChecklistItems(
+            items,
+            ChecklistItemSortOption.SAVED_ORDER
+        )
+        assertThat(savedOrder.map { it.id }).containsExactly("b", "a", "c").inOrder()
+
+        val nameAsc = com.example.data.model.CategorySortHelper.sortChecklistItems(
+            items,
+            ChecklistItemSortOption.NAME_ASC
+        )
+        assertThat(nameAsc.map { it.id }).containsExactly("b", "c", "a").inOrder()
+
+        val nameDesc = com.example.data.model.CategorySortHelper.sortChecklistItems(
+            items,
+            ChecklistItemSortOption.NAME_DESC
+        )
+        assertThat(nameDesc.map { it.id }).containsExactly("a", "c", "b").inOrder()
+
+        val newest = com.example.data.model.CategorySortHelper.sortChecklistItems(
+            items,
+            ChecklistItemSortOption.NEWEST
+        )
+        assertThat(newest.map { it.id }).containsExactly("c", "a", "b").inOrder()
+
+        val oldest = com.example.data.model.CategorySortHelper.sortChecklistItems(
+            items,
+            ChecklistItemSortOption.OLDEST
+        )
+        assertThat(oldest.map { it.id }).containsExactly("b", "a", "c").inOrder()
+
+        val priceLow = com.example.data.model.CategorySortHelper.sortChecklistItems(
+            items,
+            ChecklistItemSortOption.PRICE_LOW_HIGH
+        )
+        assertThat(priceLow.map { it.id }).containsExactly("b", "a", "c").inOrder()
+
+        val priceHigh = com.example.data.model.CategorySortHelper.sortChecklistItems(
+            items,
+            ChecklistItemSortOption.PRICE_HIGH_LOW
+        )
+        assertThat(priceHigh.map { it.id }).containsExactly("c", "a", "b").inOrder()
+    }
+
+    @Test
+    fun sortPreferencesStore_persistsAndLoadsAllSortOptions() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = SortPreferencesStore(context)
+        val expected = SortPreferences(
+            checklistSortOption = ChecklistSortOption.ITEM_COUNT_DESC,
+            sharedChecklistSortOption = ChecklistSortOption.UNCHECKED_FIRST,
+            checklistItemSortOption = ChecklistItemSortOption.PRICE_HIGH_LOW,
+            sharedItemSortOption = ChecklistItemSortOption.NAME_DESC,
+            billCategorySortOption = ChecklistSortOption.ALPHABETICAL_DESC,
+            photoCategorySortOption = ChecklistSortOption.CUSTOM_ORDER,
+            librarySortOrder = LibrarySortOrder.NAME_DESC,
+            photoPickerSortOrder = PhotoPickerSortOrder.NEWEST
+        )
+        store.update { expected }
+        val loaded = store.sortPreferencesFlow.first()
+        assertThat(loaded).isEqualTo(expected)
+    }
+
+    @Test
+    fun taskViewModel_persistsSortOptionsAcrossStopSyncAndNewInstance() = runBlocking {
+        val (context, vm1) = createViewModel()
+        val store = SortPreferencesStore(context)
+
+        vm1.setChecklistSortOption(ChecklistSortOption.UNCHECKED_FIRST)
+        vm1.setSharedChecklistSortOption(ChecklistSortOption.ITEM_COUNT_DESC)
+        vm1.setChecklistItemSortOption(ChecklistItemSortOption.PRICE_LOW_HIGH)
+        vm1.setSharedItemSortOption(ChecklistItemSortOption.NEWEST)
+        vm1.setBillCategorySortOption(ChecklistSortOption.ALPHABETICAL_ASC)
+        vm1.setPhotoCategorySortOption(ChecklistSortOption.ALPHABETICAL_DESC)
+        vm1.setLibrarySortOrder(LibrarySortOrder.NAME_ASC)
+        vm1.setPhotoPickerSortOrder(PhotoPickerSortOrder.NEWEST)
+
+        // stopSync (e.g. sign out) must preserve persisted sort choices
+        vm1.stopSync()
+        val afterStopSync = vm1.uiState.value
+        assertThat(afterStopSync.checklistSortOption).isEqualTo(ChecklistSortOption.UNCHECKED_FIRST)
+        assertThat(afterStopSync.sharedChecklistSortOption).isEqualTo(ChecklistSortOption.ITEM_COUNT_DESC)
+        assertThat(afterStopSync.checklistItemSortOption).isEqualTo(ChecklistItemSortOption.PRICE_LOW_HIGH)
+        assertThat(afterStopSync.sharedItemSortOption).isEqualTo(ChecklistItemSortOption.NEWEST)
+        assertThat(afterStopSync.billCategorySortOption).isEqualTo(ChecklistSortOption.ALPHABETICAL_ASC)
+        assertThat(afterStopSync.photoCategorySortOption).isEqualTo(ChecklistSortOption.ALPHABETICAL_DESC)
+        assertThat(afterStopSync.librarySortOrder).isEqualTo(LibrarySortOrder.NAME_ASC)
+        assertThat(afterStopSync.photoPickerSortOrder).isEqualTo(PhotoPickerSortOrder.NEWEST)
+
+        // Wait for async viewModelScope DataStore writes to flush to disk
+        withTimeout(5000) {
+            while (true) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                val persisted = store.sortPreferencesFlow.first()
+                if (persisted.checklistSortOption == ChecklistSortOption.UNCHECKED_FIRST &&
+                    persisted.sharedChecklistSortOption == ChecklistSortOption.ITEM_COUNT_DESC &&
+                    persisted.checklistItemSortOption == ChecklistItemSortOption.PRICE_LOW_HIGH &&
+                    persisted.sharedItemSortOption == ChecklistItemSortOption.NEWEST &&
+                    persisted.billCategorySortOption == ChecklistSortOption.ALPHABETICAL_ASC &&
+                    persisted.photoCategorySortOption == ChecklistSortOption.ALPHABETICAL_DESC &&
+                    persisted.librarySortOrder == LibrarySortOrder.NAME_ASC &&
+                    persisted.photoPickerSortOrder == PhotoPickerSortOrder.NEWEST
+                ) {
+                    break
+                }
+                delay(25)
+            }
+        }
+
+        // Simulate app restart with a brand new TaskViewModel instance
+        val (_, vm2) = createViewModel()
+        withTimeout(5000) {
+            while (true) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                val restored = vm2.uiState.value
+                if (restored.checklistSortOption == ChecklistSortOption.UNCHECKED_FIRST &&
+                    restored.photoPickerSortOrder == PhotoPickerSortOrder.NEWEST
+                ) {
+                    break
+                }
+                delay(25)
+            }
+        }
+
+        val restored = vm2.uiState.value
+        assertThat(restored.checklistSortOption).isEqualTo(ChecklistSortOption.UNCHECKED_FIRST)
+        assertThat(restored.sharedChecklistSortOption).isEqualTo(ChecklistSortOption.ITEM_COUNT_DESC)
+        assertThat(restored.checklistItemSortOption).isEqualTo(ChecklistItemSortOption.PRICE_LOW_HIGH)
+        assertThat(restored.sharedItemSortOption).isEqualTo(ChecklistItemSortOption.NEWEST)
+        assertThat(restored.billCategorySortOption).isEqualTo(ChecklistSortOption.ALPHABETICAL_ASC)
+        assertThat(restored.photoCategorySortOption).isEqualTo(ChecklistSortOption.ALPHABETICAL_DESC)
+        assertThat(restored.librarySortOrder).isEqualTo(LibrarySortOrder.NAME_ASC)
+        assertThat(restored.photoPickerSortOrder).isEqualTo(PhotoPickerSortOrder.NEWEST)
+    }
+}

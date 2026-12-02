@@ -20,6 +20,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  writeBatch,
   query,
   where
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
@@ -67,6 +68,13 @@ const viewAllGridBtn = document.getElementById("viewAllGridBtn");
 const densityStandardBtn = document.getElementById("densityStandardBtn");
 const densityCompactBtn = document.getElementById("densityCompactBtn");
 const categorySortSelect = document.getElementById("categorySortSelect");
+const itemSortSelect = document.getElementById("itemSortSelect");
+const reorderItemsModal = document.getElementById("reorderItemsModal");
+const reorderModalTitle = document.getElementById("reorderModalTitle");
+const closeReorderModalBtn = document.getElementById("closeReorderModalBtn");
+const cancelReorderBtn = document.getElementById("cancelReorderBtn");
+const saveReorderBtn = document.getElementById("saveReorderBtn");
+const reorderItemsListEl = document.getElementById("reorderItemsList");
 const addItemForm = document.getElementById("addItemForm");
 const itemPhotoInput = document.getElementById("itemPhotoInput");
 const attachPhotoBtn = document.getElementById("attachPhotoBtn");
@@ -78,8 +86,18 @@ const photoLightbox = document.getElementById("photoLightbox");
 const lightboxImg = document.getElementById("lightboxImg");
 const lightboxTitle = document.getElementById("lightboxTitle");
 const lightboxFields = document.getElementById("lightboxFields");
+const editLightboxBtn = document.getElementById("editLightboxBtn");
 const toggleLightboxBtn = document.getElementById("toggleLightboxBtn");
 const closeLightboxBtn = document.getElementById("closeLightboxBtn");
+const editItemModal = document.getElementById("editItemModal");
+const editItemForm = document.getElementById("editItemForm");
+const closeEditModalBtn = document.getElementById("closeEditModalBtn");
+const cancelEditItemBtn = document.getElementById("cancelEditItemBtn");
+const saveEditItemBtn = document.getElementById("saveEditItemBtn");
+const editPhotoPreviewImg = document.getElementById("editPhotoPreviewImg");
+const editItemPhotoInput = document.getElementById("editItemPhotoInput");
+const editReplacePhotoBtn = document.getElementById("editReplacePhotoBtn");
+const editRemovePhotoBtn = document.getElementById("editRemovePhotoBtn");
 const headerSubtitle = document.getElementById("headerSubtitle");
 const switchBoardDetails = document.getElementById("switchBoardDetails");
 const privateBillsAuthCard = document.getElementById("privateBillsAuthCard");
@@ -117,10 +135,16 @@ let activeCode = null;
 let draftPhotos = [];
 let lightboxCurrentItemId = null;
 let lightboxScale = 1;
+let editingItemRecord = null;
+let editingDraftPhotoBase64 = "";
+let editingPhotoChanged = false;
 let viewMode = "categories"; // "categories" | "all-grid"
 let gridDensity = "standard"; // "standard" | "compact"
 let selectedCategoryFilter = "ALL";
 let categorySortMode = loadCategorySortMode();
+let itemSortMode = loadItemSortMode();
+let reorderCategoryName = "";
+let reorderDraftItems = [];
 let userSelectedBoardManually = false;
 let publicDirectoryBoards = [];
 let ownedBoards = [];
@@ -349,6 +373,24 @@ function saveCategorySortMode(mode) {
   }
 }
 
+function loadItemSortMode() {
+  try {
+    const saved = window.localStorage.getItem("shopkeep_item_sort_v1");
+    if (["saved", "asc", "desc", "newest", "oldest", "priceAsc", "priceDesc"].includes(saved)) return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return "saved";
+}
+
+function saveItemSortMode(mode) {
+  try {
+    window.localStorage.setItem("shopkeep_item_sort_v1", mode);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 if (categorySortSelect) {
   categorySortSelect.value = categorySortMode;
   categorySortSelect.addEventListener("change", () => {
@@ -358,8 +400,96 @@ if (categorySortSelect) {
   });
 }
 
+if (itemSortSelect) {
+  itemSortSelect.value = itemSortMode;
+  itemSortSelect.addEventListener("change", () => {
+    itemSortMode = itemSortSelect.value || "saved";
+    saveItemSortMode(itemSortMode);
+    if (hasItemsLoadedForBoard) renderItems(latestItemsList);
+  });
+}
+
 function compareCategoriesNatural(a, b) {
   return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+}
+
+function parseNumericPrice(raw) {
+  const cleaned = String(raw || "").replace(/,/g, "").trim();
+  const match = cleaned.match(/-?\d+(?:\.\d+)?/);
+  return match ? Number(match[0]) : null;
+}
+
+function sortCategoryItems(list, mode = itemSortMode) {
+  const arr = [...list];
+  switch (mode) {
+    case "asc":
+      return arr.sort((a, b) => {
+        const cmp = compareCategoriesNatural(a.title || "", b.title || "");
+        return cmp !== 0 ? cmp : toMillis(b.createdAt) - toMillis(a.createdAt);
+      });
+    case "desc":
+      return arr.sort((a, b) => {
+        const cmp = compareCategoriesNatural(b.title || "", a.title || "");
+        return cmp !== 0 ? cmp : toMillis(b.createdAt) - toMillis(a.createdAt);
+      });
+    case "newest":
+      return arr.sort((a, b) => {
+        const cmp = toMillis(b.createdAt) - toMillis(a.createdAt);
+        return cmp !== 0 ? cmp : compareCategoriesNatural(a.title || "", b.title || "");
+      });
+    case "oldest":
+      return arr.sort((a, b) => {
+        const cmp = toMillis(a.createdAt) - toMillis(b.createdAt);
+        return cmp !== 0 ? cmp : compareCategoriesNatural(a.title || "", b.title || "");
+      });
+    case "priceAsc":
+      return arr.sort((a, b) => {
+        const pa = parseNumericPrice(a.price);
+        const pb = parseNumericPrice(b.price);
+        if (pa !== null && pb !== null) {
+          const cmp = pa - pb;
+          return cmp !== 0 ? cmp : compareCategoriesNatural(a.title || "", b.title || "");
+        }
+        if (pa !== null) return -1;
+        if (pb !== null) return 1;
+        return compareCategoriesNatural(a.title || "", b.title || "");
+      });
+    case "priceDesc":
+      return arr.sort((a, b) => {
+        const pa = parseNumericPrice(a.price);
+        const pb = parseNumericPrice(b.price);
+        if (pa !== null && pb !== null) {
+          const cmp = pb - pa;
+          return cmp !== 0 ? cmp : compareCategoriesNatural(a.title || "", b.title || "");
+        }
+        if (pa !== null) return -1;
+        if (pb !== null) return 1;
+        return compareCategoriesNatural(a.title || "", b.title || "");
+      });
+    case "photosFirst":
+      return arr.sort((a, b) => {
+        const ha = hasPhoto(a) ? 1 : 0;
+        const hb = hasPhoto(b) ? 1 : 0;
+        if (ha !== hb) return hb - ha;
+        return compareCategoriesNatural(a.title || "", b.title || "");
+      });
+    case "saved":
+    default:
+      return arr.sort((a, b) => {
+        const oa = typeof a.orderIndex === "number" ? a.orderIndex : 0;
+        const ob = typeof b.orderIndex === "number" ? b.orderIndex : 0;
+        const hasA = oa > 0;
+        const hasB = ob > 0;
+        if (hasA && hasB) {
+          if (oa !== ob) return oa - ob;
+          return toMillis(b.createdAt) - toMillis(a.createdAt);
+        }
+        if (hasA) return -1;
+        if (hasB) return 1;
+        const cmp = toMillis(b.createdAt) - toMillis(a.createdAt);
+        return cmp !== 0 ? cmp : compareCategoriesNatural(a.title || "", b.title || "");
+      });
+  }
 }
 
 function sortCategoryNames(catNames, groupedMap) {
@@ -432,8 +562,7 @@ function canToggleChecklist() {
 }
 
 function canManageStock() {
-  if (!currentUser) return false;
-  if (!currentBoardData) return true;
+  if (!currentUser || !currentBoardData) return false;
   const members = Array.isArray(currentBoardData.memberIds) ? currentBoardData.memberIds : [];
   return currentBoardData.ownerId === currentUser.uid || members.includes(currentUser.uid);
 }
@@ -746,6 +875,13 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
         };
         renderItemLightboxFields(item);
         lightboxCurrentItemId = item.id;
+        if (editLightboxBtn) {
+          if (canManageStock()) {
+            editLightboxBtn.classList.remove("hidden");
+          } else {
+            editLightboxBtn.classList.add("hidden");
+          }
+        }
         if (toggleLightboxBtn) {
           if (canToggleChecklist()) {
             toggleLightboxBtn.classList.remove("hidden");
@@ -817,15 +953,35 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
       subSpan.textContent = metaParts.join(" • ");
       infoWrap.appendChild(subSpan);
     }
+    if (canManage) {
+      infoWrap.style.cursor = "pointer";
+      infoWrap.title = "Edit photo note";
+      infoWrap.addEventListener("click", () => openEditItemModal(item));
+    }
     footer.appendChild(infoWrap);
 
     if (canManage) {
+      const actionsWrap = document.createElement("div");
+      actionsWrap.className = "photo-note-actions";
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn-icon edit";
+      editBtn.title = "Edit photo note";
+      editBtn.textContent = "✎";
+      editBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openEditItemModal(item);
+      });
+      actionsWrap.appendChild(editBtn);
+
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "btn-icon";
       delBtn.title = "Remove photo note";
       delBtn.textContent = "×";
-      delBtn.addEventListener("click", async () => {
+      delBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
         if (!canManageStock()) return;
         try {
           await deleteDoc(doc(db, "shared_checklists", activeCode, "items", item.id));
@@ -833,7 +989,9 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
           alert("Could not remove item: " + (err?.message || "Permission denied"));
         }
       });
-      footer.appendChild(delBtn);
+      actionsWrap.appendChild(delBtn);
+
+      footer.appendChild(actionsWrap);
     }
 
     pCard.appendChild(footer);
@@ -889,6 +1047,14 @@ function buildTextItemRow(item, { canToggle, canManage, showCategoryTag = false 
   }
 
   if (canManage) {
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn-icon edit";
+    editBtn.title = "Edit item";
+    editBtn.textContent = "✎";
+    editBtn.addEventListener("click", () => openEditItemModal(item));
+    row.appendChild(editBtn);
+
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn-icon";
@@ -999,9 +1165,10 @@ function renderItems(snapOrArray) {
   }
 
   if (viewMode === "all-grid") {
-    const visibleItems = selectedCategoryFilter === "ALL"
+    const rawVisible = selectedCategoryFilter === "ALL"
       ? allItems
       : (grouped.get(selectedCategoryFilter) || []);
+    const visibleItems = sortCategoryItems(rawVisible, itemSortMode);
 
     const unmarkedPhotos = visibleItems.filter((it) => hasPhoto(it) && !isItemChecked(it));
     const markedPhotos = visibleItems
@@ -1081,7 +1248,7 @@ function renderItems(snapOrArray) {
     : sortedCats.filter((c) => c === selectedCategoryFilter);
 
   visibleCats.forEach((cat) => {
-    const catItems = grouped.get(cat) || [];
+    const catItems = sortCategoryItems(grouped.get(cat) || [], itemSortMode);
     const card = document.createElement("div");
     card.className = "cat-card";
 
@@ -1090,11 +1257,23 @@ function renderItems(snapOrArray) {
     const h3 = document.createElement("h3");
     h3.className = "cat-title";
     h3.textContent = cat;
+    const actionsRight = document.createElement("div");
+    actionsRight.className = "cat-header-actions";
+    if (canManage && catItems.length >= 2) {
+      const reorderBtn = document.createElement("button");
+      reorderBtn.type = "button";
+      reorderBtn.className = "btn-cat-reorder";
+      reorderBtn.title = `Reorder or sort items in ${cat}`;
+      reorderBtn.textContent = "⇅ Reorder";
+      reorderBtn.addEventListener("click", () => openReorderCategoryModal(cat, catItems));
+      actionsRight.appendChild(reorderBtn);
+    }
     const countSpan = document.createElement("span");
     countSpan.className = "cat-count";
     countSpan.textContent = `${catItems.filter((it) => !isItemChecked(it)).length} pending • ${catItems.length}`;
+    actionsRight.appendChild(countSpan);
     headerRow.appendChild(h3);
-    headerRow.appendChild(countSpan);
+    headerRow.appendChild(actionsRight);
     card.appendChild(headerRow);
 
     const unmarkedPhotos = catItems.filter((it) => hasPhoto(it) && !isItemChecked(it));
@@ -1444,8 +1623,19 @@ function openLightboxPreview({ src, title, fields = [], showMarkButton = false, 
   }
   if (toggleLightboxBtn && !showMarkButton) {
     toggleLightboxBtn.classList.add("hidden");
+    if (editLightboxBtn) editLightboxBtn.classList.add("hidden");
   }
   photoLightbox.classList.remove("hidden");
+}
+
+if (editLightboxBtn) {
+  editLightboxBtn.addEventListener("click", () => {
+    if (!canManageStock() || !lightboxCurrentItemId) return;
+    const matchItem = latestItemsList.find((it) => it.id === lightboxCurrentItemId);
+    if (!matchItem) return;
+    closeLightbox();
+    openEditItemModal(matchItem);
+  });
 }
 
 if (zoomInBtn) zoomInBtn.addEventListener("click", () => setLightboxScale(lightboxScale + 0.5));
@@ -1490,6 +1680,176 @@ if (closeLightboxBtn && photoLightbox) {
   });
 }
 
+function parseDisplayDateToIso(rawDate) {
+  const trimmed = String(rawDate || "").trim();
+  if (!trimmed) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return "";
+  const yyyy = parsed.getFullYear();
+  const mm = String(parsed.getMonth() + 1).padStart(2, "0");
+  const dd = String(parsed.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function syncEditPhotoPreview(src) {
+  if (!editPhotoPreviewImg || !editRemovePhotoBtn) return;
+  if (src) {
+    editPhotoPreviewImg.src = src;
+    editPhotoPreviewImg.classList.remove("hidden");
+    editRemovePhotoBtn.classList.remove("hidden");
+  } else {
+    editPhotoPreviewImg.src = "";
+    editPhotoPreviewImg.classList.add("hidden");
+    editRemovePhotoBtn.classList.add("hidden");
+  }
+}
+
+function closeEditItemModal() {
+  editingItemRecord = null;
+  editingDraftPhotoBase64 = "";
+  editingPhotoChanged = false;
+  if (editItemPhotoInput) editItemPhotoInput.value = "";
+  if (editItemModal) editItemModal.classList.add("hidden");
+}
+
+function openEditItemModal(item) {
+  if (!editItemModal || !item || !canManageStock()) return;
+  editingItemRecord = item;
+  editingDraftPhotoBase64 = String(item.imageBase64 || "");
+  editingPhotoChanged = false;
+  if (editItemPhotoInput) editItemPhotoInput.value = "";
+
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = String(val || "");
+  };
+  setVal("editItemTitleInput", item.title || "");
+  setVal("editItemPartyInput", item.partyName || "");
+  setVal("editItemPriceInput", item.price || "");
+  setVal("editItemPurchaseInput", item.purchase || "");
+  setVal("editItemCatInput", item.category || "Supplies");
+  setVal("editItemTagsInput", item.tags || "");
+  setVal("editItemNotesInput", item.notes || "");
+  setVal("editItemQtyInput", item.quantity || "");
+  setVal("editItemPiecesLeftInput", item.piecesLeft || "");
+  setVal("editItemPiecesDateInput", parseDisplayDateToIso(item.piecesLeftDate || ""));
+
+  syncEditPhotoPreview(resolvePhotoSrc(item));
+  editItemModal.classList.remove("hidden");
+}
+
+if (editReplacePhotoBtn && editItemPhotoInput) {
+  editReplacePhotoBtn.addEventListener("click", () => editItemPhotoInput.click());
+  editItemPhotoInput.addEventListener("change", async () => {
+    const file = editItemPhotoInput.files && editItemPhotoInput.files[0];
+    if (!file) return;
+    try {
+      const b64 = await compressImageToBase64(file);
+      if (b64) {
+        editingDraftPhotoBase64 = b64;
+        editingPhotoChanged = true;
+        syncEditPhotoPreview(`data:image/jpeg;base64,${b64}`);
+      }
+    } catch (err) {
+      alert(err?.message || "Could not load photo");
+    }
+  });
+}
+
+if (editRemovePhotoBtn) {
+  editRemovePhotoBtn.addEventListener("click", () => {
+    editingDraftPhotoBase64 = "";
+    editingPhotoChanged = true;
+    if (editItemPhotoInput) editItemPhotoInput.value = "";
+    syncEditPhotoPreview("");
+  });
+}
+
+if (closeEditModalBtn) closeEditModalBtn.addEventListener("click", closeEditItemModal);
+if (cancelEditItemBtn) cancelEditItemBtn.addEventListener("click", closeEditItemModal);
+if (editItemModal) {
+  editItemModal.addEventListener("click", (e) => {
+    if (e.target === editItemModal) closeEditItemModal();
+  });
+}
+
+if (editItemForm) {
+  editItemForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!canManageStock() || !activeCode || !editingItemRecord) return;
+    const item = editingItemRecord;
+    const rawTitle = (document.getElementById("editItemTitleInput")?.value || "").trim().slice(0, 200);
+    const hasImg = editingPhotoChanged ? Boolean(editingDraftPhotoBase64) : hasPhoto(item);
+    const title = rawTitle || (hasImg ? "Photo Note" : "");
+    if (!title) {
+      alert("Please enter an item name.");
+      return;
+    }
+
+    const partyName = (document.getElementById("editItemPartyInput")?.value || "").trim();
+    const price = (document.getElementById("editItemPriceInput")?.value || "").trim();
+    const purchase = (document.getElementById("editItemPurchaseInput")?.value || "").trim();
+    const category = ((document.getElementById("editItemCatInput")?.value || "").trim() || "Supplies").slice(0, 100);
+    const tags = (document.getElementById("editItemTagsInput")?.value || "").trim();
+    const notes = (document.getElementById("editItemNotesInput")?.value || "").trim();
+    const quantity = (document.getElementById("editItemQtyInput")?.value || "").trim();
+    const newPiecesLeft = (document.getElementById("editItemPiecesLeftInput")?.value || "").trim();
+    const rawDateInput = (document.getElementById("editItemPiecesDateInput")?.value || "").trim();
+    const existingDateIso = parseDisplayDateToIso(item.piecesLeftDate || "");
+    const newPiecesLeftDate = rawDateInput
+      ? (rawDateInput === existingDateIso && item.piecesLeftDate ? item.piecesLeftDate : formatStockDateDisplay(rawDateInput))
+      : (newPiecesLeft && newPiecesLeft !== String(item.piecesLeft || "").trim() ? formatStockDateDisplay(formatTodayIsoDate()) : "");
+
+    let nextHistory = resolvePiecesLeftHistory(item);
+    const piecesChanged = newPiecesLeft !== String(item.piecesLeft || "").trim() ||
+      newPiecesLeftDate !== formatStockDateDisplay(item.piecesLeftDate || "");
+    if (piecesChanged && (newPiecesLeft || newPiecesLeftDate)) {
+      const entryId = crypto.randomUUID ? crypto.randomUUID() : `hist_${Date.now()}`;
+      nextHistory = [...nextHistory, {
+        id: entryId,
+        date: newPiecesLeftDate || formatStockDateDisplay(formatTodayIsoDate()),
+        piecesLeft: newPiecesLeft,
+        recordedAt: Date.now()
+      }];
+    }
+
+    const now = Date.now();
+    const patch = {
+      title,
+      partyName,
+      price,
+      purchase,
+      category,
+      tags,
+      notes,
+      quantity,
+      piecesLeft: newPiecesLeft,
+      piecesLeftDate: newPiecesLeftDate,
+      piecesLeftHistory: nextHistory,
+      updatedAt: now
+    };
+    if (editingPhotoChanged) {
+      patch.imageBase64 = editingDraftPhotoBase64;
+      if (!editingDraftPhotoBase64 && item.imageUrl) {
+        patch.imageUrl = "";
+      }
+    }
+
+    if (saveEditItemBtn) saveEditItemBtn.disabled = true;
+    try {
+      await updateDoc(doc(db, "shared_checklists", activeCode, "items", item.id), patch);
+      latestItemsList = latestItemsList.map((it) => (it.id === item.id ? { ...it, ...patch } : it));
+      renderItems(latestItemsList);
+      closeEditItemModal();
+    } catch (err) {
+      alert("Could not save changes: " + (err?.message || "Permission denied"));
+    } finally {
+      if (saveEditItemBtn) saveEditItemBtn.disabled = false;
+    }
+  });
+}
+
 const itemPiecesLeftInputEl = document.getElementById("itemPiecesLeftInput");
 const itemPiecesDateInputEl = document.getElementById("itemPiecesDateInput");
 if (itemPiecesLeftInputEl && itemPiecesDateInputEl) {
@@ -1507,12 +1867,12 @@ if (itemPiecesLeftInputEl && itemPiecesDateInputEl) {
 addItemForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!canManageStock() || !activeCode) return;
-  const rawTitle = document.getElementById("itemTitleInput").value.trim();
+  const rawTitle = document.getElementById("itemTitleInput").value.trim().slice(0, 200);
   const partyName = (document.getElementById("itemPartyInput")?.value || "").trim();
   const price = (document.getElementById("itemPriceInput")?.value || "").trim();
   const purchase = (document.getElementById("itemPurchaseInput")?.value || "").trim();
   const quantity = document.getElementById("itemQtyInput").value.trim();
-  const category = document.getElementById("itemCatInput").value.trim() || "Supplies";
+  const category = (document.getElementById("itemCatInput").value.trim() || "Supplies").slice(0, 100);
   const tags = (document.getElementById("itemTagsInput")?.value || "").trim();
   const notes = (document.getElementById("itemNotesInput")?.value || "").trim();
   const piecesLeft = (document.getElementById("itemPiecesLeftInput")?.value || "").trim();
@@ -1521,6 +1881,9 @@ addItemForm.addEventListener("submit", async (e) => {
   if (!rawTitle && draftPhotos.length === 0) return;
 
   const baseTime = Date.now();
+  const maxExistingOrder = latestItemsList
+    .filter((it) => (it.category || "Supplies").trim().toLowerCase() === category.toLowerCase())
+    .reduce((maxVal, it) => Math.max(maxVal, typeof it.orderIndex === "number" ? it.orderIndex : 0), 0);
   const initialHistory = (piecesLeft || piecesLeftDate)
     ? [{
         id: crypto.randomUUID ? crypto.randomUUID() : `hist_${baseTime}`,
@@ -1533,9 +1896,11 @@ addItemForm.addEventListener("submit", async (e) => {
     if (draftPhotos.length > 0) {
       for (let i = 0; i < draftPhotos.length; i++) {
         const id = crypto.randomUUID ? crypto.randomUUID() : `item_${baseTime}_${i}_${Math.random().toString(36).slice(2, 8)}`;
-        const resolvedTitle = rawTitle
+        const fallbackTitle = (draftPhotos[i].name || "").trim() || (draftPhotos.length === 1 ? "Photo Note" : `Photo Note ${i + 1}`);
+        const resolvedTitle = (rawTitle
           ? (draftPhotos.length === 1 ? rawTitle : `${rawTitle} ${i + 1}`)
-          : (draftPhotos[i].name || (draftPhotos.length === 1 ? "Photo Note" : `Photo Note ${i + 1}`));
+          : fallbackTitle
+        ).trim().slice(0, 200) || "Photo Note";
         await setDoc(doc(db, "shared_checklists", activeCode, "items", id), {
           title: resolvedTitle,
           partyName,
@@ -1550,6 +1915,7 @@ addItemForm.addEventListener("submit", async (e) => {
           piecesLeftHistory: initialHistory,
           isChecked: false,
           imageBase64: draftPhotos[i].base64,
+          orderIndex: maxExistingOrder > 0 ? maxExistingOrder + 1 + i : 0,
           addedByUid: currentUser ? currentUser.uid : "public",
           addedByName: currentUser ? (currentUser.displayName || "Collaborator") : "Public Visitor",
           createdAt: baseTime + i,
@@ -1559,7 +1925,7 @@ addItemForm.addEventListener("submit", async (e) => {
     } else {
       const id = crypto.randomUUID ? crypto.randomUUID() : `item_${baseTime}_${Math.random().toString(36).slice(2, 8)}`;
       await setDoc(doc(db, "shared_checklists", activeCode, "items", id), {
-        title: rawTitle,
+        title: rawTitle || "Stock Item",
         partyName,
         price,
         purchase,
@@ -1572,6 +1938,7 @@ addItemForm.addEventListener("submit", async (e) => {
         piecesLeftHistory: initialHistory,
         isChecked: false,
         imageBase64: "",
+        orderIndex: maxExistingOrder > 0 ? maxExistingOrder + 1 : 0,
         addedByUid: currentUser ? currentUser.uid : "public",
         addedByName: currentUser ? (currentUser.displayName || "Collaborator") : "Public Visitor",
         createdAt: baseTime,
@@ -1586,7 +1953,12 @@ addItemForm.addEventListener("submit", async (e) => {
     if (itemPhotoInput) itemPhotoInput.value = "";
     if (draftPhotoPreview) draftPhotoPreview.classList.add("hidden");
   } catch (err) {
-    alert("Could not add item(s): " + (err?.message || "Permission denied"));
+    const codeStr = String(err?.code || "").toLowerCase();
+    if (codeStr.includes("permission-denied")) {
+      alert("Could not add item(s): Permission denied. Please sign in with the board owner's Google account (or a member account).");
+    } else {
+      alert("Could not add item(s): " + (err?.message || "Permission denied"));
+    }
   }
 });
 
@@ -2337,6 +2709,152 @@ if (billsRefreshBtn) {
 if (billsRetryBtn) {
   billsRetryBtn.addEventListener("click", () => {
     if (activeBillsCode) loadPrivateSharedBills(activeBillsCode);
+  });
+}
+
+function closeReorderCategoryModal() {
+  reorderCategoryName = "";
+  reorderDraftItems = [];
+  if (reorderItemsListEl) reorderItemsListEl.innerHTML = "";
+  if (reorderItemsModal) reorderItemsModal.classList.add("hidden");
+}
+
+function renderReorderModalRows() {
+  if (!reorderItemsListEl) return;
+  reorderItemsListEl.innerHTML = "";
+  reorderDraftItems.forEach((item, idx) => {
+    const row = document.createElement("div");
+    row.className = "reorder-item-row";
+
+    const badge = document.createElement("span");
+    badge.className = "reorder-index-badge";
+    badge.textContent = String(idx + 1);
+    row.appendChild(badge);
+
+    if (hasPhoto(item)) {
+      const img = document.createElement("img");
+      img.className = "reorder-thumb";
+      img.src = resolvePhotoSrc(item);
+      img.alt = item.title || "Photo";
+      row.appendChild(img);
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "reorder-item-meta";
+    const titleEl = document.createElement("div");
+    titleEl.className = "reorder-item-title";
+    titleEl.textContent = item.title || `Item ${idx + 1}`;
+    meta.appendChild(titleEl);
+    const subParts = [];
+    if (item.price) subParts.push(`Price: ${item.price}`);
+    if (item.quantity) subParts.push(item.quantity);
+    if (item.piecesLeft) subParts.push(`Left: ${item.piecesLeft}`);
+    if (isItemChecked(item)) subParts.push("Marked");
+    if (subParts.length > 0) {
+      const subEl = document.createElement("div");
+      subEl.className = "reorder-item-sub";
+      subEl.textContent = subParts.join(" • ");
+      meta.appendChild(subEl);
+    }
+    row.appendChild(meta);
+
+    const arrows = document.createElement("div");
+    arrows.className = "reorder-arrows";
+
+    const upBtn = document.createElement("button");
+    upBtn.type = "button";
+    upBtn.className = "btn-mini";
+    upBtn.textContent = "↑";
+    upBtn.title = "Move up";
+    upBtn.disabled = idx === 0;
+    upBtn.addEventListener("click", () => {
+      if (idx === 0) return;
+      const moved = reorderDraftItems.splice(idx, 1)[0];
+      reorderDraftItems.splice(idx - 1, 0, moved);
+      renderReorderModalRows();
+    });
+
+    const downBtn = document.createElement("button");
+    downBtn.type = "button";
+    downBtn.className = "btn-mini";
+    downBtn.textContent = "↓";
+    downBtn.title = "Move down";
+    downBtn.disabled = idx === reorderDraftItems.length - 1;
+    downBtn.addEventListener("click", () => {
+      if (idx >= reorderDraftItems.length - 1) return;
+      const moved = reorderDraftItems.splice(idx, 1)[0];
+      reorderDraftItems.splice(idx + 1, 0, moved);
+      renderReorderModalRows();
+    });
+
+    arrows.appendChild(upBtn);
+    arrows.appendChild(downBtn);
+    row.appendChild(arrows);
+    reorderItemsListEl.appendChild(row);
+  });
+}
+
+function openReorderCategoryModal(catName, catItems) {
+  if (!reorderItemsModal || !canManageStock()) return;
+  reorderCategoryName = catName;
+  reorderDraftItems = [...catItems];
+  if (reorderModalTitle) {
+    reorderModalTitle.textContent = `Reorder & Sort • ${catName}`;
+  }
+  renderReorderModalRows();
+  reorderItemsModal.classList.remove("hidden");
+}
+
+if (reorderItemsModal) {
+  reorderItemsModal.querySelectorAll("[data-quicksort]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.getAttribute("data-quicksort") || "asc";
+      reorderDraftItems = sortCategoryItems(reorderDraftItems, mode);
+      renderReorderModalRows();
+    });
+  });
+  reorderItemsModal.addEventListener("click", (e) => {
+    if (e.target === reorderItemsModal) closeReorderCategoryModal();
+  });
+}
+if (closeReorderModalBtn) closeReorderModalBtn.addEventListener("click", closeReorderCategoryModal);
+if (cancelReorderBtn) cancelReorderBtn.addEventListener("click", closeReorderCategoryModal);
+
+if (saveReorderBtn) {
+  saveReorderBtn.addEventListener("click", async () => {
+    if (!canManageStock() || !activeCode || reorderDraftItems.length === 0) return;
+    const now = Date.now();
+    const orderById = new Map();
+    reorderDraftItems.forEach((item, idx) => orderById.set(item.id, idx + 1));
+
+    saveReorderBtn.disabled = true;
+    try {
+      for (let i = 0; i < reorderDraftItems.length; i += 350) {
+        const chunk = reorderDraftItems.slice(i, i + 350);
+        const batch = writeBatch(db);
+        chunk.forEach((item) => {
+          batch.update(doc(db, "shared_checklists", activeCode, "items", item.id), {
+            orderIndex: orderById.get(item.id),
+            updatedAt: now
+          });
+        });
+        await batch.commit();
+      }
+      await updateDoc(doc(db, "shared_checklists", activeCode), { updatedAt: now }).catch(() => {});
+      itemSortMode = "saved";
+      saveItemSortMode("saved");
+      if (itemSortSelect) itemSortSelect.value = "saved";
+      latestItemsList = latestItemsList.map((it) => {
+        const nextOrder = orderById.get(it.id);
+        return nextOrder ? { ...it, orderIndex: nextOrder, updatedAt: now } : it;
+      });
+      renderItems(latestItemsList);
+      closeReorderCategoryModal();
+    } catch (err) {
+      alert("Could not save item order: " + (err?.message || "Permission denied"));
+    } finally {
+      saveReorderBtn.disabled = false;
+    }
   });
 }
 

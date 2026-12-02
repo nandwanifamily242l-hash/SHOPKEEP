@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +33,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -226,10 +228,16 @@ fun ChecklistPhotoNoteCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(start = 8.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onEdit() }
+                        .padding(horizontal = 2.dp, vertical = 4.dp)
+                ) {
                     Text(
                         text = title.ifBlank { "Photo Note" },
                         style = MaterialTheme.typography.bodyMedium,
@@ -264,23 +272,27 @@ fun ChecklistPhotoNoteCard(
                 }
                 IconButton(
                     onClick = onEdit,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("edit_photo_note_$itemId")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Edit,
                         contentDescription = "Edit photo note",
-                        modifier = Modifier.size(17.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
                 IconButton(
                     onClick = onDelete,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("delete_photo_note_$itemId")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Delete,
                         contentDescription = "Delete photo note",
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(18.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -320,89 +332,112 @@ fun ChecklistPhotoNotePreviewDialog(
         },
         text = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 260.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .weight(1f, fill = false)
+                        .heightIn(max = 340.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Image(
-                        bitmap = bitmap.asImageBitmap(),
-                        contentDescription = title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                     Box(
                         modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .size(48.dp)
-                            .clickable { onToggleSelect() }
-                            .testTag("preview_photo_select_circle"),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .clip(RoundedCornerShape(14.dp))
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.45f),
-                            border = BorderStroke(2.dp, Color.White),
-                            modifier = Modifier.size(30.dp)
+                        Image(
+                            bitmap = bitmap.asImageBitmap(),
+                            contentDescription = title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .size(48.dp)
+                                .clickable { onToggleSelect() }
+                                .testTag("preview_photo_select_circle"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (isSelected) {
-                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.45f),
+                                border = BorderStroke(2.dp, Color.White),
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (isSelected) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
                         }
                     }
+                    ImageMetadataDetailCard(
+                        name = title,
+                        partyName = partyName,
+                        price = price,
+                        purchase = purchase,
+                        category = category,
+                        tags = tags,
+                        notes = notes,
+                        quantity = quantity,
+                        piecesLeft = piecesLeft,
+                        piecesLeftDate = piecesLeftDate,
+                        piecesLeftHistory = piecesLeftHistory,
+                        onPiecesLeftHistoryChange = onPiecesLeftHistoryChange
+                    )
                 }
-                ImageMetadataDetailCard(
-                    name = title,
-                    partyName = partyName,
-                    price = price,
-                    purchase = purchase,
-                    category = category,
-                    tags = tags,
-                    notes = notes,
-                    quantity = quantity,
-                    piecesLeft = piecesLeft,
-                    piecesLeftDate = piecesLeftDate,
-                    piecesLeftHistory = piecesLeftHistory,
-                    onPiecesLeftHistoryChange = onPiecesLeftHistoryChange
-                )
-                Row(
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = onOpenEditor,
-                        modifier = Modifier.weight(1f)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Rounded.CropRotate, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Crop / Edit")
-                    }
-                    if (onEditDetails != null) {
                         OutlinedButton(
-                            onClick = onEditDetails,
-                            modifier = Modifier.weight(1f).testTag("preview_edit_details_button")
+                            onClick = onOpenEditor,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("preview_crop_edit_button")
                         ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Edit Info")
+                            Icon(Icons.Rounded.CropRotate, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Crop / Edit", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (onEditDetails != null) {
+                            OutlinedButton(
+                                onClick = onEditDetails,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("preview_edit_details_button")
+                            ) {
+                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Edit Info", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                     Button(
                         onClick = onToggleSelect,
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("preview_toggle_select_button")
                     ) {
-                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (isSelected) "Unselect" else "Select")
+                        Text(if (isSelected) "Unselect" else "Select", maxLines = 1)
                     }
                 }
             }

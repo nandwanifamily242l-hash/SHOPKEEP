@@ -10,6 +10,7 @@ import com.example.data.model.BillCategory
 import com.example.data.model.CategorySortHelper
 import com.example.data.model.ChecklistCategory
 import com.example.data.model.ChecklistItem
+import com.example.data.model.ChecklistItemSortOption
 import com.example.data.model.ChecklistSortOption
 import com.example.data.model.DEFAULT_BILL_CATEGORIES
 import com.example.data.model.HouseArea
@@ -25,10 +26,14 @@ import com.example.data.model.TaskPriority
 import com.example.data.model.finalizePiecesLeftHistory
 import com.example.data.model.latestPiecesSnapshot
 import com.example.data.model.resolvePiecesLeftHistory
+import com.example.data.preferences.SortPreferences
+import com.example.data.preferences.SortPreferencesStore
 import com.example.data.repository.FirestoreError
 import com.example.data.repository.TaskRepository
 import com.example.reminder.TaskReminderManager
 import com.example.ui.components.LibraryPhotoEntry
+import com.example.ui.components.LibrarySortOrder
+import com.example.ui.components.PhotoPickerSortOrder
 import com.example.ui.components.UploadedPhotoLibrary
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.Job
@@ -52,6 +57,8 @@ data class ShopKeepUiState(
     val customCategories: List<ChecklistCategory> = emptyList(),
     val checklistSortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
     val sharedChecklistSortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
+    val checklistItemSortOption: ChecklistItemSortOption = ChecklistItemSortOption.SAVED_ORDER,
+    val sharedItemSortOption: ChecklistItemSortOption = ChecklistItemSortOption.SAVED_ORDER,
     val sharedChecklists: List<SharedChecklist> = emptyList(),
     val activeSharedCode: String? = null,
     val activeSharedBoard: SharedChecklist? = null,
@@ -62,6 +69,9 @@ data class ShopKeepUiState(
     val billArticlesByBillId: Map<String, List<BillArticlePhoto>> = emptyMap(),
     val customBillCategories: List<BillCategory> = emptyList(),
     val billCategorySortOption: ChecklistSortOption = ChecklistSortOption.CUSTOM_ORDER,
+    val photoCategorySortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
+    val librarySortOrder: LibrarySortOrder = LibrarySortOrder.NEWEST,
+    val photoPickerSortOrder: PhotoPickerSortOrder = PhotoPickerSortOrder.NAME_ASC,
     val isLoadingBills: Boolean = false,
     val mySharedBillLinks: List<SharedBillLink> = emptyList(),
     val sharedWithMeBillLinks: List<SharedBillLink> = emptyList(),
@@ -75,10 +85,25 @@ data class ShopKeepUiState(
     val statusBanner: String? = null
 )
 
+private enum class SortFieldKey {
+    CHECKLIST_CATEGORY,
+    SHARED_CATEGORY,
+    CHECKLIST_ITEM,
+    SHARED_ITEM,
+    BILL_CATEGORY,
+    PHOTO_CATEGORY,
+    LIBRARY_SORT,
+    PICKER_SORT
+}
+
 class TaskViewModel(
     private val repository: TaskRepository,
     private val appContext: Context
 ) : ViewModel() {
+
+    private val sortPreferencesStore = SortPreferencesStore(appContext.applicationContext)
+    private var persistedSortPrefs = SortPreferences()
+    private val touchedSortFields = mutableSetOf<SortFieldKey>()
 
     private val _uiState = MutableStateFlow(ShopKeepUiState())
     val uiState: StateFlow<ShopKeepUiState> = _uiState.asStateFlow()
@@ -86,6 +111,81 @@ class TaskViewModel(
     private var syncJobs: List<Job> = emptyList()
     private var sharedBoardJob: Job? = null
     private var sharedItemsJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            sortPreferencesStore.sortPreferencesFlow.collect { loaded ->
+                val merged = SortPreferences(
+                    checklistSortOption = if (SortFieldKey.CHECKLIST_CATEGORY in touchedSortFields) {
+                        persistedSortPrefs.checklistSortOption
+                    } else {
+                        loaded.checklistSortOption
+                    },
+                    sharedChecklistSortOption = if (SortFieldKey.SHARED_CATEGORY in touchedSortFields) {
+                        persistedSortPrefs.sharedChecklistSortOption
+                    } else {
+                        loaded.sharedChecklistSortOption
+                    },
+                    checklistItemSortOption = if (SortFieldKey.CHECKLIST_ITEM in touchedSortFields) {
+                        persistedSortPrefs.checklistItemSortOption
+                    } else {
+                        loaded.checklistItemSortOption
+                    },
+                    sharedItemSortOption = if (SortFieldKey.SHARED_ITEM in touchedSortFields) {
+                        persistedSortPrefs.sharedItemSortOption
+                    } else {
+                        loaded.sharedItemSortOption
+                    },
+                    billCategorySortOption = if (SortFieldKey.BILL_CATEGORY in touchedSortFields) {
+                        persistedSortPrefs.billCategorySortOption
+                    } else {
+                        loaded.billCategorySortOption
+                    },
+                    photoCategorySortOption = if (SortFieldKey.PHOTO_CATEGORY in touchedSortFields) {
+                        persistedSortPrefs.photoCategorySortOption
+                    } else {
+                        loaded.photoCategorySortOption
+                    },
+                    librarySortOrder = if (SortFieldKey.LIBRARY_SORT in touchedSortFields) {
+                        persistedSortPrefs.librarySortOrder
+                    } else {
+                        loaded.librarySortOrder
+                    },
+                    photoPickerSortOrder = if (SortFieldKey.PICKER_SORT in touchedSortFields) {
+                        persistedSortPrefs.photoPickerSortOrder
+                    } else {
+                        loaded.photoPickerSortOrder
+                    }
+                )
+                persistedSortPrefs = merged
+                _uiState.update { state -> applySortPrefsToState(state, merged) }
+            }
+        }
+    }
+
+    private fun applySortPrefsToState(state: ShopKeepUiState, prefs: SortPreferences): ShopKeepUiState =
+        state.copy(
+            checklistSortOption = prefs.checklistSortOption,
+            sharedChecklistSortOption = prefs.sharedChecklistSortOption,
+            checklistItemSortOption = prefs.checklistItemSortOption,
+            sharedItemSortOption = prefs.sharedItemSortOption,
+            billCategorySortOption = prefs.billCategorySortOption,
+            photoCategorySortOption = prefs.photoCategorySortOption,
+            librarySortOrder = prefs.librarySortOrder,
+            photoPickerSortOrder = prefs.photoPickerSortOrder
+        )
+
+    private fun updateSortPreference(
+        key: SortFieldKey,
+        transform: (SortPreferences) -> SortPreferences
+    ) {
+        touchedSortFields.add(key)
+        persistedSortPrefs = transform(persistedSortPrefs)
+        _uiState.update { state -> applySortPrefsToState(state, persistedSortPrefs) }
+        viewModelScope.launch {
+            sortPreferencesStore.update(transform)
+        }
+    }
 
     val defaultChecklistCategories = listOf(
         "Beverages",
@@ -225,7 +325,7 @@ class TaskViewModel(
         syncJobs = emptyList()
         sharedBoardJob?.cancel()
         sharedItemsJob?.cancel()
-        _uiState.value = ShopKeepUiState()
+        _uiState.value = applySortPrefsToState(ShopKeepUiState(), persistedSortPrefs)
     }
 
     fun setPendingDeepLinkCode(rawCodeOrUrl: String?) {
@@ -563,7 +663,57 @@ class TaskViewModel(
 
     // --- PERSONAL CHECKLISTS + CATEGORY SORTING & RENAMING ---
     fun setChecklistSortOption(option: ChecklistSortOption) {
-        _uiState.update { it.copy(checklistSortOption = option) }
+        updateSortPreference(SortFieldKey.CHECKLIST_CATEGORY) { it.copy(checklistSortOption = option) }
+    }
+
+    fun setChecklistItemSortOption(option: ChecklistItemSortOption) {
+        updateSortPreference(SortFieldKey.CHECKLIST_ITEM) { it.copy(checklistItemSortOption = option) }
+    }
+
+    fun setPhotoCategorySortOption(option: ChecklistSortOption) {
+        updateSortPreference(SortFieldKey.PHOTO_CATEGORY) { it.copy(photoCategorySortOption = option) }
+    }
+
+    fun setLibrarySortOrder(order: LibrarySortOrder) {
+        updateSortPreference(SortFieldKey.LIBRARY_SORT) { it.copy(librarySortOrder = order) }
+    }
+
+    fun setPhotoPickerSortOrder(order: PhotoPickerSortOrder) {
+        updateSortPreference(SortFieldKey.PICKER_SORT) { it.copy(photoPickerSortOrder = order) }
+    }
+
+    fun reorderPersonalCategoryItems(categoryName: String, orderedItems: List<ChecklistItem>) {
+        if (orderedItems.isEmpty()) return
+        val orderById = orderedItems.withIndex().associate { (idx, item) -> item.id to (idx + 1) }
+        val now = System.currentTimeMillis()
+        updateSortPreference(SortFieldKey.CHECKLIST_ITEM) {
+            it.copy(checklistItemSortOption = ChecklistItemSortOption.SAVED_ORDER)
+        }
+        _uiState.update { state ->
+            state.copy(
+                checklistItemSortOption = ChecklistItemSortOption.SAVED_ORDER,
+                checklistItems = state.checklistItems.map { item ->
+                    val nextOrder = orderById[item.id]
+                    if (nextOrder != null) item.copy(orderIndex = nextOrder, updatedAt = now) else item
+                }
+            )
+        }
+        viewModelScope.launch {
+            repository.reorderPersonalChecklistItems(orderedItems.map { it.id })
+                .onSuccess {
+                    _uiState.update { it.copy(statusBanner = "Saved item order in \"$categoryName\"") }
+                }
+                .onFailure { t ->
+                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                }
+        }
+    }
+
+    private fun nextPersonalOrderBase(category: String): Int {
+        val maxExisting = _uiState.value.checklistItems
+            .filter { !it.isDeleted && it.category.equals(category.trim(), ignoreCase = true) }
+            .maxOfOrNull { it.orderIndex } ?: 0
+        return if (maxExisting > 0) maxExisting + 1 else 0
     }
 
     fun visibleChecklistCategories(): List<String> {
@@ -613,6 +763,9 @@ class TaskViewModel(
         current.add(target, moved)
 
         val orderByKey = current.withIndex().associate { (i, name) -> name.lowercase() to (i + 1) }
+        updateSortPreference(SortFieldKey.CHECKLIST_CATEGORY) {
+            it.copy(checklistSortOption = ChecklistSortOption.CUSTOM_ORDER)
+        }
         _uiState.update { state ->
             val existingByLower = state.customCategories.associateBy { it.name.trim().lowercase() }
             val updatedCats = current.mapIndexed { i, name ->
@@ -706,6 +859,7 @@ class TaskViewModel(
                 currentPiecesLeftDate = piecesLeftDate
             )
             val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
+            val resolvedOrderIndex = existing?.orderIndex ?: nextPersonalOrderBase(category)
             val item = (existing ?: ChecklistItem()).copy(
                 id = id,
                 title = resolvedTitle,
@@ -719,7 +873,8 @@ class TaskViewModel(
                 piecesLeft = snapPieces,
                 piecesLeftDate = snapDate,
                 piecesLeftHistory = finalizedHistory,
-                imageBase64 = resolvedPhoto
+                imageBase64 = resolvedPhoto,
+                orderIndex = resolvedOrderIndex
             )
             repository.upsertChecklistItem(item)
                 .onSuccess {
@@ -759,6 +914,7 @@ class TaskViewModel(
             currentPiecesLeftDate = piecesLeftDate
         )
         val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
+        val baseOrder = nextPersonalOrderBase(cleanCategory)
         viewModelScope.launch {
             val items = photosBase64.mapIndexed { idx, b64 ->
                 val resolvedTitle = when {
@@ -779,7 +935,8 @@ class TaskViewModel(
                     piecesLeft = snapPieces,
                     piecesLeftDate = snapDate,
                     piecesLeftHistory = finalizedHistory,
-                    imageBase64 = b64
+                    imageBase64 = b64,
+                    orderIndex = if (baseOrder > 0) baseOrder + idx else 0
                 )
             }
             repository.addChecklistPhotoNotes(items)
@@ -1137,6 +1294,7 @@ class TaskViewModel(
                 currentPiecesLeftDate = piecesLeftDate
             )
             val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
+            val resolvedOrderIndex = existing?.orderIndex ?: nextSharedOrderBase(category)
             val item = (existing ?: SharedChecklistItem()).copy(
                 id = id,
                 title = resolvedTitle,
@@ -1150,7 +1308,8 @@ class TaskViewModel(
                 piecesLeft = snapPieces,
                 piecesLeftDate = snapDate,
                 piecesLeftHistory = finalizedHistory,
-                imageBase64 = resolvedPhoto
+                imageBase64 = resolvedPhoto,
+                orderIndex = resolvedOrderIndex
             )
             repository.upsertSharedItem(code, item)
                 .onSuccess {
@@ -1191,6 +1350,7 @@ class TaskViewModel(
             currentPiecesLeftDate = piecesLeftDate
         )
         val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
+        val baseOrder = nextSharedOrderBase(cleanCategory)
         viewModelScope.launch {
             val items = photosBase64.mapIndexed { idx, b64 ->
                 val resolvedTitle = when {
@@ -1211,7 +1371,8 @@ class TaskViewModel(
                     piecesLeft = snapPieces,
                     piecesLeftDate = snapDate,
                     piecesLeftHistory = finalizedHistory,
-                    imageBase64 = b64
+                    imageBase64 = b64,
+                    orderIndex = if (baseOrder > 0) baseOrder + idx else 0
                 )
             }
             repository.addSharedPhotoNotes(code, items)
@@ -1286,7 +1447,46 @@ class TaskViewModel(
     }
 
     fun setSharedChecklistSortOption(option: ChecklistSortOption) {
-        _uiState.update { it.copy(sharedChecklistSortOption = option) }
+        updateSortPreference(SortFieldKey.SHARED_CATEGORY) { it.copy(sharedChecklistSortOption = option) }
+    }
+
+    fun setSharedItemSortOption(option: ChecklistItemSortOption) {
+        updateSortPreference(SortFieldKey.SHARED_ITEM) { it.copy(sharedItemSortOption = option) }
+    }
+
+    private fun nextSharedOrderBase(category: String): Int {
+        val maxExisting = _uiState.value.activeSharedItems
+            .filter { it.category.equals(category.trim(), ignoreCase = true) }
+            .maxOfOrNull { it.orderIndex } ?: 0
+        return if (maxExisting > 0) maxExisting + 1 else 0
+    }
+
+    fun reorderSharedCategoryItems(categoryName: String, orderedItems: List<SharedChecklistItem>) {
+        val code = _uiState.value.activeSharedCode ?: return
+        if (orderedItems.isEmpty()) return
+        val orderById = orderedItems.withIndex().associate { (idx, item) -> item.id to (idx + 1) }
+        val now = System.currentTimeMillis()
+        updateSortPreference(SortFieldKey.SHARED_ITEM) {
+            it.copy(sharedItemSortOption = ChecklistItemSortOption.SAVED_ORDER)
+        }
+        _uiState.update { state ->
+            state.copy(
+                sharedItemSortOption = ChecklistItemSortOption.SAVED_ORDER,
+                activeSharedItems = state.activeSharedItems.map { item ->
+                    val nextOrder = orderById[item.id]
+                    if (nextOrder != null) item.copy(orderIndex = nextOrder, updatedAt = now) else item
+                }
+            )
+        }
+        viewModelScope.launch {
+            repository.reorderSharedChecklistItems(code, orderedItems.map { it.id })
+                .onSuccess {
+                    _uiState.update { it.copy(statusBanner = "Saved item order in \"$categoryName\"") }
+                }
+                .onFailure { t ->
+                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                }
+        }
     }
 
     fun visibleSharedCategories(): List<String> {
@@ -1320,6 +1520,9 @@ class TaskViewModel(
         val moved = current.removeAt(idx)
         current.add(target, moved)
 
+        updateSortPreference(SortFieldKey.SHARED_CATEGORY) {
+            it.copy(sharedChecklistSortOption = ChecklistSortOption.CUSTOM_ORDER)
+        }
         _uiState.update { state ->
             state.copy(
                 sharedChecklistSortOption = ChecklistSortOption.CUSTOM_ORDER,
@@ -1649,7 +1852,7 @@ class TaskViewModel(
 
     // --- BILL CATEGORY ORGANIZATION ---
     fun setBillCategorySortOption(option: ChecklistSortOption) {
-        _uiState.update { it.copy(billCategorySortOption = option) }
+        updateSortPreference(SortFieldKey.BILL_CATEGORY) { it.copy(billCategorySortOption = option) }
     }
 
     fun visibleBillCategories(state: ShopKeepUiState = _uiState.value): List<String> {
@@ -1700,6 +1903,9 @@ class TaskViewModel(
         val moved = current.removeAt(idx)
         current.add(target, moved)
 
+        updateSortPreference(SortFieldKey.BILL_CATEGORY) {
+            it.copy(billCategorySortOption = ChecklistSortOption.CUSTOM_ORDER)
+        }
         _uiState.update { state ->
             val existingByLower = state.customBillCategories.associateBy { it.name.trim().lowercase() }
             val updatedCats = current.mapIndexed { i, name ->

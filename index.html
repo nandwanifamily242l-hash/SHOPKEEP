@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ShopKeep Live Checklist</title>
-  <link rel="stylesheet" href="web/styles.css?v=19" />
+  <link rel="stylesheet" href="styles.css?v=21" />
 </head>
 <body>
   <header class="topbar">
@@ -84,11 +84,20 @@
           <button id="densityCompactBtn" type="button" class="density-btn" data-density="compact" title="Compact dense grid">3–5 Col</button>
         </div>
         <select id="categorySortSelect" class="cat-sort-select" aria-label="Sort categories">
-          <option value="asc">Sort: A → Z</option>
-          <option value="desc">Sort: Z → A</option>
-          <option value="count">Sort: Most Items</option>
-          <option value="pending">Sort: Pending First</option>
-          <option value="board">Sort: Board Order</option>
+          <option value="asc">Cats: A → Z</option>
+          <option value="desc">Cats: Z → A</option>
+          <option value="count">Cats: Most Items</option>
+          <option value="pending">Cats: Pending First</option>
+          <option value="board">Cats: Board Order</option>
+        </select>
+        <select id="itemSortSelect" class="cat-sort-select" aria-label="Sort items and photos inside categories">
+          <option value="saved">Items: Saved Order</option>
+          <option value="asc">Items: Name A → Z</option>
+          <option value="desc">Items: Name Z → A</option>
+          <option value="newest">Items: Newest</option>
+          <option value="oldest">Items: Oldest</option>
+          <option value="priceAsc">Items: Price Low → High</option>
+          <option value="priceDesc">Items: Price High → Low</option>
         </select>
       </div>
 
@@ -146,6 +155,7 @@
             <button id="zoomResetBtn" type="button" class="btn-mini" title="Reset zoom">1x</button>
             <button id="zoomInBtn" type="button" class="btn-mini" title="Zoom in">+</button>
           </div>
+          <button id="editLightboxBtn" type="button" class="btn btn-secondary hidden">Edit</button>
           <button id="toggleLightboxBtn" type="button" class="btn btn-secondary hidden">Mark</button>
           <button id="closeLightboxBtn" type="button" class="btn btn-primary">Close</button>
         </div>
@@ -154,6 +164,66 @@
     </div>
   </div>
 
-  <script type="module" src="web/app.js?v=19"></script>
+  <div id="editItemModal" class="photo-lightbox hidden" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
+    <div class="photo-lightbox-content edit-modal-content">
+      <div class="photo-lightbox-bar">
+        <span id="editModalTitle">Edit Checklist Item</span>
+        <button id="closeEditModalBtn" type="button" class="btn-icon" title="Close">×</button>
+      </div>
+      <form id="editItemForm" class="edit-item-form">
+        <div id="editPhotoBox" class="edit-photo-box">
+          <img id="editPhotoPreviewImg" class="hidden" alt="Checklist item photo" />
+          <div class="edit-photo-actions">
+            <input id="editItemPhotoInput" type="file" accept="image/*" class="hidden" />
+            <button id="editReplacePhotoBtn" type="button" class="btn btn-secondary">📷 Change / Add Photo</button>
+            <button id="editRemovePhotoBtn" type="button" class="btn btn-outline hidden">Remove Photo</button>
+          </div>
+        </div>
+        <div class="edit-fields-grid">
+          <input id="editItemTitleInput" type="text" placeholder="1. Name" maxlength="200" />
+          <input id="editItemPartyInput" type="text" placeholder="2. Party Name" />
+          <input id="editItemPriceInput" type="text" placeholder="3. Price" />
+          <input id="editItemPurchaseInput" type="text" placeholder="4. Purchase" />
+          <input id="editItemCatInput" type="text" placeholder="5. Category" maxlength="100" />
+          <input id="editItemTagsInput" type="text" placeholder="6. Tags" />
+          <input id="editItemNotesInput" type="text" placeholder="7. Notes" />
+          <input id="editItemQtyInput" type="text" placeholder="Qty (optional)" />
+          <input id="editItemPiecesLeftInput" type="text" placeholder="Pieces left (optional)" />
+          <input id="editItemPiecesDateInput" type="date" title="Stock count date" aria-label="Stock count date" />
+        </div>
+        <div class="edit-modal-footer">
+          <button id="cancelEditItemBtn" type="button" class="btn btn-outline">Cancel</button>
+          <button id="saveEditItemBtn" type="submit" class="btn btn-primary">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="reorderItemsModal" class="photo-lightbox hidden" role="dialog" aria-modal="true" aria-labelledby="reorderModalTitle">
+    <div class="photo-lightbox-content edit-modal-content">
+      <div class="photo-lightbox-bar">
+        <span id="reorderModalTitle">Reorder &amp; Sort Items</span>
+        <button id="closeReorderModalBtn" type="button" class="btn-icon" title="Close">×</button>
+      </div>
+      <div class="reorder-modal-body">
+        <div class="reorder-quick-bar" aria-label="Quick sort items">
+          <button type="button" class="cat-chip" data-quicksort="asc">A → Z</button>
+          <button type="button" class="cat-chip" data-quicksort="desc">Z → A</button>
+          <button type="button" class="cat-chip" data-quicksort="newest">Newest</button>
+          <button type="button" class="cat-chip" data-quicksort="oldest">Oldest</button>
+          <button type="button" class="cat-chip" data-quicksort="priceAsc">Price ↑</button>
+          <button type="button" class="cat-chip" data-quicksort="priceDesc">Price ↓</button>
+          <button type="button" class="cat-chip" data-quicksort="photosFirst">Photos First</button>
+        </div>
+        <div id="reorderItemsList" class="reorder-items-list"></div>
+        <div class="edit-modal-footer">
+          <button id="cancelReorderBtn" type="button" class="btn btn-outline">Cancel</button>
+          <button id="saveReorderBtn" type="button" class="btn btn-primary">Save Order</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js?v=21"></script>
 </body>
 </html>

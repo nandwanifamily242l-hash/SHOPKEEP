@@ -72,5 +72,127 @@ object CategorySortHelper {
             )
         }
     }
+
+    private fun parseNumericPrice(raw: String): Double? {
+        val cleaned = raw.replace(",", "").trim()
+        val match = Regex("-?\\d+(?:\\.\\d+)?").find(cleaned) ?: return null
+        return match.value.toDoubleOrNull()
+    }
+
+    fun <T> sortItemsByOption(
+        items: List<T>,
+        sortOption: ChecklistItemSortOption,
+        titleOf: (T) -> String,
+        priceOf: (T) -> String,
+        orderIndexOf: (T) -> Int,
+        createdAtOf: (T) -> Long
+    ): List<T> {
+        return when (sortOption) {
+            ChecklistItemSortOption.SAVED_ORDER -> items.sortedWith(
+                Comparator { a, b ->
+                    val oa = orderIndexOf(a)
+                    val ob = orderIndexOf(b)
+                    val hasA = oa > 0
+                    val hasB = ob > 0
+                    when {
+                        hasA && hasB -> {
+                            val cmp = oa.compareTo(ob)
+                            if (cmp != 0) cmp else createdAtOf(b).compareTo(createdAtOf(a))
+                        }
+                        hasA -> -1
+                        hasB -> 1
+                        else -> {
+                            val cmp = createdAtOf(b).compareTo(createdAtOf(a))
+                            if (cmp != 0) cmp else compareNaturally(titleOf(a), titleOf(b))
+                        }
+                    }
+                }
+            )
+            ChecklistItemSortOption.NAME_ASC -> items.sortedWith(
+                Comparator { a, b ->
+                    val cmp = compareNaturally(titleOf(a), titleOf(b))
+                    if (cmp != 0) cmp else createdAtOf(b).compareTo(createdAtOf(a))
+                }
+            )
+            ChecklistItemSortOption.NAME_DESC -> items.sortedWith(
+                Comparator { a, b ->
+                    val cmp = compareNaturally(titleOf(b), titleOf(a))
+                    if (cmp != 0) cmp else createdAtOf(b).compareTo(createdAtOf(a))
+                }
+            )
+            ChecklistItemSortOption.NEWEST -> items.sortedWith(
+                compareByDescending<T> { createdAtOf(it) }
+                    .thenComparator { a, b -> compareNaturally(titleOf(a), titleOf(b)) }
+            )
+            ChecklistItemSortOption.OLDEST -> items.sortedWith(
+                compareBy<T> { createdAtOf(it) }
+                    .thenComparator { a, b -> compareNaturally(titleOf(a), titleOf(b)) }
+            )
+            ChecklistItemSortOption.PRICE_LOW_HIGH -> items.sortedWith(
+                Comparator { a, b ->
+                    val pa = parseNumericPrice(priceOf(a))
+                    val pb = parseNumericPrice(priceOf(b))
+                    when {
+                        pa != null && pb != null -> {
+                            val cmp = pa.compareTo(pb)
+                            if (cmp != 0) cmp else compareNaturally(titleOf(a), titleOf(b))
+                        }
+                        pa != null -> -1
+                        pb != null -> 1
+                        else -> compareNaturally(titleOf(a), titleOf(b))
+                    }
+                }
+            )
+            ChecklistItemSortOption.PRICE_HIGH_LOW -> items.sortedWith(
+                Comparator { a, b ->
+                    val pa = parseNumericPrice(priceOf(a))
+                    val pb = parseNumericPrice(priceOf(b))
+                    when {
+                        pa != null && pb != null -> {
+                            val cmp = pb.compareTo(pa)
+                            if (cmp != 0) cmp else compareNaturally(titleOf(a), titleOf(b))
+                        }
+                        pa != null -> -1
+                        pb != null -> 1
+                        else -> compareNaturally(titleOf(a), titleOf(b))
+                    }
+                }
+            )
+        }
+    }
+
+    fun sortChecklistItems(
+        items: List<ChecklistItem>,
+        sortOption: ChecklistItemSortOption
+    ): List<ChecklistItem> = sortItemsByOption(
+        items = items,
+        sortOption = sortOption,
+        titleOf = { it.title },
+        priceOf = { it.price },
+        orderIndexOf = { it.orderIndex },
+        createdAtOf = { it.createdAt }
+    )
+
+    fun sortSharedChecklistItems(
+        items: List<SharedChecklistItem>,
+        sortOption: ChecklistItemSortOption
+    ): List<SharedChecklistItem> = sortItemsByOption(
+        items = items,
+        sortOption = sortOption,
+        titleOf = { it.title },
+        priceOf = { it.price },
+        orderIndexOf = { it.orderIndex },
+        createdAtOf = { it.createdAt }
+    )
+}
+
+enum class ChecklistItemSortOption(val label: String) {
+    SAVED_ORDER("Saved Order"),
+    NAME_ASC("Name A -> Z"),
+    NAME_DESC("Name Z -> A"),
+    NEWEST("Newest"),
+    OLDEST("Oldest"),
+    PRICE_LOW_HIGH("Price Low -> High"),
+    PRICE_HIGH_LOW("Price High -> Low")
 }
 

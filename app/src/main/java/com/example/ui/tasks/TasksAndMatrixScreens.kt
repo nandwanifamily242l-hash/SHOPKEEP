@@ -171,11 +171,12 @@ fun TasksScreen(
     }
 
     if (showTaskDialog) {
-        var title by remember { mutableStateOf(editingTask?.title ?: "") }
-        var description by remember { mutableStateOf(editingTask?.description ?: "") }
-        var category by remember { mutableStateOf(editingTask?.category ?: "Restock") }
-        var priority by remember { mutableStateOf(editingTask?.priorityEnum() ?: TaskPriority.NOT_URGENT_IMPORTANT) }
-        var reminderMinutes by remember { mutableStateOf("") }
+        var title by remember(editingTask) { mutableStateOf(editingTask?.title ?: "") }
+        var description by remember(editingTask) { mutableStateOf(editingTask?.description ?: "") }
+        var category by remember(editingTask) { mutableStateOf(editingTask?.category ?: "Restock") }
+        var priority by remember(editingTask) { mutableStateOf(editingTask?.priorityEnum() ?: TaskPriority.NOT_URGENT_IMPORTANT) }
+        var reminderMinutes by remember(editingTask) { mutableStateOf("") }
+        var showTitleError by remember(editingTask) { mutableStateOf(false) }
 
         AlertDialog(
             onDismissRequest = { showTaskDialog = false },
@@ -184,8 +185,15 @@ fun TasksScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = title,
-                        onValueChange = { title = it },
+                        onValueChange = {
+                            title = it
+                            if (it.isNotBlank()) showTitleError = false
+                        },
                         label = { Text("Task Title") },
+                        isError = showTitleError,
+                        supportingText = if (showTitleError) {
+                            { Text("Enter a task title") }
+                        } else null,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("task_title_input")
                     )
@@ -231,21 +239,23 @@ fun TasksScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (title.isNotBlank()) {
-                            val mins = reminderMinutes.toLongOrNull()
-                            val reminderAt = mins?.let { System.currentTimeMillis() + it * 60_000L }
-                            viewModel.saveTask(
-                                id = editingTask?.id ?: "",
-                                title = title,
-                                description = description,
-                                category = category,
-                                areaId = editingTask?.areaId ?: "",
-                                priority = priority,
-                                dueDateMillis = editingTask?.dueDateMillis,
-                                reminderTimeMillis = reminderAt ?: editingTask?.reminderTimeMillis
-                            )
-                            showTaskDialog = false
+                        if (title.isBlank()) {
+                            showTitleError = true
+                            return@Button
                         }
+                        val mins = reminderMinutes.toLongOrNull()
+                        val reminderAt = mins?.let { System.currentTimeMillis() + it * 60_000L }
+                        viewModel.saveTask(
+                            id = editingTask?.id ?: "",
+                            title = title,
+                            description = description,
+                            category = category,
+                            areaId = editingTask?.areaId ?: "",
+                            priority = priority,
+                            dueDateMillis = editingTask?.dueDateMillis,
+                            reminderTimeMillis = reminderAt ?: editingTask?.reminderTimeMillis
+                        )
+                        showTaskDialog = false
                     },
                     modifier = Modifier.testTag("save_task_button")
                 ) { Text("Save") }

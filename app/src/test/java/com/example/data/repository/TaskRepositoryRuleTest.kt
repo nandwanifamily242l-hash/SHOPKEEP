@@ -20,14 +20,33 @@ class TaskRepositoryRuleTest : FirestoreEmulatorTestBase() {
         val repo = TaskRepository(firestore, auth)
 
         val taskId = withTimeout(DEFAULT_TIMEOUT_MS) {
-            repo.upsertTask(HouseholdTask(title = "Restock Milk Crates", category = "Restock")).getOrThrow()
+            repo.upsertTask(
+                HouseholdTask(
+                    title = "Restock Milk Crates",
+                    category = "Restock",
+                    dueDateMillis = null,
+                    reminderTimeMillis = null
+                )
+            ).getOrThrow()
         }
         assertThat(taskId).isNotEmpty()
 
         val observed = withTimeout(FLOW_TIMEOUT_MS) {
             repo.observeTasks().first { list -> list.any { it.id == taskId } }
         }
-        assertThat(observed.first { it.id == taskId }.title).isEqualTo("Restock Milk Crates")
+        val saved = observed.first { it.id == taskId }
+        assertThat(saved.title).isEqualTo("Restock Milk Crates")
+        assertThat(saved.dueDateMillis).isNull()
+        assertThat(saved.reminderTimeMillis).isNull()
+
+        val reminderAt = System.currentTimeMillis() + 600_000L
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.upsertTask(saved.copy(isCompleted = true, reminderTimeMillis = reminderAt)).getOrThrow()
+        }
+        val updated = withTimeout(FLOW_TIMEOUT_MS) {
+            repo.observeTasks().first { list -> list.any { it.id == taskId && it.isCompleted } }
+        }
+        assertThat(updated.first { it.id == taskId }.reminderTimeMillis).isEqualTo(reminderAt)
     }
 
     @Test
@@ -118,6 +137,112 @@ class TaskRepositoryRuleTest : FirestoreEmulatorTestBase() {
                 repo.observeTasks().first()
             }
         }
+    }
+
+    @Test
+    fun addProduct_withLongTitleOrCategory_succeedsWithoutPermissionDenied() = runBlocking<Unit> {
+        signInTestUser(ALICE_EMAIL)
+        val repo = TaskRepository(firestore, auth)
+        val longTitle = "P".repeat(260)
+        val longCategory = "C".repeat(140)
+
+        val itemId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.upsertChecklistItem(
+                ChecklistItem(title = longTitle, category = longCategory)
+            ).getOrThrow()
+        }
+        assertThat(itemId).isNotEmpty()
+
+        val boardCode = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.createSharedChecklist("B".repeat(160)).getOrThrow()
+        }
+        val sharedItemId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.upsertSharedItem(
+                boardCode,
+                SharedChecklistItem(title = longTitle, category = longCategory)
+            ).getOrThrow()
+        }
+        assertThat(sharedItemId).isNotEmpty()
+    }
+
+    @Test
+    fun upsertSharedItem_publicBoard_collaboratorWithoutPriorJoin_succeeds() = runBlocking<Unit> {
+        signInTestUser(ALICE_EMAIL)
+        val aliceRepo = TaskRepository(firestore, auth)
+        val shareCode = withTimeout(DEFAULT_TIMEOUT_MS) {
+            aliceRepo.createSharedChecklist("Public Stock Board", isPublicEditable = true).getOrThrow()
+        }
+
+        signInTestUser(BOB_EMAIL)
+        val bobRepo = TaskRepository(firestore, auth)
+        val itemId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            bobRepo.upsertSharedItem(
+                shareCode,
+                SharedChecklistItem(title = "Phone Added Suit", category = "Suits")
+            ).getOrThrow()
+        }
+        assertThat(itemId).isNotEmpty()
+    }
+
+    @Test
+    fun reorderPersonalAndSharedChecklistItems_persistsOrderIndexInFirestore() = runBlocking<Unit> {
+        signInTestUser(ALICE_EMAIL)
+        val repo = TaskRepository(firestore, auth)
+
+        val p1 = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.upsertChecklistItem(ChecklistItem(title = "First Photo", category = "Beverages")).getOrThrow()
+        }
+        val p2 = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.upsertChecklistItem(ChecklistItem(title = "Second Photo", category = "Beverages")).getOrThrow()
+        }
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.reorderPersonalChecklistItems(listOf(p2, p1)).getOrThrow()
+        }
+        val personalObserved = withTimeout(FLOW_TIMEOUT_MS) {
+            repo.observeChecklistItems().first { list ->
+                list.any { it.id == p2 && it.orderIndex == 1 } &&
+                    list.any { it.id == p1 && it.orderIndex == 2 }
+            }
+        }
+        assertThat(personalObserved.first { it.id == p2 }.orderIndex).isEqualTo(1)
+        assertThat(personalObserved.first { it.id == p1 }.orderIndex).isEqualTo(2)
+
+        val shareCode = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.createSharedChecklist("Ordered Board", isPublicEditable = true).getOrThrow()
+        }
+        val s1 = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.upsertSharedItem(shareCode, SharedChecklistItem(title = "Shared A", category = "Suits")).getOrThrow()
+        }
+        val s2 = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.upsertSharedItem(shareCode, SharedChecklistItem(title = "Shared B", category = "Suits")).getOrThrow()
+        }
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.reorderSharedChecklistItems(shareCode, listOf(s2, s1)).getOrThrow()
+        }
+        val sharedObserved = withTimeout(FLOW_TIMEOUT_MS) {
+            repo.observeSharedChecklistItems(shareCode).first { list ->
+                list.any { it.id == s2 && it.orderIndex == 1 } &&
+                    list.any { it.id == s1 && it.orderIndex == 2 }
+            }
+        }
+        assertThat(sharedObserved.first { it.id == s2 }.orderIndex).isEqualTo(1)
+        assertThat(sharedObserved.first { it.id == s1 }.orderIndex).isEqualTo(2)
+    }
+
+    @Test
+    fun firestoreError_distinguishesSignedOutFromSignedInPermissionDenied() = runBlocking<Unit> {
+        auth.signOut()
+        val unauthErr = FirestoreError.fromThrowable(
+            FirebaseFirestoreException("Denied", FirebaseFirestoreException.Code.PERMISSION_DENIED)
+        )
+        assertThat(unauthErr).isInstanceOf(FirestoreError.Unauthenticated::class.java)
+
+        signInTestUser(ALICE_EMAIL)
+        val permErr = FirestoreError.fromThrowable(
+            FirebaseFirestoreException("Denied", FirebaseFirestoreException.Code.PERMISSION_DENIED)
+        )
+        assertThat(permErr).isInstanceOf(FirestoreError.PermissionDenied::class.java)
+        assertThat(permErr.message).contains(ALICE_EMAIL)
     }
 
     private companion object {

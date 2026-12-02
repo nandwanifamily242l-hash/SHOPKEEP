@@ -43,6 +43,7 @@ data class SharedChecklistItem(
     @PropertyName("isChecked")
     val isChecked: Boolean = false,
     val imageBase64: String = "",
+    val orderIndex: Int = 0,
     val addedByUid: String = "",
     val addedByName: String = "",
     val createdAt: Long = System.currentTimeMillis(),

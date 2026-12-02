@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CropRotate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -52,6 +53,7 @@ import com.example.data.model.PiecesLeftEntry
 import com.example.data.model.computeProfitPercentage
 import com.example.data.model.finalizePiecesLeftHistory
 import com.example.data.model.latestPiecesSnapshot
+import com.example.ui.components.ImageEditorDialog
 import com.example.ui.components.ImageUtils
 
 data class DraftMultiPhoto(
@@ -73,7 +75,8 @@ fun MultiPhotoUploadDialog(
     onRemovePhoto: (String) -> Unit,
     onSaveAll: (baseTitle: String, quantity: String, category: String, notes: String) -> Unit = { _, _, _, _ -> },
     onDismiss: () -> Unit,
-    onSaveMetadata: ((ImageMetadataDraft) -> Unit)? = null
+    onSaveMetadata: ((ImageMetadataDraft) -> Unit)? = null,
+    onUpdatePhoto: ((photoId: String, updatedBase64: String) -> Unit)? = null
 ) {
     var baseTitle by remember { mutableStateOf("") }
     var partyName by remember { mutableStateOf("") }
@@ -88,6 +91,7 @@ fun MultiPhotoUploadDialog(
     var piecesLeft by remember { mutableStateOf("") }
     var piecesLeftDate by remember { mutableStateOf("") }
     var piecesLeftHistory by remember { mutableStateOf<List<PiecesLeftEntry>>(emptyList()) }
+    var editingPhotoTarget by remember { mutableStateOf<DraftMultiPhoto?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -121,6 +125,13 @@ fun MultiPhotoUploadDialog(
                                         .height(82.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .then(
+                                            if (onUpdatePhoto != null && bmp != null) {
+                                                Modifier.clickable { editingPhotoTarget = photo }
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                 ) {
                                     if (bmp != null) {
                                         Image(
@@ -148,12 +159,40 @@ fun MultiPhotoUploadDialog(
                                             )
                                         }
                                     }
+                                    if (onUpdatePhoto != null && bmp != null) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(4.dp)
+                                                .size(24.dp)
+                                                .clickable { editingPhotoTarget = photo }
+                                                .testTag("multi_photo_edit_${photo.id}")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CropRotate,
+                                                    contentDescription = "Edit photo",
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             repeat(3 - rowPhotos.size) {
                                 Spacer(Modifier.weight(1f))
                             }
                         }
+                    }
+                    if (onUpdatePhoto != null && photos.isNotEmpty()) {
+                        Text(
+                            text = "Tap any photo above to crop, rotate, or mark up before saving.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 
@@ -263,4 +302,25 @@ fun MultiPhotoUploadDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+
+    editingPhotoTarget?.let { target ->
+        val targetBitmap = remember(target.base64) {
+            ImageUtils.decodeBitmapFromBase64(target.base64)
+        }
+        if (targetBitmap != null) {
+            ImageEditorDialog(
+                sourceBitmap = targetBitmap,
+                onDismiss = { editingPhotoTarget = null },
+                onApply = { edited ->
+                    val encoded = ImageUtils.encodeToBase64(edited, maxWidth = 720, quality = 74)
+                    if (encoded.isNotBlank()) {
+                        onUpdatePhoto?.invoke(target.id, encoded)
+                    }
+                    editingPhotoTarget = null
+                }
+            )
+        } else {
+            editingPhotoTarget = null
+        }
+    }
 }

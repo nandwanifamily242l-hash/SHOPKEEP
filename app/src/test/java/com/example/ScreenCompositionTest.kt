@@ -2032,6 +2032,198 @@ class ScreenCompositionTest {
         org.junit.Assert.assertTrue(html.contains("pieces-table"))
         org.junit.Assert.assertTrue(html.contains("Pieces Left History ("))
     }
+
+    @Test
+    fun checklistScreen_photoNoteEditButton_opensEditDialogWithCropAndReplaceButtons() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val (baseState, vm) = makeStateAndVm()
+
+        val photoItem = ChecklistItem(
+            id = "c_photo_1",
+            title = "Silk Kurta",
+            category = "Beverages",
+            price = "1200",
+            imageBase64 = encoded
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                ChecklistScreen(
+                    uiState = baseState.copy(checklistItems = listOf(photoItem)),
+                    viewModel = vm
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("personal_checklist_list")
+            .performScrollToNode(hasTestTag("edit_photo_note_c_photo_1"))
+        composeRule.onNodeWithTag("edit_photo_note_c_photo_1").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Edit Stock Item").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_dialog_crop_photo_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_dialog_replace_photo_button").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("edit_dialog_crop_photo_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Edit Shop Photo").assertIsDisplayed()
+        composeRule.onNodeWithTag("editor_save_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun checklistPhotoNotePreviewDialog_displaysCropEditAndEditInfoWithoutScrolling() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(120, 120, android.graphics.Bitmap.Config.ARGB_8888)
+        val history = listOf(
+            com.example.data.model.PiecesLeftEntry(id = "e1", date = "01/11/2026", piecesLeft = "25", recordedAt = 100L),
+            com.example.data.model.PiecesLeftEntry(id = "e2", date = "05/11/2026", piecesLeft = "20", recordedAt = 200L),
+            com.example.data.model.PiecesLeftEntry(id = "e3", date = "10/11/2026", piecesLeft = "15", recordedAt = 300L)
+        )
+        var openedEditor = false
+        var openedDetails = false
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                com.example.ui.checklist.ChecklistPhotoNotePreviewDialog(
+                    title = "Velvet Bridal Suit",
+                    quantity = "15 pcs",
+                    notes = "Top shelf rack A, front display section with heavy embroidery",
+                    isSelected = false,
+                    bitmap = tinyBitmap,
+                    onToggleSelect = {},
+                    onOpenEditor = { openedEditor = true },
+                    onDismiss = {},
+                    partyName = "Apex Textiles",
+                    price = "2400",
+                    purchase = "1700",
+                    category = "Suits",
+                    tags = "bridal, velvet",
+                    piecesLeft = "15",
+                    piecesLeftDate = "10/11/2026",
+                    piecesLeftHistory = history,
+                    onEditDetails = { openedDetails = true }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("preview_crop_edit_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("preview_edit_details_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("preview_toggle_select_button").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("preview_edit_details_button").performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertTrue(openedDetails)
+
+        composeRule.onNodeWithTag("preview_crop_edit_button").performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertTrue(openedEditor)
+    }
+
+    @Test
+    fun multiPhotoUploadDialog_allowsEditingIndividualPhotosBeforeSaving() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(24, 24, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        var drafts by mutableStateOf(
+            listOf(
+                com.example.ui.checklist.DraftMultiPhoto(id = "m1", base64 = encoded, displayName = "Photo 1"),
+                com.example.ui.checklist.DraftMultiPhoto(id = "m2", base64 = encoded, displayName = "Photo 2")
+            )
+        )
+        var updatedPhotoId = ""
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                com.example.ui.checklist.MultiPhotoUploadDialog(
+                    title = "Add Photo Notes",
+                    photos = drafts,
+                    availableCategories = listOf("Suits", "Sarees"),
+                    initialCategory = "Suits",
+                    onAddMoreClick = {},
+                    onRemovePhoto = { id -> drafts = drafts.filterNot { it.id == id } },
+                    onUpdatePhoto = { id, newB64 ->
+                        updatedPhotoId = id
+                        drafts = drafts.map { if (it.id == id) it.copy(base64 = newB64) else it }
+                    },
+                    onSaveMetadata = {},
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("multi_photo_edit_m1").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Edit Shop Photo").assertIsDisplayed()
+        composeRule.onNodeWithTag("editor_save_button").performClick()
+        composeRule.waitForIdle()
+
+        org.junit.Assert.assertEquals("m1", updatedPhotoId)
+    }
+
+    @Test
+    fun checklistScreen_reorderCategoryItemsButton_opensDialogQuickSortsAndReorders() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val (baseState, vm) = makeStateAndVm()
+
+        val photoZ = ChecklistItem(
+            id = "p_z",
+            title = "Zebra Drink",
+            category = "Beverages",
+            price = "500",
+            imageBase64 = encoded,
+            orderIndex = 1,
+            createdAt = 100L
+        )
+        val photoA = ChecklistItem(
+            id = "p_a",
+            title = "Apple Fizz",
+            category = "Beverages",
+            price = "120",
+            imageBase64 = encoded,
+            orderIndex = 2,
+            createdAt = 200L
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                ChecklistScreen(
+                    uiState = baseState.copy(checklistItems = listOf(photoZ, photoA)),
+                    viewModel = vm
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("checklist_item_sort_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("personal_checklist_list")
+            .performScrollToNode(hasTestTag("reorder_category_items_Beverages"))
+        composeRule.onNodeWithTag("reorder_category_items_Beverages").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("reorder_checklist_items_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_sort_asc_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        // After A -> Z quick sort, Apple Fizz (p_a) is row #1 above Zebra Drink (p_z).
+        val appleTop = composeRule.onNodeWithTag("reorder_checklist_row_p_a").fetchSemanticsNode().boundsInRoot.top
+        val zebraTop = composeRule.onNodeWithTag("reorder_checklist_row_p_z").fetchSemanticsNode().boundsInRoot.top
+        org.junit.Assert.assertTrue("Apple Fizz ($appleTop) should appear before Zebra Drink ($zebraTop)", appleTop < zebraTop)
+
+        // Move Zebra Drink up manually back to #1
+        composeRule.onNodeWithTag("reorder_checklist_item_up_p_z").performClick()
+        composeRule.waitForIdle()
+        val zebraTopAfterMove = composeRule.onNodeWithTag("reorder_checklist_row_p_z").fetchSemanticsNode().boundsInRoot.top
+        val appleTopAfterMove = composeRule.onNodeWithTag("reorder_checklist_row_p_a").fetchSemanticsNode().boundsInRoot.top
+        org.junit.Assert.assertTrue("Zebra Drink should move back above Apple Fizz", zebraTopAfterMove < appleTopAfterMove)
+
+        composeRule.onNodeWithTag("confirm_save_checklist_order_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reorder_checklist_items_dialog").assertDoesNotExist()
+    }
 }
 
 

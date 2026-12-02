@@ -118,23 +118,30 @@ class TaskRepository(
         val uid = requireUid()
         val id = task.id.ifBlank { UUID.randomUUID().toString() }
         val now = System.currentTimeMillis()
-        val payload = hashMapOf<String, Any?>(
-            "title" to task.title.trim(),
+        val safeCreatedAt = if (task.id.isBlank() || task.createdAt <= 0L) now else task.createdAt
+        val payload = hashMapOf<String, Any>(
+            "title" to task.title.trim().ifBlank { "Shop Task" }.take(200),
             "description" to task.description.trim(),
-            "category" to task.category.ifBlank { "Restock" },
+            "category" to task.category.trim().ifBlank { "Restock" }.take(100),
             "areaId" to task.areaId,
             "priority" to task.priority,
             "isCompleted" to task.isCompleted,
             "isDeleted" to task.isDeleted,
-            "dueDateMillis" to task.dueDateMillis,
-            "reminderTimeMillis" to task.reminderTimeMillis,
             "repeatRule" to task.repeatRule,
             "mediaUris" to task.mediaUris,
-            "createdAt" to if (task.id.isBlank()) now else task.createdAt,
+            "createdAt" to safeCreatedAt,
             "updatedAt" to now,
             "userId" to uid
-        )
-        tasksCol(uid).document(id).set(payload).await()
+        ).apply {
+            task.dueDateMillis?.let { put("dueDateMillis", it) }
+            task.reminderTimeMillis?.let { put("reminderTimeMillis", it) }
+        }
+        try {
+            tasksCol(uid).document(id).set(payload).await()
+        } catch (t: Throwable) {
+            FirestoreError.logFirestoreError(t, OperationType.WRITE, "users/$uid/tasks/$id")
+            throw t
+        }
         id
     }
 
@@ -146,20 +153,34 @@ class TaskRepository(
 
     suspend fun deleteTask(taskId: String, permanent: Boolean = false): Result<Unit> = runCatching {
         val uid = requireUid()
-        if (permanent) {
-            tasksCol(uid).document(taskId).delete().await()
-        } else {
-            tasksCol(uid).document(taskId).update(
-                mapOf("isDeleted" to true, "updatedAt" to System.currentTimeMillis())
-            ).await()
+        try {
+            if (permanent) {
+                tasksCol(uid).document(taskId).delete().await()
+            } else {
+                tasksCol(uid).document(taskId).update(
+                    mapOf("isDeleted" to true, "updatedAt" to System.currentTimeMillis())
+                ).await()
+            }
+        } catch (t: Throwable) {
+            FirestoreError.logFirestoreError(
+                t,
+                if (permanent) OperationType.DELETE else OperationType.UPDATE,
+                "users/$uid/tasks/$taskId"
+            )
+            throw t
         }
     }
 
     suspend fun restoreTask(taskId: String): Result<Unit> = runCatching {
         val uid = requireUid()
-        tasksCol(uid).document(taskId).update(
-            mapOf("isDeleted" to false, "updatedAt" to System.currentTimeMillis())
-        ).await()
+        try {
+            tasksCol(uid).document(taskId).update(
+                mapOf("isDeleted" to false, "updatedAt" to System.currentTimeMillis())
+            ).await()
+        } catch (t: Throwable) {
+            FirestoreError.logFirestoreError(t, OperationType.UPDATE, "users/$uid/tasks/$taskId")
+            throw t
+        }
     }
 
     // --- SHOP ZONES / AREAS ---
@@ -188,7 +209,7 @@ class TaskRepository(
         val uid = requireUid()
         val id = area.id.ifBlank { UUID.randomUUID().toString() }
         val payload = mapOf(
-            "name" to area.name.trim(),
+            "name" to area.name.trim().ifBlank { "Shop Zone" }.take(100),
             "iconName" to area.iconName,
             "description" to area.description.trim(),
             "createdAt" to if (area.id.isBlank()) System.currentTimeMillis() else area.createdAt,
@@ -229,9 +250,9 @@ class TaskRepository(
         val uid = requireUid()
         val id = habit.id.ifBlank { UUID.randomUUID().toString() }
         val payload = mapOf(
-            "title" to habit.title.trim(),
+            "title" to habit.title.trim().ifBlank { "Shop Routine" }.take(150),
             "frequency" to habit.frequency,
-            "category" to habit.category.ifBlank { "Opening & Closing" },
+            "category" to habit.category.trim().ifBlank { "Opening & Closing" }.take(100),
             "streakCount" to habit.streakCount.coerceAtLeast(0),
             "completedDates" to habit.completedDates,
             "createdAt" to if (habit.id.isBlank()) System.currentTimeMillis() else habit.createdAt,
@@ -273,11 +294,11 @@ class TaskRepository(
         val id = photo.id.ifBlank { UUID.randomUUID().toString() }
         val now = System.currentTimeMillis()
         val payload = mapOf(
-            "title" to photo.title.trim().ifBlank { "Shop Photo" },
+            "title" to photo.title.trim().ifBlank { "Shop Photo" }.take(200),
             "partyName" to photo.partyName.trim(),
             "price" to photo.price.trim(),
             "purchase" to photo.purchase.trim(),
-            "category" to photo.category.trim().ifBlank { "Display Shelves" },
+            "category" to photo.category.trim().ifBlank { "Display Shelves" }.take(100),
             "tags" to photo.tags.trim(),
             "notes" to photo.notes.trim(),
             "piecesLeft" to photo.piecesLeft.trim(),
@@ -307,11 +328,11 @@ class TaskRepository(
                 val id = photo.id.ifBlank { UUID.randomUUID().toString() }
                 val ts = baseTime + savedCount
                 val payload = mapOf(
-                    "title" to photo.title.trim().ifBlank { "Shop Photo" },
+                    "title" to photo.title.trim().ifBlank { "Shop Photo" }.take(200),
                     "partyName" to photo.partyName.trim(),
                     "price" to photo.price.trim(),
                     "purchase" to photo.purchase.trim(),
-                    "category" to photo.category.trim().ifBlank { "Display Shelves" },
+                    "category" to photo.category.trim().ifBlank { "Display Shelves" }.take(100),
                     "tags" to photo.tags.trim(),
                     "notes" to photo.notes.trim(),
                     "piecesLeft" to photo.piecesLeft.trim(),
@@ -341,7 +362,7 @@ class TaskRepository(
 
     suspend fun renamePhotoCategory(oldName: String, newName: String): Result<Unit> = runCatching {
         val uid = requireUid()
-        val trimmedNew = newName.trim()
+        val trimmedNew = newName.trim().take(100)
         require(trimmedNew.isNotEmpty()) { "Category name cannot be empty" }
         val matching = photosCol(uid).whereEqualTo("category", oldName).get().await()
         val batch = firestore.batch()
@@ -379,12 +400,12 @@ class TaskRepository(
         val id = item.id.ifBlank { UUID.randomUUID().toString() }
         val now = System.currentTimeMillis()
         val payload = mapOf(
-            "title" to item.title.trim().ifBlank { if (item.imageBase64.isNotBlank()) "Photo Note" else "" },
+            "title" to item.title.trim().ifBlank { if (item.imageBase64.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
             "partyName" to item.partyName.trim(),
             "price" to item.price.trim(),
             "purchase" to item.purchase.trim(),
             "quantity" to item.quantity.trim(),
-            "category" to item.category.trim().ifBlank { "General Stock" },
+            "category" to item.category.trim().ifBlank { "General Stock" }.take(100),
             "tags" to item.tags.trim(),
             "notes" to item.notes.trim(),
             "piecesLeft" to item.piecesLeft.trim(),
@@ -415,12 +436,12 @@ class TaskRepository(
                 val id = item.id.ifBlank { UUID.randomUUID().toString() }
                 val ts = baseTime + savedCount
                 val payload = mapOf(
-                    "title" to item.title.trim().ifBlank { "Photo Note" },
+                    "title" to item.title.trim().ifBlank { "Photo Note" }.take(200),
                     "partyName" to item.partyName.trim(),
                     "price" to item.price.trim(),
                     "purchase" to item.purchase.trim(),
                     "quantity" to item.quantity.trim(),
-                    "category" to item.category.trim().ifBlank { "General Stock" },
+                    "category" to item.category.trim().ifBlank { "General Stock" }.take(100),
                     "tags" to item.tags.trim(),
                     "notes" to item.notes.trim(),
                     "piecesLeft" to item.piecesLeft.trim(),
@@ -462,6 +483,23 @@ class TaskRepository(
         ).await()
     }
 
+    suspend fun reorderPersonalChecklistItems(orderedItemIds: List<String>): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleanedIds = orderedItemIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanedIds.isEmpty()) return@runCatching
+        val now = System.currentTimeMillis()
+        cleanedIds.withIndex().chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { (idx, id) ->
+                batch.update(
+                    checklistItemsCol(uid).document(id),
+                    mapOf("orderIndex" to idx + 1, "updatedAt" to now)
+                )
+            }
+            batch.commit().await()
+        }
+    }
+
     fun observeChecklistCategories(): Flow<List<ChecklistCategory>> = callbackFlow {
         val uid = auth.currentUser?.uid
         if (uid == null) {
@@ -485,7 +523,7 @@ class TaskRepository(
 
     suspend fun upsertChecklistCategory(category: ChecklistCategory): Result<String> = runCatching {
         val uid = requireUid()
-        val trimmed = category.name.trim()
+        val trimmed = category.name.trim().take(100)
         require(trimmed.isNotEmpty()) { "Category name cannot be empty" }
         val id = category.id.ifBlank { categoryKey(trimmed) }
         val payload = mapOf(
@@ -511,7 +549,7 @@ class TaskRepository(
     ): Result<Unit> = runCatching {
         val uid = requireUid()
         val trimmedOld = oldName.trim()
-        val trimmedNew = newName.trim()
+        val trimmedNew = newName.trim().take(100)
         require(trimmedNew.isNotEmpty()) { "Category name cannot be empty" }
 
         val allItemsSnap = checklistItemsCol(uid).get().await()
@@ -575,7 +613,7 @@ class TaskRepository(
         moveItemsTo: String? = null
     ): Result<Unit> = runCatching {
         val uid = requireUid()
-        val trimmed = categoryName.trim()
+        val trimmed = categoryName.trim().take(100)
         require(trimmed.isNotEmpty()) { "Category name cannot be empty" }
 
         val allItemsSnap = checklistItemsCol(uid).get().await()
@@ -584,7 +622,7 @@ class TaskRepository(
                 doc.getBoolean("isDeleted") != true
         }
         val now = System.currentTimeMillis()
-        val targetCategory = moveItemsTo?.trim()?.takeIf { it.isNotEmpty() }
+        val targetCategory = moveItemsTo?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
 
         matchingItems.chunked(350).forEach { chunk ->
             val batch = firestore.batch()
@@ -627,7 +665,7 @@ class TaskRepository(
     suspend fun reorderPersonalCategories(orderedNames: List<String>): Result<Unit> = runCatching {
         val uid = requireUid()
         val cleaned = orderedNames
-            .map { it.trim() }
+            .map { it.trim().take(100) }
             .filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }
         if (cleaned.isEmpty()) return@runCatching
@@ -728,7 +766,7 @@ class TaskRepository(
         val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
         val code = "SHOP-" + UUID.randomUUID().toString().take(6).uppercase()
         val now = System.currentTimeMillis()
-        val cleanTitle = title.trim().ifBlank { "Shared Shop List" }
+        val cleanTitle = title.trim().ifBlank { "Shared Shop List" }.take(120)
         val payload = mapOf(
             "shareCode" to code,
             "title" to cleanTitle,
@@ -755,13 +793,14 @@ class TaskRepository(
         val code = shareCode.trim().uppercase()
         require(code.isNotBlank()) { "Share code cannot be blank" }
         val now = System.currentTimeMillis()
+        val safeTitle = title.trim().ifBlank { "Shop Stock Checklist" }.take(120)
         val pointerRef = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID)
         val existingSnap = pointerRef.get().await()
         if (existingSnap.exists()) {
             pointerRef.update(
                 mapOf(
                     "activeShareCode" to code,
-                    "title" to title.trim().ifBlank { "Shop Stock Checklist" },
+                    "title" to safeTitle,
                     "isPublicEditable" to isPublicEditable,
                     "updatedAt" to now
                 )
@@ -770,7 +809,7 @@ class TaskRepository(
             val payload = mapOf(
                 "shareCode" to PUBLIC_DEFAULT_BOARD_ID,
                 "activeShareCode" to code,
-                "title" to title.trim().ifBlank { "Shop Stock Checklist" },
+                "title" to safeTitle,
                 "ownerId" to user.uid,
                 "ownerName" to (user.displayName ?: "Shop Owner"),
                 "memberIds" to listOf(user.uid),
@@ -809,9 +848,9 @@ class TaskRepository(
         val uidSlug = user.uid.replace(Regex("[^A-Za-z0-9]"), "").take(6).uppercase().ifBlank { "PUBLIC" }
         val code = "SHOP-$uidSlug"
         val now = System.currentTimeMillis()
-        val cleanTitle = title.trim().ifBlank { "Shop Stock Checklist" }
+        val cleanTitle = title.trim().ifBlank { "Shop Stock Checklist" }.take(120)
         val activeItems = items.filter { !it.isDeleted }
-        val categories = (activeItems.map { it.category.trim() }.filter { it.isNotBlank() } +
+        val categories = (activeItems.map { it.category.trim().take(100) }.filter { it.isNotBlank() } +
             listOf("Beverages", "Dairy & Cold", "Snacks", "Supplies")).distinct()
 
         val boardRef = sharedChecklistsCol().document(code)
@@ -849,12 +888,12 @@ class TaskRepository(
                     batch.set(
                         itemRef,
                         mapOf(
-                            "title" to item.title.trim().ifBlank { if (item.imageBase64.isNotBlank()) "Photo Note" else "Stock Item" },
+                            "title" to item.title.trim().ifBlank { if (item.imageBase64.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
                             "partyName" to item.partyName.trim(),
                             "price" to item.price.trim(),
                             "purchase" to item.purchase.trim(),
                             "quantity" to item.quantity.trim(),
-                            "category" to item.category.trim().ifBlank { "General Stock" },
+                            "category" to item.category.trim().ifBlank { "General Stock" }.take(100),
                             "tags" to item.tags.trim(),
                             "notes" to item.notes.trim(),
                             "piecesLeft" to item.piecesLeft.trim(),
@@ -864,6 +903,7 @@ class TaskRepository(
                             ),
                             "isChecked" to item.isChecked,
                             "imageBase64" to item.imageBase64,
+                            "orderIndex" to item.orderIndex,
                             "addedByUid" to user.uid,
                             "addedByName" to (user.displayName ?: "Shop Owner"),
                             "createdAt" to item.createdAt,
@@ -906,18 +946,52 @@ class TaskRepository(
         board
     }
 
+    private suspend fun resolveTargetBoardCode(rawCode: String): String {
+        val code = rawCode.trim().uppercase()
+        require(code.isNotBlank()) { "Share board code cannot be blank" }
+        if (code != PUBLIC_DEFAULT_BOARD_ID) return code
+        val pointerSnap = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID).get().await()
+        val activeCode = pointerSnap.getString("activeShareCode")?.trim()?.uppercase().orEmpty()
+        if (activeCode.isBlank()) {
+            throw NoSuchElementException("No public live board has been published yet")
+        }
+        return activeCode
+    }
+
+    private suspend fun ensureBoardMembershipForWrite(boardRef: com.google.firebase.firestore.DocumentReference, uid: String) {
+        val snap = boardRef.get().await()
+        if (!snap.exists()) {
+            throw NoSuchElementException("Shared checklist '${boardRef.id}' not found")
+        }
+        val ownerId = snap.getString("ownerId").orEmpty()
+        val members = (snap.get("memberIds") as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
+        if (ownerId == uid || uid in members) return
+        val isPublicEditable = snap.getBoolean("isPublicEditable") != false
+        if (!isPublicEditable) {
+            throw IllegalStateException("Only board members can add items to this restricted board")
+        }
+        boardRef.update(
+            mapOf(
+                "memberIds" to FieldValue.arrayUnion(uid),
+                "updatedAt" to System.currentTimeMillis()
+            )
+        ).await()
+    }
+
     suspend fun upsertSharedItem(shareCode: String, item: SharedChecklistItem): Result<String> = runCatching {
         val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
-        val code = shareCode.trim().uppercase()
+        val code = resolveTargetBoardCode(shareCode)
         val id = item.id.ifBlank { UUID.randomUUID().toString() }
         val now = System.currentTimeMillis()
+        val boardRef = sharedChecklistsCol().document(code)
+        ensureBoardMembershipForWrite(boardRef, user.uid)
         val payload = mapOf(
-            "title" to item.title.trim().ifBlank { if (item.imageBase64.isNotBlank()) "Photo Note" else "" },
+            "title" to item.title.trim().ifBlank { if (item.imageBase64.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
             "partyName" to item.partyName.trim(),
             "price" to item.price.trim(),
             "purchase" to item.purchase.trim(),
             "quantity" to item.quantity.trim(),
-            "category" to item.category.trim().ifBlank { "Supplies" },
+            "category" to item.category.trim().ifBlank { "Supplies" }.take(100),
             "tags" to item.tags.trim(),
             "notes" to item.notes.trim(),
             "piecesLeft" to item.piecesLeft.trim(),
@@ -927,23 +1001,24 @@ class TaskRepository(
             ),
             "isChecked" to item.isChecked,
             "imageBase64" to item.imageBase64,
+            "orderIndex" to item.orderIndex,
             "addedByUid" to (item.addedByUid.ifBlank { user.uid }),
             "addedByName" to (item.addedByName.ifBlank { user.displayName ?: "Staff" }),
             "createdAt" to if (item.id.isBlank()) now else item.createdAt,
             "updatedAt" to now
         )
-        val boardRef = sharedChecklistsCol().document(code)
         boardRef.collection("items").document(id).set(payload).await()
-        boardRef.update("updatedAt", now).await()
+        runCatching { boardRef.update("updatedAt", now).await() }
         id
     }
 
     suspend fun addSharedPhotoNotes(shareCode: String, items: List<SharedChecklistItem>): Result<Int> = runCatching {
         val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
-        val code = shareCode.trim().uppercase()
+        val code = resolveTargetBoardCode(shareCode)
         if (items.isEmpty()) return@runCatching 0
         val baseTime = System.currentTimeMillis()
         val boardRef = sharedChecklistsCol().document(code)
+        ensureBoardMembershipForWrite(boardRef, user.uid)
         var savedCount = 0
         items.chunked(5).forEach { chunk ->
             val batch = firestore.batch()
@@ -951,12 +1026,12 @@ class TaskRepository(
                 val id = item.id.ifBlank { UUID.randomUUID().toString() }
                 val ts = baseTime + savedCount
                 val payload = mapOf(
-                    "title" to item.title.trim().ifBlank { "Photo Note" },
+                    "title" to item.title.trim().ifBlank { "Photo Note" }.take(200),
                     "partyName" to item.partyName.trim(),
                     "price" to item.price.trim(),
                     "purchase" to item.purchase.trim(),
                     "quantity" to item.quantity.trim(),
-                    "category" to item.category.trim().ifBlank { "Supplies" },
+                    "category" to item.category.trim().ifBlank { "Supplies" }.take(100),
                     "tags" to item.tags.trim(),
                     "notes" to item.notes.trim(),
                     "piecesLeft" to item.piecesLeft.trim(),
@@ -966,6 +1041,7 @@ class TaskRepository(
                     ),
                     "isChecked" to item.isChecked,
                     "imageBase64" to item.imageBase64,
+                    "orderIndex" to item.orderIndex,
                     "addedByUid" to user.uid,
                     "addedByName" to (user.displayName ?: "Shop Owner"),
                     "createdAt" to ts,
@@ -977,7 +1053,7 @@ class TaskRepository(
             batch.commit().await()
         }
         val distinctCategories = items
-            .map { it.category.trim().ifBlank { "Supplies" } }
+            .map { it.category.trim().ifBlank { "Supplies" }.take(100) }
             .distinctBy { it.lowercase() }
         val boardUpdates = mutableMapOf<String, Any>(
             "updatedAt" to baseTime + savedCount
@@ -985,7 +1061,7 @@ class TaskRepository(
         if (distinctCategories.isNotEmpty()) {
             boardUpdates["categories"] = FieldValue.arrayUnion(*distinctCategories.toTypedArray())
         }
-        boardRef.update(boardUpdates).await()
+        runCatching { boardRef.update(boardUpdates).await() }
         savedCount
     }
 
@@ -1022,6 +1098,27 @@ class TaskRepository(
         sharedChecklistsCol().document(code).collection("items").document(itemId).delete().await()
     }
 
+    suspend fun reorderSharedChecklistItems(shareCode: String, orderedItemIds: List<String>): Result<Unit> = runCatching {
+        val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
+        val code = resolveTargetBoardCode(shareCode)
+        val cleanedIds = orderedItemIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanedIds.isEmpty()) return@runCatching
+        val boardRef = sharedChecklistsCol().document(code)
+        ensureBoardMembershipForWrite(boardRef, user.uid)
+        val now = System.currentTimeMillis()
+        cleanedIds.withIndex().chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { (idx, id) ->
+                batch.update(
+                    boardRef.collection("items").document(id),
+                    mapOf("orderIndex" to idx + 1, "updatedAt" to now)
+                )
+            }
+            batch.commit().await()
+        }
+        runCatching { boardRef.update("updatedAt", now).await() }
+    }
+
     suspend fun renameSharedCategory(
         shareCode: String,
         oldName: String,
@@ -1030,7 +1127,7 @@ class TaskRepository(
         requireUid()
         val code = shareCode.trim().uppercase()
         val trimmedOld = oldName.trim()
-        val trimmedNew = newName.trim()
+        val trimmedNew = newName.trim().take(100)
         require(trimmedNew.isNotEmpty()) { "Category name cannot be empty" }
         val boardRef = sharedChecklistsCol().document(code)
         val boardSnap = boardRef.get().await()
@@ -1521,7 +1618,7 @@ class TaskRepository(
 
     suspend fun upsertBillCategory(category: BillCategory): Result<String> = runCatching {
         val uid = requireUid()
-        val trimmed = category.name.trim()
+        val trimmed = category.name.trim().take(100)
         require(trimmed.isNotEmpty()) { "Category name cannot be empty" }
         val id = category.id.ifBlank { categoryKey(trimmed) }
         val payload = mapOf(
@@ -1574,7 +1671,7 @@ class TaskRepository(
     ): Result<Unit> = runCatching {
         val uid = requireUid()
         val trimmedOld = oldName.trim()
-        val trimmedNew = newName.trim()
+        val trimmedNew = newName.trim().take(100)
         require(trimmedNew.isNotEmpty()) { "Category name cannot be empty" }
 
         val allBillsSnap = billsCol(uid).get().await()
@@ -1714,7 +1811,7 @@ class TaskRepository(
     suspend fun reorderBillCategories(orderedNames: List<String>): Result<Unit> = runCatching {
         val uid = requireUid()
         val cleaned = orderedNames
-            .map { it.trim() }
+            .map { it.trim().take(100) }
             .filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }
         if (cleaned.isEmpty()) return@runCatching
