@@ -96,6 +96,7 @@ input[type="text"] {
 }
 .board-switcher-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
@@ -112,7 +113,7 @@ input[type="text"] {
   flex-shrink: 0;
 }
 .board-select {
-  flex: 1;
+  flex: 1 1 200px;
   min-width: 0;
   padding: 7px 10px;
   border: 1px solid #cbd5e1;
@@ -122,6 +123,9 @@ input[type="text"] {
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
+}
+.board-sort-select {
+  flex-shrink: 0;
 }
 .board-select:focus {
   outline: 2px solid #1a3878;
@@ -160,6 +164,12 @@ input[type="text"] {
 .density-btn.active {
   background: #1a3878;
   color: #fff;
+}
+.album-sort-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .cat-sort-select {
   border: 1px solid #d0d7e5;
@@ -544,6 +554,36 @@ input[type="text"] {
   align-items: center;
   justify-content: center;
 }
+.photo-count-badge {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  pointer-events: none;
+}
+.lb-thumbs {
+  display: flex;
+  gap: 6px;
+  padding: 8px 16px 0;
+  overflow-x: auto;
+}
+.lb-thumb {
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.lb-thumb.active {
+  border-color: #1a3878;
+}
 .photo-lightbox-stage img {
   transition: transform 0.15s ease;
   transform-origin: center center;
@@ -895,6 +935,11 @@ input[type="text"] {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+.edit-modal-footer .btn-outline {
+  color: #1a3878;
+  border-color: #cbd5e1;
+  background: #f8fafc;
 }
 .cat-header-actions {
   display: inline-flex;

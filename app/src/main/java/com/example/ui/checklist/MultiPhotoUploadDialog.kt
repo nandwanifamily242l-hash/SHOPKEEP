@@ -71,11 +71,13 @@ fun MultiPhotoUploadDialog(
     initialCategory: String,
     showQuantityField: Boolean = true,
     showProfitPercentageField: Boolean = false,
+    allowSeparateEntriesToggle: Boolean = false,
     onAddMoreClick: () -> Unit,
     onRemovePhoto: (String) -> Unit,
     onSaveAll: (baseTitle: String, quantity: String, category: String, notes: String) -> Unit = { _, _, _, _ -> },
     onDismiss: () -> Unit,
     onSaveMetadata: ((ImageMetadataDraft) -> Unit)? = null,
+    onSaveMetadataWithMode: ((ImageMetadataDraft, saveAsSingleEntry: Boolean) -> Unit)? = null,
     onUpdatePhoto: ((photoId: String, updatedBase64: String) -> Unit)? = null
 ) {
     var baseTitle by remember { mutableStateOf("") }
@@ -92,6 +94,7 @@ fun MultiPhotoUploadDialog(
     var piecesLeftDate by remember { mutableStateOf("") }
     var piecesLeftHistory by remember { mutableStateOf<List<PiecesLeftEntry>>(emptyList()) }
     var editingPhotoTarget by remember { mutableStateOf<DraftMultiPhoto?>(null) }
+    var saveAsSingleEntry by remember(allowSeparateEntriesToggle) { mutableStateOf(true) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -110,12 +113,13 @@ fun MultiPhotoUploadDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    photos.chunked(3).forEach { rowPhotos ->
+                    photos.chunked(3).forEachIndexed { rowIdx, rowPhotos ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            rowPhotos.forEach { photo ->
+                            rowPhotos.forEachIndexed { colIdx, photo ->
+                                val photoNum = rowIdx * 3 + colIdx + 1
                                 val bmp: Bitmap? = remember(photo.base64) {
                                     ImageUtils.decodeBitmapFromBase64(photo.base64)
                                 }
@@ -136,10 +140,26 @@ fun MultiPhotoUploadDialog(
                                     if (bmp != null) {
                                         Image(
                                             bitmap = bmp.asImageBitmap(),
-                                            contentDescription = photo.displayName.ifBlank { "Selected photo" },
+                                            contentDescription = photo.displayName.ifBlank { "Selected photo $photoNum" },
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
                                         )
+                                    }
+                                    if (photos.size > 1) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = Color.Black.copy(alpha = 0.65f),
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(4.dp)
+                                        ) {
+                                            Text(
+                                                text = if (photoNum == 1 && saveAsSingleEntry) "Cover" else "$photoNum",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
                                     }
                                     Surface(
                                         shape = CircleShape,
@@ -187,12 +207,47 @@ fun MultiPhotoUploadDialog(
                             }
                         }
                     }
-                    if (onUpdatePhoto != null && photos.isNotEmpty()) {
-                        Text(
-                            text = "Tap any photo above to crop, rotate, or mark up before saving.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (photos.isNotEmpty()) {
+                        val hintText = when {
+                            photos.size > 1 && saveAsSingleEntry ->
+                                "All ${photos.size} photos will be saved inside 1 product. Tap any photo to crop or edit."
+                            onUpdatePhoto != null ->
+                                "Tap any photo above to crop, rotate, or mark up before saving."
+                            else -> ""
+                        }
+                        if (hintText.isNotBlank()) {
+                            Text(
+                                text = hintText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (photos.size > 1 && saveAsSingleEntry) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                fontWeight = if (photos.size > 1 && saveAsSingleEntry) FontWeight.Medium else FontWeight.Normal
+                            )
+                        }
+                    }
+                    if (allowSeparateEntriesToggle && photos.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = saveAsSingleEntry,
+                                onClick = { saveAsSingleEntry = true },
+                                label = { Text("1 Product (${photos.size} photos)") },
+                                modifier = Modifier.testTag("multi_photo_mode_single")
+                            )
+                            FilterChip(
+                                selected = !saveAsSingleEntry,
+                                onClick = { saveAsSingleEntry = false },
+                                label = { Text("Separate (${photos.size} items)") },
+                                modifier = Modifier.testTag("multi_photo_mode_separate")
+                            )
+                        }
                     }
                 }
 
@@ -231,7 +286,11 @@ fun MultiPhotoUploadDialog(
                     notes = notes,
                     onNotesChange = { notes = it },
                     availableCategories = availableCategories,
-                    nameLabel = "1. Name (optional, blank keeps photo names)",
+                    nameLabel = if (saveAsSingleEntry) {
+                        "1. Product Name (optional)"
+                    } else {
+                        "1. Name (optional, blank keeps photo names)"
+                    },
                     quantity = quantity,
                     onQuantityChange = if (showQuantityField) {
                         { quantity = it }
@@ -286,16 +345,21 @@ fun MultiPhotoUploadDialog(
                         piecesLeftDate = snapDate,
                         piecesLeftHistory = finalizedHistory
                     )
-                    if (onSaveMetadata != null) {
-                        onSaveMetadata(draft)
-                    } else {
-                        onSaveAll(baseTitle, quantity, resolvedCategory, notes)
+                    when {
+                        onSaveMetadataWithMode != null -> onSaveMetadataWithMode(draft, saveAsSingleEntry)
+                        onSaveMetadata != null -> onSaveMetadata(draft)
+                        else -> onSaveAll(baseTitle, quantity, resolvedCategory, notes)
                     }
                 },
                 enabled = photos.isNotEmpty(),
                 modifier = Modifier.testTag("confirm_save_multi_photos_button")
             ) {
-                Text("Save All (${photos.size})")
+                val saveLabel = when {
+                    photos.size <= 1 -> "Save Product"
+                    saveAsSingleEntry -> "Save Product (${photos.size} photos)"
+                    else -> "Save All (${photos.size})"
+                }
+                Text(saveLabel)
             }
         },
         dismissButton = {

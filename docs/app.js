@@ -61,6 +61,7 @@ const boardMeta = document.getElementById("boardMeta");
 const boardSwitcherCard = document.getElementById("boardSwitcherCard");
 const boardSwitcherBar = document.getElementById("boardSwitcherBar");
 const boardSelect = document.getElementById("boardSelect");
+const boardSortSelect = document.getElementById("boardSortSelect");
 const categoriesContainer = document.getElementById("categoriesContainer");
 const categoryFilterBar = document.getElementById("categoryFilterBar");
 const viewCategoriesBtn = document.getElementById("viewCategoriesBtn");
@@ -68,6 +69,7 @@ const viewAllGridBtn = document.getElementById("viewAllGridBtn");
 const densityStandardBtn = document.getElementById("densityStandardBtn");
 const densityCompactBtn = document.getElementById("densityCompactBtn");
 const categorySortSelect = document.getElementById("categorySortSelect");
+const sortAlbumsBtn = document.getElementById("sortAlbumsBtn");
 const itemSortSelect = document.getElementById("itemSortSelect");
 const reorderItemsModal = document.getElementById("reorderItemsModal");
 const reorderModalTitle = document.getElementById("reorderModalTitle");
@@ -75,6 +77,12 @@ const closeReorderModalBtn = document.getElementById("closeReorderModalBtn");
 const cancelReorderBtn = document.getElementById("cancelReorderBtn");
 const saveReorderBtn = document.getElementById("saveReorderBtn");
 const reorderItemsListEl = document.getElementById("reorderItemsList");
+const reorderAlbumsModal = document.getElementById("reorderAlbumsModal");
+const reorderAlbumsHint = document.getElementById("reorderAlbumsHint");
+const closeReorderAlbumsBtn = document.getElementById("closeReorderAlbumsBtn");
+const cancelReorderAlbumsBtn = document.getElementById("cancelReorderAlbumsBtn");
+const saveReorderAlbumsBtn = document.getElementById("saveReorderAlbumsBtn");
+const reorderAlbumsListEl = document.getElementById("reorderAlbumsList");
 const addItemForm = document.getElementById("addItemForm");
 const itemPhotoInput = document.getElementById("itemPhotoInput");
 const attachPhotoBtn = document.getElementById("attachPhotoBtn");
@@ -141,10 +149,14 @@ let editingPhotoChanged = false;
 let viewMode = "categories"; // "categories" | "all-grid"
 let gridDensity = "standard"; // "standard" | "compact"
 let selectedCategoryFilter = "ALL";
+let boardSortMode = loadBoardSortMode();
 let categorySortMode = loadCategorySortMode();
 let itemSortMode = loadItemSortMode();
+let customAlbumOrder = [];
 let reorderCategoryName = "";
 let reorderDraftItems = [];
+let reorderDraftAlbums = [];
+let reorderAlbumsGroupedMap = new Map();
 let userSelectedBoardManually = false;
 let publicDirectoryBoards = [];
 let ownedBoards = [];
@@ -303,8 +315,14 @@ function buildBoardOptionsList() {
   localKnownBoards.forEach((b, idx) => addEntry(b.shareCode, b.title, 1000 + idx));
 
   return Array.from(byCode.values()).sort((a, b) => {
+    if (boardSortMode === "asc") {
+      return compareCategoriesNatural(a.title, b.title);
+    }
+    if (boardSortMode === "desc") {
+      return compareCategoriesNatural(b.title, a.title);
+    }
     if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
-    return a.title.localeCompare(b.title);
+    return compareCategoriesNatural(a.title, b.title);
   });
 }
 
@@ -355,19 +373,67 @@ if (boardSelect) {
   });
 }
 
-function loadCategorySortMode() {
+function loadBoardSortMode() {
   try {
-    const saved = window.localStorage.getItem("shopkeep_cat_sort_v1");
-    if (["asc", "desc", "count", "pending", "board"].includes(saved)) return saved;
+    const saved = window.localStorage.getItem("shopkeep_board_sort_v1");
+    if (["board", "asc", "desc"].includes(saved)) return saved;
   } catch {
     // Ignore storage errors
   }
-  return "asc";
+  return "board";
+}
+
+function saveBoardSortMode(mode) {
+  try {
+    window.localStorage.setItem("shopkeep_board_sort_v1", mode);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadCategorySortMode() {
+  try {
+    const saved = window.localStorage.getItem("shopkeep_cat_sort_v1");
+    if (["board", "asc", "desc", "count", "pending", "custom"].includes(saved)) return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return "board";
 }
 
 function saveCategorySortMode(mode) {
   try {
     window.localStorage.setItem("shopkeep_cat_sort_v1", mode);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function customAlbumStorageKey(code) {
+  const clean = normalizeShareCode(code);
+  return clean ? `shopkeep_custom_album_order_v1_${clean}` : "";
+}
+
+function loadCustomAlbumOrder(code) {
+  const key = customAlbumStorageKey(code);
+  if (!key) return [];
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.map((x) => String(x || "").trim()).filter(Boolean)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomAlbumOrder(code, orderedNames) {
+  const key = customAlbumStorageKey(code);
+  if (!key) return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(orderedNames));
   } catch {
     // Ignore storage errors
   }
@@ -391,10 +457,19 @@ function saveItemSortMode(mode) {
   }
 }
 
+if (boardSortSelect) {
+  boardSortSelect.value = boardSortMode;
+  boardSortSelect.addEventListener("change", () => {
+    boardSortMode = boardSortSelect.value || "board";
+    saveBoardSortMode(boardSortMode);
+    renderBoardSwitcher();
+  });
+}
+
 if (categorySortSelect) {
   categorySortSelect.value = categorySortMode;
   categorySortSelect.addEventListener("change", () => {
-    categorySortMode = categorySortSelect.value || "asc";
+    categorySortMode = categorySortSelect.value || "board";
     saveCategorySortMode(categorySortMode);
     if (hasItemsLoadedForBoard) renderItems(latestItemsList);
   });
@@ -492,12 +567,15 @@ function sortCategoryItems(list, mode = itemSortMode) {
   }
 }
 
-function sortCategoryNames(catNames, groupedMap) {
+function sortCategoryNames(catNames, groupedMap, modeOverride = categorySortMode) {
   const boardCategories = Array.isArray(currentBoardData?.categories)
     ? currentBoardData.categories.map((c) => String(c || "").trim().toLowerCase())
     : [];
+  const customCategories = Array.isArray(customAlbumOrder)
+    ? customAlbumOrder.map((c) => String(c || "").trim().toLowerCase())
+    : [];
   const list = [...catNames];
-  switch (categorySortMode) {
+  switch (modeOverride) {
     case "desc":
       return list.sort((a, b) => compareCategoriesNatural(b, a));
     case "count":
@@ -511,6 +589,19 @@ function sortCategoryNames(catNames, groupedMap) {
         const pendB = (groupedMap.get(b) || []).filter((it) => !isItemChecked(it)).length;
         const diff = pendB - pendA;
         return diff !== 0 ? diff : compareCategoriesNatural(a, b);
+      });
+    case "custom":
+      return list.sort((a, b) => {
+        const keyA = a.trim().toLowerCase();
+        const keyB = b.trim().toLowerCase();
+        const idxA = customCategories.indexOf(keyA);
+        const idxB = customCategories.indexOf(keyB);
+        const boardA = boardCategories.indexOf(keyA);
+        const boardB = boardCategories.indexOf(keyB);
+        const rankA = idxA >= 0 ? idxA : (boardA >= 0 ? 10000 + boardA : 999999);
+        const rankB = idxB >= 0 ? idxB : (boardB >= 0 ? 10000 + boardB : 999999);
+        if (rankA !== rankB) return rankA - rankB;
+        return compareCategoriesNatural(a, b);
       });
     case "board":
       return list.sort((a, b) => {
@@ -544,7 +635,10 @@ function toMillis(val) {
 function hasPhoto(item) {
   const b64 = (item.imageBase64 || "").trim();
   const url = (item.imageUrl || "").trim();
-  return b64.length > 0 || url.length > 0;
+  const extras = Array.isArray(item.extraImagesBase64)
+    ? item.extraImagesBase64.some((x) => String(x || "").trim().length > 0)
+    : false;
+  return b64.length > 0 || url.length > 0 || extras;
 }
 
 function resolvePhotoSrc(item) {
@@ -553,6 +647,48 @@ function resolvePhotoSrc(item) {
     return rawB64.startsWith("data:") ? rawB64 : `data:image/jpeg;base64,${rawB64}`;
   }
   return (item.imageUrl || "").trim();
+}
+
+function resolveAllPhotoSrcs(item) {
+  const list = [];
+  const primary = resolvePhotoSrc(item);
+  if (primary) list.push(primary);
+  if (Array.isArray(item?.extraImagesBase64)) {
+    item.extraImagesBase64.forEach((raw) => {
+      const clean = String(raw || "").trim();
+      if (clean) {
+        list.push(clean.startsWith("data:") || clean.startsWith("http://") || clean.startsWith("https://")
+          ? clean
+          : `data:image/jpeg;base64,${clean}`);
+      }
+    });
+  }
+  return list;
+}
+
+function renderLightboxThumbs(srcs) {
+  const container = document.getElementById("lightboxThumbs");
+  if (!container) return;
+  container.innerHTML = "";
+  if (!Array.isArray(srcs) || srcs.length <= 1) {
+    container.classList.add("hidden");
+    return;
+  }
+  container.classList.remove("hidden");
+  srcs.forEach((srcUrl, idx) => {
+    const thumb = document.createElement("img");
+    thumb.src = srcUrl;
+    thumb.alt = `Photo ${idx + 1}`;
+    thumb.className = `lb-thumb${idx === 0 ? " active" : ""}`;
+    thumb.addEventListener("click", () => {
+      setLightboxScale(1);
+      if (lightboxImg) lightboxImg.src = srcUrl;
+      container.querySelectorAll(".lb-thumb").forEach((el, elIdx) => {
+        el.classList.toggle("active", elIdx === idx);
+      });
+    });
+    container.appendChild(thumb);
+  });
 }
 
 function canToggleChecklist() {
@@ -815,8 +951,9 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
 
     const thumbWrap = document.createElement("div");
     thumbWrap.className = "photo-note-thumb-wrap";
+    const allSrcs = resolveAllPhotoSrcs(item);
     const img = document.createElement("img");
-    img.src = resolvePhotoSrc(item);
+    img.src = allSrcs[0] || resolvePhotoSrc(item);
     img.alt = item.title || "Photo Note";
     img.loading = "lazy";
     img.style.cursor = "pointer";
@@ -824,6 +961,7 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
       if (photoLightbox && lightboxImg && lightboxTitle) {
         setLightboxScale(1);
         lightboxImg.src = img.src;
+        renderLightboxThumbs(allSrcs);
         lightboxTitle.textContent = item.title || "Photo Note";
         const renderItemLightboxFields = (targetItem) => {
           if (!lightboxFields) return;
@@ -919,6 +1057,13 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
       }
     });
     thumbWrap.appendChild(circleBtn);
+
+    if (allSrcs.length > 1) {
+      const countBadge = document.createElement("span");
+      countBadge.className = "photo-count-badge";
+      countBadge.textContent = `${allSrcs.length} photos`;
+      thumbWrap.appendChild(countBadge);
+    }
 
     if (showCategoryBadge && item.category) {
       const badge = document.createElement("span");
@@ -1158,6 +1303,10 @@ function renderItems(snapOrArray) {
   categoriesContainer.innerHTML = "";
   const sortedCats = sortCategoryNames(Array.from(grouped.keys()), grouped);
   renderCategoryFilterChips(sortedCats);
+  if (sortAlbumsBtn) {
+    sortAlbumsBtn.disabled = sortedCats.length < 2;
+    sortAlbumsBtn.onclick = () => openReorderAlbumsModal(grouped, sortedCats);
+  }
 
   if (sortedCats.length === 0) {
     categoriesContainer.innerHTML = '<p class="subtitle">No items on this checklist yet.</p>';
@@ -1168,7 +1317,22 @@ function renderItems(snapOrArray) {
     const rawVisible = selectedCategoryFilter === "ALL"
       ? allItems
       : (grouped.get(selectedCategoryFilter) || []);
-    const visibleItems = sortCategoryItems(rawVisible, itemSortMode);
+    let visibleItems = sortCategoryItems(rawVisible, itemSortMode);
+    if (selectedCategoryFilter === "ALL" && itemSortMode === "saved") {
+      const albumRank = new Map(sortedCats.map((c, idx) => [c, idx]));
+      const itemOrderInAlbum = new Map();
+      sortedCats.forEach((cat) => {
+        sortCategoryItems(grouped.get(cat) || [], "saved").forEach((it, idx) => {
+          itemOrderInAlbum.set(it.id, idx);
+        });
+      });
+      visibleItems = [...rawVisible].sort((a, b) => {
+        const ra = albumRank.get(a.category) ?? 999999;
+        const rb = albumRank.get(b.category) ?? 999999;
+        if (ra !== rb) return ra - rb;
+        return (itemOrderInAlbum.get(a.id) ?? 0) - (itemOrderInAlbum.get(b.id) ?? 0);
+      });
+    }
 
     const unmarkedPhotos = visibleItems.filter((it) => hasPhoto(it) && !isItemChecked(it));
     const markedPhotos = visibleItems
@@ -1350,6 +1514,7 @@ async function openBoard(rawCode) {
   activeCode = code;
   latestItemsList = [];
   hasItemsLoadedForBoard = false;
+  customAlbumOrder = loadCustomAlbumOrder(code);
   if (codeInput) codeInput.value = code;
   renderBoardSwitcher();
 
@@ -1597,10 +1762,12 @@ function closeLightbox() {
   if (photoLightbox) photoLightbox.classList.add("hidden");
 }
 
-function openLightboxPreview({ src, title, fields = [], showMarkButton = false, historyItem = null }) {
+function openLightboxPreview({ src, srcs = null, title, fields = [], showMarkButton = false, historyItem = null }) {
   if (!photoLightbox || !lightboxImg || !lightboxTitle) return;
   setLightboxScale(1);
-  lightboxImg.src = src;
+  const resolvedList = Array.isArray(srcs) && srcs.length > 0 ? srcs : (src ? [src] : []);
+  lightboxImg.src = resolvedList[0] || src;
+  renderLightboxThumbs(resolvedList);
   lightboxTitle.textContent = title || "Photo Preview";
   if (lightboxFields) {
     lightboxFields.innerHTML = "";
@@ -1894,34 +2061,30 @@ addItemForm.addEventListener("submit", async (e) => {
     : [];
   try {
     if (draftPhotos.length > 0) {
-      for (let i = 0; i < draftPhotos.length; i++) {
-        const id = crypto.randomUUID ? crypto.randomUUID() : `item_${baseTime}_${i}_${Math.random().toString(36).slice(2, 8)}`;
-        const fallbackTitle = (draftPhotos[i].name || "").trim() || (draftPhotos.length === 1 ? "Photo Note" : `Photo Note ${i + 1}`);
-        const resolvedTitle = (rawTitle
-          ? (draftPhotos.length === 1 ? rawTitle : `${rawTitle} ${i + 1}`)
-          : fallbackTitle
-        ).trim().slice(0, 200) || "Photo Note";
-        await setDoc(doc(db, "shared_checklists", activeCode, "items", id), {
-          title: resolvedTitle,
-          partyName,
-          price,
-          purchase,
-          quantity,
-          category,
-          tags,
-          notes,
-          piecesLeft,
-          piecesLeftDate,
-          piecesLeftHistory: initialHistory,
-          isChecked: false,
-          imageBase64: draftPhotos[i].base64,
-          orderIndex: maxExistingOrder > 0 ? maxExistingOrder + 1 + i : 0,
-          addedByUid: currentUser ? currentUser.uid : "public",
-          addedByName: currentUser ? (currentUser.displayName || "Collaborator") : "Public Visitor",
-          createdAt: baseTime + i,
-          updatedAt: baseTime + i
-        });
-      }
+      const id = crypto.randomUUID ? crypto.randomUUID() : `item_${baseTime}_${Math.random().toString(36).slice(2, 8)}`;
+      const fallbackTitle = (draftPhotos[0].name || "").trim() || "Photo Note";
+      const resolvedTitle = (rawTitle || fallbackTitle).trim().slice(0, 200) || "Photo Note";
+      await setDoc(doc(db, "shared_checklists", activeCode, "items", id), {
+        title: resolvedTitle,
+        partyName,
+        price,
+        purchase,
+        quantity,
+        category,
+        tags,
+        notes,
+        piecesLeft,
+        piecesLeftDate,
+        piecesLeftHistory: initialHistory,
+        isChecked: false,
+        imageBase64: draftPhotos[0].base64,
+        extraImagesBase64: draftPhotos.slice(1).map((p) => p.base64),
+        orderIndex: maxExistingOrder > 0 ? maxExistingOrder + 1 : 0,
+        addedByUid: currentUser ? currentUser.uid : "public",
+        addedByName: currentUser ? (currentUser.displayName || "Collaborator") : "Public Visitor",
+        createdAt: baseTime,
+        updatedAt: baseTime
+      });
     } else {
       const id = crypto.randomUUID ? crypto.randomUUID() : `item_${baseTime}_${Math.random().toString(36).slice(2, 8)}`;
       await setDoc(doc(db, "shared_checklists", activeCode, "items", id), {
@@ -2412,7 +2575,11 @@ function buildSharedBillCard(bill) {
     rail.className = "bill-articles-rail";
 
     articles.forEach((art, idx) => {
-      const artSrc = resolveBillPhotoSrc(art.imageBase64);
+      const artSrcs = [
+        resolveBillPhotoSrc(art.imageBase64),
+        ...(Array.isArray(art.extraImagesBase64) ? art.extraImagesBase64.map(resolveBillPhotoSrc) : [])
+      ].filter(Boolean);
+      const artSrc = artSrcs[0] || "";
       const profit = resolveDisplayProfitPercentage(art.profitPercentage, art.price, art.purchase);
       const chip = document.createElement("button");
       chip.type = "button";
@@ -2431,7 +2598,8 @@ function buildSharedBillCard(bill) {
 
       const artTitle = document.createElement("span");
       artTitle.className = "bill-article-title";
-      artTitle.textContent = art.title || `Article ${idx + 1}`;
+      const countSuffix = artSrcs.length > 1 ? ` (${artSrcs.length} photos)` : "";
+      artTitle.textContent = `${art.title || `Article ${idx + 1}`}${countSuffix}`;
       info.appendChild(artTitle);
 
       const subParts = [];
@@ -2465,6 +2633,7 @@ function buildSharedBillCard(bill) {
         if (!artSrc) return;
         openLightboxPreview({
           src: artSrc,
+          srcs: artSrcs,
           title: art.title || `Article ${idx + 1}`,
           fields: [
             ["1. Name", art.title || ""],
@@ -2855,6 +3024,174 @@ if (saveReorderBtn) {
     } finally {
       saveReorderBtn.disabled = false;
     }
+  });
+}
+
+function closeReorderAlbumsModal() {
+  reorderDraftAlbums = [];
+  reorderAlbumsGroupedMap = new Map();
+  if (reorderAlbumsListEl) reorderAlbumsListEl.innerHTML = "";
+  if (reorderAlbumsModal) reorderAlbumsModal.classList.add("hidden");
+}
+
+function renderReorderAlbumRows() {
+  if (!reorderAlbumsListEl) return;
+  reorderAlbumsListEl.innerHTML = "";
+  reorderDraftAlbums.forEach((catName, idx) => {
+    const catItems = reorderAlbumsGroupedMap.get(catName) || [];
+    const pendingCount = catItems.filter((it) => !isItemChecked(it)).length;
+    const photoItem = catItems.find(hasPhoto);
+
+    const row = document.createElement("div");
+    row.className = "reorder-item-row";
+
+    const badge = document.createElement("span");
+    badge.className = "reorder-index-badge";
+    badge.textContent = String(idx + 1);
+    row.appendChild(badge);
+
+    if (photoItem) {
+      const thumbSrc = resolveAllPhotoSrcs(photoItem)[0] || resolvePhotoSrc(photoItem);
+      if (thumbSrc) {
+        const img = document.createElement("img");
+        img.className = "reorder-thumb";
+        img.src = thumbSrc;
+        img.alt = catName;
+        row.appendChild(img);
+      }
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "reorder-item-meta";
+    const titleEl = document.createElement("div");
+    titleEl.className = "reorder-item-title";
+    titleEl.textContent = catName;
+    meta.appendChild(titleEl);
+
+    const subEl = document.createElement("div");
+    subEl.className = "reorder-item-sub";
+    const photoCount = catItems.filter(hasPhoto).length;
+    subEl.textContent = `${pendingCount} pending • ${catItems.length} items (${photoCount} photos)`;
+    meta.appendChild(subEl);
+    row.appendChild(meta);
+
+    const arrows = document.createElement("div");
+    arrows.className = "reorder-arrows";
+
+    const upBtn = document.createElement("button");
+    upBtn.type = "button";
+    upBtn.className = "btn-mini";
+    upBtn.textContent = "↑";
+    upBtn.title = "Move album up";
+    upBtn.disabled = idx === 0;
+    upBtn.addEventListener("click", () => {
+      if (idx === 0) return;
+      const moved = reorderDraftAlbums.splice(idx, 1)[0];
+      reorderDraftAlbums.splice(idx - 1, 0, moved);
+      renderReorderAlbumRows();
+    });
+
+    const downBtn = document.createElement("button");
+    downBtn.type = "button";
+    downBtn.className = "btn-mini";
+    downBtn.textContent = "↓";
+    downBtn.title = "Move album down";
+    downBtn.disabled = idx === reorderDraftAlbums.length - 1;
+    downBtn.addEventListener("click", () => {
+      if (idx >= reorderDraftAlbums.length - 1) return;
+      const moved = reorderDraftAlbums.splice(idx, 1)[0];
+      reorderDraftAlbums.splice(idx + 1, 0, moved);
+      renderReorderAlbumRows();
+    });
+
+    arrows.appendChild(upBtn);
+    arrows.appendChild(downBtn);
+    row.appendChild(arrows);
+    reorderAlbumsListEl.appendChild(row);
+  });
+}
+
+function openReorderAlbumsModal(groupedMap, currentSortedCats) {
+  if (!reorderAlbumsModal || !currentSortedCats || currentSortedCats.length === 0) return;
+  reorderAlbumsGroupedMap = new Map(groupedMap);
+  reorderDraftAlbums = [...currentSortedCats];
+  if (reorderAlbumsHint) {
+    reorderAlbumsHint.textContent = canManageStock()
+      ? "Drag order with ↑ / ↓ or quick sort. Saving updates this board's album order for everyone."
+      : "Use quick sort or ↑ / ↓ to arrange checklist albums in your browser.";
+  }
+  if (saveReorderAlbumsBtn) {
+    saveReorderAlbumsBtn.textContent = canManageStock() ? "Save Album Order" : "Apply Album Order";
+  }
+  renderReorderAlbumRows();
+  reorderAlbumsModal.classList.remove("hidden");
+}
+
+if (reorderAlbumsModal) {
+  reorderAlbumsModal.querySelectorAll("[data-album-quicksort]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.getAttribute("data-album-quicksort") || "asc";
+      reorderDraftAlbums = sortCategoryNames(reorderDraftAlbums, reorderAlbumsGroupedMap, mode);
+      renderReorderAlbumRows();
+    });
+  });
+  reorderAlbumsModal.addEventListener("click", (e) => {
+    if (e.target === reorderAlbumsModal) closeReorderAlbumsModal();
+  });
+}
+if (closeReorderAlbumsBtn) closeReorderAlbumsBtn.addEventListener("click", closeReorderAlbumsModal);
+if (cancelReorderAlbumsBtn) cancelReorderAlbumsBtn.addEventListener("click", closeReorderAlbumsModal);
+
+if (saveReorderAlbumsBtn) {
+  saveReorderAlbumsBtn.addEventListener("click", async () => {
+    if (!activeCode || reorderDraftAlbums.length === 0) return;
+    const orderedAlbums = [...reorderDraftAlbums];
+    customAlbumOrder = orderedAlbums;
+    saveCustomAlbumOrder(activeCode, orderedAlbums);
+
+    if (canManageStock()) {
+      const existingBoardCats = Array.isArray(currentBoardData?.categories)
+        ? currentBoardData.categories.map((c) => String(c || "").trim()).filter(Boolean)
+        : [];
+      const seenLower = new Set(orderedAlbums.map((c) => c.toLowerCase()));
+      const mergedCategories = [...orderedAlbums];
+      existingBoardCats.forEach((c) => {
+        if (!seenLower.has(c.toLowerCase())) {
+          seenLower.add(c.toLowerCase());
+          mergedCategories.push(c);
+        }
+      });
+
+      saveReorderAlbumsBtn.disabled = true;
+      try {
+        const now = Date.now();
+        await updateDoc(doc(db, "shared_checklists", activeCode), {
+          categories: mergedCategories,
+          updatedAt: now
+        });
+        if (currentBoardData) {
+          currentBoardData = { ...currentBoardData, categories: mergedCategories, updatedAt: now };
+        }
+        categorySortMode = "board";
+        saveCategorySortMode("board");
+        if (categorySortSelect) categorySortSelect.value = "board";
+        selectedCategoryFilter = "ALL";
+        if (hasItemsLoadedForBoard) renderItems(latestItemsList);
+        closeReorderAlbumsModal();
+      } catch (err) {
+        alert("Could not save album order: " + (err?.message || "Permission denied"));
+      } finally {
+        saveReorderAlbumsBtn.disabled = false;
+      }
+      return;
+    }
+
+    categorySortMode = "custom";
+    saveCategorySortMode("custom");
+    if (categorySortSelect) categorySortSelect.value = "custom";
+    selectedCategoryFilter = "ALL";
+    if (hasItemsLoadedForBoard) renderItems(latestItemsList);
+    closeReorderAlbumsModal();
   });
 }
 

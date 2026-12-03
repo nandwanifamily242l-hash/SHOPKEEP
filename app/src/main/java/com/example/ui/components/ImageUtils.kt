@@ -257,7 +257,12 @@ object ImageUtils {
         return cm
     }
 
-    fun encodeToBase64(bitmap: Bitmap, maxWidth: Int = 960, quality: Int = 78): String {
+    fun encodeToBase64(
+        bitmap: Bitmap,
+        maxWidth: Int = 960,
+        quality: Int = 78,
+        maxRawBytes: Int = 450_000
+    ): String {
         val scaled = if (bitmap.width > maxWidth || bitmap.height > maxWidth) {
             val scale = maxWidth.toFloat() / maxOf(bitmap.width, bitmap.height).toFloat()
             Bitmap.createScaledBitmap(
@@ -275,11 +280,52 @@ object ImageUtils {
             out.reset()
             scaled.compress(Bitmap.CompressFormat.JPEG, currentQuality, out)
             currentQuality -= 10
-        } while (out.size() > 450_000 && currentQuality >= 35)
+        } while (out.size() > maxRawBytes && currentQuality >= 25)
         if (scaled !== bitmap && !scaled.isRecycled) {
             scaled.recycle()
         }
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
+    fun splitProductPhotos(photos: List<String>): Pair<String, List<String>> {
+        val clean = photos.map { it.trim() }.filter { it.isNotBlank() }
+        return (clean.firstOrNull().orEmpty()) to clean.drop(1)
+    }
+
+    fun fitPhotosForFirestoreBudget(
+        photos: List<String>,
+        maxTotalBase64Chars: Int = 720_000
+    ): List<String> {
+        val clean = photos.map { it.trim() }.filter { it.isNotBlank() }
+        if (clean.isEmpty()) return emptyList()
+        if (clean.sumOf { it.length } <= maxTotalBase64Chars) return clean
+
+        val perPhotoRawBytes = (((maxTotalBase64Chars.toDouble() * 0.72) / clean.size).toInt())
+            .coerceAtLeast(14_000)
+        val targetWidth = when {
+            clean.size <= 3 -> 640
+            clean.size <= 6 -> 520
+            else -> 420
+        }
+        return clean.map { b64 ->
+            if (b64.length * 3 / 4 <= perPhotoRawBytes) {
+                b64
+            } else {
+                val decoded = decodeBitmapFromBase64(b64, maxDimension = targetWidth)
+                if (decoded != null) {
+                    val reencoded = encodeToBase64(
+                        bitmap = decoded,
+                        maxWidth = targetWidth,
+                        quality = 68,
+                        maxRawBytes = perPhotoRawBytes
+                    )
+                    if (!decoded.isRecycled) decoded.recycle()
+                    reencoded.ifBlank { b64 }
+                } else {
+                    b64
+                }
+            }
+        }
     }
 
     fun saveBitmapToCacheFile(context: Context, bitmap: Bitmap, prefix: String = "shopkeep_edit"): Uri {

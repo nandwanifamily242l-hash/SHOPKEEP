@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.CropRotate
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -50,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -76,9 +79,11 @@ import com.example.data.model.finalizePiecesLeftHistory
 import com.example.data.model.latestPiecesSnapshot
 import com.example.data.model.resolvePiecesLeftHistory
 import com.example.ui.ai.ShopAiAssistantDialog
+import com.example.ui.checklist.ChecklistPhotoNotePreviewDialog
 import com.example.ui.checklist.DraftMultiPhoto
 import com.example.ui.checklist.ImageMetadataFormFields
 import com.example.ui.checklist.MultiPhotoUploadDialog
+import com.example.ui.checklist.ProductPhotosEditorSection
 import com.example.ui.checklist.SmartPhotoSourceDialog
 import com.example.ui.checklist.UploadedPhotoLibraryBrowser
 import com.example.ui.checklist.buildCompactPhotoSubtitle
@@ -104,10 +109,13 @@ fun PhotosScreen(
     var selectedCategoryFilter by remember { mutableStateOf("All") }
     var showUploadedLibraryMode by remember { mutableStateOf(false) }
     var pendingEditorBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var editorPhotoIndex by remember { mutableIntStateOf(0) }
     var pendingSinglePhotoTitle by remember { mutableStateOf("") }
     var editingExistingPhoto by remember { mutableStateOf<AreaPhoto?>(null) }
+    var previewingAreaPhotoId by remember { mutableStateOf<String?>(null) }
+    var appendingToAreaPhoto by remember { mutableStateOf<AreaPhoto?>(null) }
     var showMetadataDialog by remember { mutableStateOf(false) }
-    var draftBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var draftPhotosList by remember { mutableStateOf<List<String>>(emptyList()) }
     var draftMultiPhotos by remember { mutableStateOf<List<DraftMultiPhoto>>(emptyList()) }
     var isPreparingPhotos by remember { mutableStateOf(false) }
     var showSmartPhotoSourceDialog by remember { mutableStateOf(false) }
@@ -143,13 +151,73 @@ fun PhotosScreen(
         UploadedPhotoLibrary.deduplicateEntries(uploadedLibraryEntries).size
     }
 
+    fun appendPhotosToAreaPhoto(target: AreaPhoto, newBase64s: List<String>) {
+        val cleanNew = newBase64s.filter { it.isNotBlank() }
+        if (cleanNew.isEmpty()) return
+        val merged = target.allImagesBase64() + cleanNew
+        val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(merged)
+        viewModel.savePhoto(
+            id = target.id,
+            title = target.title,
+            category = target.category,
+            notes = target.notes,
+            imageUri = target.imageUri,
+            imageBase64 = primaryImg,
+            mediaType = target.mediaType,
+            partyName = target.partyName,
+            price = target.price,
+            purchase = target.purchase,
+            tags = target.tags,
+            piecesLeft = target.piecesLeft,
+            piecesLeftDate = target.piecesLeftDate,
+            piecesLeftHistory = target.piecesLeftHistory,
+            extraImagesBase64 = extraImgs
+        )
+    }
+
     fun handleAreaPhotoUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
+        val appendTarget = appendingToAreaPhoto
+        if (appendTarget != null) {
+            appendingToAreaPhoto = null
+            scope.launch {
+                isPreparingPhotos = true
+                val encodedList = withContext(Dispatchers.IO) {
+                    uris.mapNotNull { uri ->
+                        val bmp = ImageUtils.decodeBitmapFromUri(context, uri, maxDimension = 1024)
+                        bmp?.let { ImageUtils.encodeToBase64(it, maxWidth = 840, quality = 76).takeIf(String::isNotBlank) }
+                    }
+                }
+                isPreparingPhotos = false
+                if (encodedList.isNotEmpty()) {
+                    appendPhotosToAreaPhoto(appendTarget, encodedList)
+                }
+            }
+            return
+        }
+        if (showMetadataDialog) {
+            scope.launch {
+                isPreparingPhotos = true
+                val encodedList = withContext(Dispatchers.IO) {
+                    uris.mapNotNull { uri ->
+                        val bmp = ImageUtils.decodeBitmapFromUri(context, uri, maxDimension = 1024)
+                        bmp?.let { ImageUtils.encodeToBase64(it, maxWidth = 840, quality = 76).takeIf(String::isNotBlank) }
+                    }
+                }
+                isPreparingPhotos = false
+                if (encodedList.isNotEmpty()) {
+                    draftPhotosList = draftPhotosList + encodedList
+                }
+            }
+            return
+        }
         if (uris.size == 1 && draftMultiPhotos.isEmpty()) {
             val uri = uris.first()
             val bmp = ImageUtils.decodeBitmapFromUri(context, uri)
             if (bmp != null) {
                 editingExistingPhoto = null
+                editorPhotoIndex = 0
+                draftPhotosList = emptyList()
                 pendingSinglePhotoTitle = DeviceAlbumBrowser.queryDisplayName(context, uri)
                 pendingEditorBitmap = bmp
             }
@@ -228,6 +296,7 @@ fun PhotosScreen(
             if (!showUploadedLibraryMode) {
                 FloatingActionButton(
                     onClick = {
+                        appendingToAreaPhoto = null
                         viewModel.loadAllBoardsForPhotoLibrary(force = false)
                         showSmartPhotoSourceDialog = true
                     },
@@ -405,6 +474,9 @@ fun PhotosScreen(
                         val decodedBitmap = remember(photo.imageBase64) {
                             ImageUtils.decodeBitmapFromBase64(photo.imageBase64)
                         }
+                        val totalPhotoCount = remember(photo.imageBase64, photo.extraImagesBase64) {
+                            photo.allImagesBase64().size
+                        }
                         Card(
                             shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -413,19 +485,53 @@ fun PhotosScreen(
                         ) {
                             Column {
                                 if (decodedBitmap != null) {
-                                    Image(
-                                        bitmap = decodedBitmap.asImageBitmap(),
-                                        contentDescription = photo.title,
-                                        contentScale = ContentScale.Crop,
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(132.dp)
                                             .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
-                                            .clickable {
-                                                editingExistingPhoto = photo
-                                                pendingEditorBitmap = decodedBitmap
+                                    ) {
+                                        Image(
+                                            bitmap = decodedBitmap.asImageBitmap(),
+                                            contentDescription = photo.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clickable {
+                                                    previewingAreaPhotoId = photo.id
+                                                }
+                                                .testTag("area_photo_image_${photo.id}")
+                                        )
+                                        if (totalPhotoCount > 1) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = Color.Black.copy(alpha = 0.68f),
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(6.dp)
+                                                    .testTag("area_photo_count_badge_${photo.id}")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Collections,
+                                                        contentDescription = "$totalPhotoCount photos",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                    Text(
+                                                        text = "$totalPhotoCount",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color.White
+                                                    )
+                                                }
                                             }
-                                    )
+                                        }
+                                    }
                                 }
                                 Column(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -467,53 +573,70 @@ fun PhotosScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.End
                                     ) {
+                                        IconButton(
+                                            onClick = {
+                                                appendingToAreaPhoto = photo
+                                                viewModel.loadAllBoardsForPhotoLibrary(force = false)
+                                                showSmartPhotoSourceDialog = true
+                                            },
+                                            modifier = Modifier.size(32.dp).testTag("add_more_photo_${photo.id}")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.AddAPhoto,
+                                                contentDescription = "Add more photos",
+                                                modifier = Modifier.size(17.dp),
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                         if (decodedBitmap != null) {
                                             IconButton(
                                                 onClick = {
                                                     editingExistingPhoto = photo
-                                                    draftBitmap = decodedBitmap
+                                                    draftPhotosList = photo.allImagesBase64()
                                                     showMetadataDialog = true
                                                 },
-                                                modifier = Modifier.size(34.dp).testTag("edit_photo_metadata_${photo.id}")
+                                                modifier = Modifier.size(32.dp).testTag("edit_photo_metadata_${photo.id}")
                                             ) {
                                                 Icon(
                                                     Icons.Rounded.Edit,
                                                     contentDescription = "Edit photo details",
-                                                    modifier = Modifier.size(18.dp)
+                                                    modifier = Modifier.size(17.dp)
                                                 )
                                             }
                                             IconButton(
                                                 onClick = {
                                                     editingExistingPhoto = photo
+                                                    draftPhotosList = photo.allImagesBase64()
+                                                    editorPhotoIndex = 0
                                                     pendingEditorBitmap = decodedBitmap
                                                 },
-                                                modifier = Modifier.size(34.dp).testTag("edit_photo_${photo.id}")
+                                                modifier = Modifier.size(32.dp).testTag("edit_photo_${photo.id}")
                                             ) {
                                                 Icon(
                                                     Icons.Rounded.CropRotate,
                                                     contentDescription = "Crop and edit photo",
-                                                    modifier = Modifier.size(18.dp)
+                                                    modifier = Modifier.size(17.dp)
                                                 )
                                             }
                                             IconButton(
                                                 onClick = { aiPhotoBitmap = decodedBitmap },
-                                                modifier = Modifier.size(34.dp).testTag("ai_scan_photo_${photo.id}")
+                                                modifier = Modifier.size(32.dp).testTag("ai_scan_photo_${photo.id}")
                                             ) {
                                                 Icon(
                                                     Icons.Rounded.AutoAwesome,
                                                     contentDescription = "Scan photo with AI",
-                                                    modifier = Modifier.size(18.dp)
+                                                    modifier = Modifier.size(17.dp)
                                                 )
                                             }
                                         }
                                         IconButton(
                                             onClick = { viewModel.deletePhoto(photo.id) },
-                                            modifier = Modifier.size(34.dp)
+                                            modifier = Modifier.size(32.dp).testTag("delete_photo_${photo.id}")
                                         ) {
                                             Icon(
                                                 Icons.Rounded.Delete,
                                                 contentDescription = "Delete photo",
-                                                modifier = Modifier.size(18.dp)
+                                                modifier = Modifier.size(17.dp)
                                             )
                                         }
                                     }
@@ -527,19 +650,109 @@ fun PhotosScreen(
         }
     }
 
+    previewingAreaPhotoId?.let { previewId ->
+        val photo = uiState.photos.firstOrNull { it.id == previewId }
+        if (photo == null) {
+            previewingAreaPhotoId = null
+        } else {
+            val previewBmp = remember(photo.imageBase64) {
+                ImageUtils.decodeBitmapFromBase64(photo.imageBase64)
+            }
+            if (previewBmp != null) {
+                ChecklistPhotoNotePreviewDialog(
+                    title = photo.title,
+                    quantity = "",
+                    notes = photo.notes,
+                    isSelected = false,
+                    bitmap = previewBmp,
+                    extraImagesBase64 = photo.extraImagesBase64,
+                    onToggleSelect = {},
+                    onOpenEditor = {
+                        editingExistingPhoto = photo
+                        draftPhotosList = photo.allImagesBase64()
+                        editorPhotoIndex = 0
+                        pendingEditorBitmap = previewBmp
+                        previewingAreaPhotoId = null
+                    },
+                    onOpenEditorAtIndex = { idx, bmp ->
+                        editingExistingPhoto = photo
+                        draftPhotosList = photo.allImagesBase64()
+                        editorPhotoIndex = idx
+                        pendingEditorBitmap = bmp
+                        previewingAreaPhotoId = null
+                    },
+                    onEditDetails = {
+                        editingExistingPhoto = photo
+                        draftPhotosList = photo.allImagesBase64()
+                        showMetadataDialog = true
+                        previewingAreaPhotoId = null
+                    },
+                    onAddMorePhotos = {
+                        appendingToAreaPhoto = photo
+                        viewModel.loadAllBoardsForPhotoLibrary(force = false)
+                        showSmartPhotoSourceDialog = true
+                    },
+                    showSelectionToggle = false,
+                    onDismiss = { previewingAreaPhotoId = null },
+                    partyName = photo.partyName,
+                    price = photo.price,
+                    purchase = photo.purchase,
+                    category = photo.category,
+                    tags = photo.tags,
+                    piecesLeft = photo.piecesLeft,
+                    piecesLeftDate = photo.piecesLeftDate,
+                    piecesLeftHistory = resolvePiecesLeftHistory(
+                        photo.piecesLeftHistory,
+                        photo.piecesLeft,
+                        photo.piecesLeftDate
+                    ),
+                    onPiecesLeftHistoryChange = { updatedHistory ->
+                        val (snapPieces, snapDate) = latestPiecesSnapshot(updatedHistory)
+                        viewModel.savePhoto(
+                            id = photo.id,
+                            title = photo.title,
+                            category = photo.category,
+                            notes = photo.notes,
+                            imageUri = photo.imageUri,
+                            imageBase64 = photo.imageBase64,
+                            mediaType = photo.mediaType,
+                            partyName = photo.partyName,
+                            price = photo.price,
+                            purchase = photo.purchase,
+                            tags = photo.tags,
+                            piecesLeft = snapPieces,
+                            piecesLeftDate = snapDate,
+                            piecesLeftHistory = updatedHistory,
+                            extraImagesBase64 = photo.extraImagesBase64
+                        )
+                    }
+                )
+            }
+        }
+    }
+
     pendingEditorBitmap?.let { bmp ->
         ImageEditorDialog(
             sourceBitmap = bmp,
             onDismiss = { pendingEditorBitmap = null },
             onApply = { edited ->
                 pendingEditorBitmap = null
-                draftBitmap = edited
+                val encoded = ImageUtils.encodeToBase64(edited)
+                if (encoded.isNotBlank()) {
+                    if (draftPhotosList.isNotEmpty() && editorPhotoIndex in draftPhotosList.indices) {
+                        val mutable = draftPhotosList.toMutableList()
+                        mutable[editorPhotoIndex] = encoded
+                        draftPhotosList = mutable
+                    } else {
+                        draftPhotosList = listOf(encoded)
+                    }
+                }
                 showMetadataDialog = true
             }
         )
     }
 
-    if (showMetadataDialog && draftBitmap != null) {
+    if (showMetadataDialog && (draftPhotosList.isNotEmpty() || editingExistingPhoto != null)) {
         val existing = editingExistingPhoto
         var title by remember(existing?.id, pendingSinglePhotoTitle) {
             mutableStateOf(existing?.title ?: pendingSinglePhotoTitle)
@@ -567,7 +780,11 @@ fun PhotosScreen(
             )
         }
         AlertDialog(
-            onDismissRequest = { showMetadataDialog = false },
+            onDismissRequest = {
+                showMetadataDialog = false
+                editingExistingPhoto = null
+                draftPhotosList = emptyList()
+            },
             title = { Text(if (existing == null) "Save Edited Photo" else "Update Shop Photo") },
             text = {
                 Column(
@@ -576,6 +793,27 @@ fun PhotosScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    ProductPhotosEditorSection(
+                        photosBase64 = draftPhotosList,
+                        onCropPhotoAt = { idx, bmp ->
+                            editorPhotoIndex = idx
+                            pendingEditorBitmap = bmp
+                            showMetadataDialog = false
+                        },
+                        onRemovePhotoAt = { idx ->
+                            if (idx in draftPhotosList.indices) {
+                                draftPhotosList = draftPhotosList.toMutableList().also { it.removeAt(idx) }
+                            }
+                        },
+                        onAddMorePhotosClick = {
+                            appendingToAreaPhoto = null
+                            viewModel.loadAllBoardsForPhotoLibrary(force = false)
+                            showSmartPhotoSourceDialog = true
+                        },
+                        cropButtonTag = "photo_dialog_crop_button",
+                        addMoreButtonTag = "photo_dialog_add_more_photos_button",
+                        removeButtonTag = "photo_dialog_remove_photo_button"
+                    )
                     ImageMetadataFormFields(
                         name = title,
                         onNameChange = { title = it },
@@ -602,25 +840,15 @@ fun PhotosScreen(
                         nameTestTag = "photo_title_input",
                         categoryTestTag = "photo_category_input"
                     )
-                    OutlinedButton(
-                        onClick = {
-                            pendingEditorBitmap = draftBitmap
-                            showMetadataDialog = false
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.CropRotate, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Re-open Photo Editor")
-                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        val finalBmp = draftBitmap ?: return@Button
-                        val base64 = ImageUtils.encodeToBase64(finalBmp)
-                        val cachedUri = ImageUtils.saveBitmapToCacheFile(context, finalBmp).toString()
+                        val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(draftPhotosList)
+                        val cachedUri = ImageUtils.decodeBitmapFromBase64(primaryImg)
+                            ?.let { ImageUtils.saveBitmapToCacheFile(context, it).toString() }
+                            ?: existing?.imageUri.orEmpty()
                         val finalHistory = finalizePiecesLeftHistory(
                             existingHistory = piecesLeftHistory,
                             legacyPiecesLeft = "",
@@ -635,24 +863,32 @@ fun PhotosScreen(
                             category = category.ifBlank { "Display Shelves" },
                             notes = notes,
                             imageUri = cachedUri,
-                            imageBase64 = base64,
+                            imageBase64 = primaryImg,
                             partyName = partyName,
                             price = price,
                             purchase = purchase,
                             tags = tags,
                             piecesLeft = snapPieces,
                             piecesLeftDate = snapDate,
-                            piecesLeftHistory = finalHistory
+                            piecesLeftHistory = finalHistory,
+                            extraImagesBase64 = extraImgs
                         )
-                        draftBitmap = null
+                        draftPhotosList = emptyList()
                         editingExistingPhoto = null
                         showMetadataDialog = false
                     },
+                    enabled = draftPhotosList.any { it.isNotBlank() },
                     modifier = Modifier.testTag("confirm_save_photo_button")
                 ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { showMetadataDialog = false }) { Text("Cancel") }
+                TextButton(
+                    onClick = {
+                        showMetadataDialog = false
+                        editingExistingPhoto = null
+                        draftPhotosList = emptyList()
+                    }
+                ) { Text("Cancel") }
             }
         )
     }
@@ -744,7 +980,11 @@ fun PhotosScreen(
 
     if (showSmartPhotoSourceDialog) {
         SmartPhotoSourceDialog(
-            title = "Select Shop Photo(s)",
+            title = when {
+                appendingToAreaPhoto != null -> "Add More Photos to ${appendingToAreaPhoto?.title.orEmpty().ifBlank { "Entry" }}"
+                showMetadataDialog -> "Add More Photo(s)"
+                else -> "Select Shop Photo(s)"
+            },
             savedAreaPhotos = uiState.photos,
             uploadedLibraryPhotos = uploadedLibraryEntries,
             isLoadingLibrary = uiState.isLoadingLibrary,
@@ -768,6 +1008,8 @@ fun PhotosScreen(
                 if (uriList.size == picked.size) {
                     handleAreaPhotoUris(uriList)
                 } else {
+                    val appendTarget = appendingToAreaPhoto
+                    appendingToAreaPhoto = null
                     scope.launch {
                         isPreparingPhotos = true
                         val converted = withContext(Dispatchers.IO) {
@@ -790,10 +1032,20 @@ fun PhotosScreen(
                             }
                         }
                         isPreparingPhotos = false
-                        if (converted.size == 1 && draftMultiPhotos.isEmpty()) {
+                        if (appendTarget != null) {
+                            if (converted.isNotEmpty()) {
+                                appendPhotosToAreaPhoto(appendTarget, converted.map { it.base64 })
+                            }
+                        } else if (showMetadataDialog) {
+                            if (converted.isNotEmpty()) {
+                                draftPhotosList = draftPhotosList + converted.map { it.base64 }
+                            }
+                        } else if (converted.size == 1 && draftMultiPhotos.isEmpty()) {
                             val bmp = ImageUtils.decodeBitmapFromBase64(converted.first().base64)
                             if (bmp != null) {
                                 editingExistingPhoto = null
+                                editorPhotoIndex = 0
+                                draftPhotosList = emptyList()
                                 pendingSinglePhotoTitle = converted.first().displayName
                                 pendingEditorBitmap = bmp
                             }
@@ -803,7 +1055,10 @@ fun PhotosScreen(
                     }
                 }
             },
-            onDismiss = { showSmartPhotoSourceDialog = false }
+            onDismiss = {
+                showSmartPhotoSourceDialog = false
+                appendingToAreaPhoto = null
+            }
         )
     }
 }

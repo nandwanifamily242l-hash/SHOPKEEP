@@ -293,6 +293,9 @@ class TaskRepository(
         val uid = requireUid()
         val id = photo.id.ifBlank { UUID.randomUUID().toString() }
         val now = System.currentTimeMillis()
+        val allImgs = photo.allImagesBase64()
+        val primaryImg = allImgs.firstOrNull().orEmpty()
+        val extraImgs = allImgs.drop(1)
         val payload = mapOf(
             "title" to photo.title.trim().ifBlank { "Shop Photo" }.take(200),
             "partyName" to photo.partyName.trim(),
@@ -307,7 +310,8 @@ class TaskRepository(
                 resolvePiecesLeftHistory(photo.piecesLeftHistory, photo.piecesLeft, photo.piecesLeftDate)
             ),
             "imageUri" to photo.imageUri,
-            "imageBase64" to photo.imageBase64,
+            "imageBase64" to primaryImg,
+            "extraImagesBase64" to extraImgs,
             "mediaType" to photo.mediaType,
             "createdAt" to if (photo.id.isBlank()) now else photo.createdAt,
             "updatedAt" to now,
@@ -327,6 +331,9 @@ class TaskRepository(
             chunk.forEach { photo ->
                 val id = photo.id.ifBlank { UUID.randomUUID().toString() }
                 val ts = baseTime + savedCount
+                val allImgs = photo.allImagesBase64()
+                val primaryImg = allImgs.firstOrNull().orEmpty()
+                val extraImgs = allImgs.drop(1)
                 val payload = mapOf(
                     "title" to photo.title.trim().ifBlank { "Shop Photo" }.take(200),
                     "partyName" to photo.partyName.trim(),
@@ -341,7 +348,8 @@ class TaskRepository(
                         resolvePiecesLeftHistory(photo.piecesLeftHistory, photo.piecesLeft, photo.piecesLeftDate)
                     ),
                     "imageUri" to photo.imageUri,
-                    "imageBase64" to photo.imageBase64,
+                    "imageBase64" to primaryImg,
+                    "extraImagesBase64" to extraImgs,
                     "mediaType" to photo.mediaType,
                     "createdAt" to ts,
                     "updatedAt" to ts,
@@ -399,8 +407,11 @@ class TaskRepository(
         val uid = requireUid()
         val id = item.id.ifBlank { UUID.randomUUID().toString() }
         val now = System.currentTimeMillis()
+        val allImgs = item.allImagesBase64()
+        val primaryImg = allImgs.firstOrNull().orEmpty()
+        val extraImgs = allImgs.drop(1)
         val payload = mapOf(
-            "title" to item.title.trim().ifBlank { if (item.imageBase64.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
+            "title" to item.title.trim().ifBlank { if (primaryImg.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
             "partyName" to item.partyName.trim(),
             "price" to item.price.trim(),
             "purchase" to item.purchase.trim(),
@@ -415,7 +426,8 @@ class TaskRepository(
             ),
             "isChecked" to item.isChecked,
             "isDeleted" to item.isDeleted,
-            "imageBase64" to item.imageBase64,
+            "imageBase64" to primaryImg,
+            "extraImagesBase64" to extraImgs,
             "orderIndex" to item.orderIndex,
             "createdAt" to if (item.id.isBlank()) now else item.createdAt,
             "updatedAt" to now,
@@ -435,6 +447,9 @@ class TaskRepository(
             chunk.forEach { item ->
                 val id = item.id.ifBlank { UUID.randomUUID().toString() }
                 val ts = baseTime + savedCount
+                val allImgs = item.allImagesBase64()
+                val primaryImg = allImgs.firstOrNull().orEmpty()
+                val extraImgs = allImgs.drop(1)
                 val payload = mapOf(
                     "title" to item.title.trim().ifBlank { "Photo Note" }.take(200),
                     "partyName" to item.partyName.trim(),
@@ -451,7 +466,8 @@ class TaskRepository(
                     ),
                     "isChecked" to item.isChecked,
                     "isDeleted" to false,
-                    "imageBase64" to item.imageBase64,
+                    "imageBase64" to primaryImg,
+                    "extraImagesBase64" to extraImgs,
                     "orderIndex" to item.orderIndex,
                     "createdAt" to ts,
                     "updatedAt" to ts,
@@ -842,7 +858,8 @@ class TaskRepository(
 
     suspend fun publishPersonalChecklistToPublicBoard(
         items: List<ChecklistItem>,
-        title: String = "Shop Stock Checklist"
+        title: String = "Shop Stock Checklist",
+        orderedCategories: List<String> = emptyList()
     ): Result<String> = runCatching {
         val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
         val uidSlug = user.uid.replace(Regex("[^A-Za-z0-9]"), "").take(6).uppercase().ifBlank { "PUBLIC" }
@@ -850,8 +867,11 @@ class TaskRepository(
         val now = System.currentTimeMillis()
         val cleanTitle = title.trim().ifBlank { "Shop Stock Checklist" }.take(120)
         val activeItems = items.filter { !it.isDeleted }
-        val categories = (activeItems.map { it.category.trim().take(100) }.filter { it.isNotBlank() } +
-            listOf("Beverages", "Dairy & Cold", "Snacks", "Supplies")).distinct()
+        val categories = (
+            orderedCategories.map { it.trim().take(100) }.filter { it.isNotBlank() } +
+                activeItems.map { it.category.trim().take(100) }.filter { it.isNotBlank() } +
+                listOf("Beverages", "Dairy & Cold", "Snacks", "Supplies")
+            ).distinctBy { it.lowercase() }
 
         val boardRef = sharedChecklistsCol().document(code)
         val existingBoard = boardRef.get().await()
@@ -885,10 +905,13 @@ class TaskRepository(
                 chunk.forEach { item ->
                     val itemId = item.id.ifBlank { UUID.randomUUID().toString() }
                     val itemRef = boardRef.collection("items").document(itemId)
+                    val allImgs = item.allImagesBase64()
+                    val primaryImg = allImgs.firstOrNull().orEmpty()
+                    val extraImgs = allImgs.drop(1)
                     batch.set(
                         itemRef,
                         mapOf(
-                            "title" to item.title.trim().ifBlank { if (item.imageBase64.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
+                            "title" to item.title.trim().ifBlank { if (primaryImg.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
                             "partyName" to item.partyName.trim(),
                             "price" to item.price.trim(),
                             "purchase" to item.purchase.trim(),
@@ -902,7 +925,8 @@ class TaskRepository(
                                 resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate)
                             ),
                             "isChecked" to item.isChecked,
-                            "imageBase64" to item.imageBase64,
+                            "imageBase64" to primaryImg,
+                            "extraImagesBase64" to extraImgs,
                             "orderIndex" to item.orderIndex,
                             "addedByUid" to user.uid,
                             "addedByName" to (user.displayName ?: "Shop Owner"),
@@ -985,8 +1009,11 @@ class TaskRepository(
         val now = System.currentTimeMillis()
         val boardRef = sharedChecklistsCol().document(code)
         ensureBoardMembershipForWrite(boardRef, user.uid)
+        val allImgs = item.allImagesBase64()
+        val primaryImg = allImgs.firstOrNull().orEmpty()
+        val extraImgs = allImgs.drop(1)
         val payload = mapOf(
-            "title" to item.title.trim().ifBlank { if (item.imageBase64.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
+            "title" to item.title.trim().ifBlank { if (primaryImg.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
             "partyName" to item.partyName.trim(),
             "price" to item.price.trim(),
             "purchase" to item.purchase.trim(),
@@ -1000,7 +1027,8 @@ class TaskRepository(
                 resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate)
             ),
             "isChecked" to item.isChecked,
-            "imageBase64" to item.imageBase64,
+            "imageBase64" to primaryImg,
+            "extraImagesBase64" to extraImgs,
             "orderIndex" to item.orderIndex,
             "addedByUid" to (item.addedByUid.ifBlank { user.uid }),
             "addedByName" to (item.addedByName.ifBlank { user.displayName ?: "Staff" }),
@@ -1025,6 +1053,9 @@ class TaskRepository(
             chunk.forEach { item ->
                 val id = item.id.ifBlank { UUID.randomUUID().toString() }
                 val ts = baseTime + savedCount
+                val allImgs = item.allImagesBase64()
+                val primaryImg = allImgs.firstOrNull().orEmpty()
+                val extraImgs = allImgs.drop(1)
                 val payload = mapOf(
                     "title" to item.title.trim().ifBlank { "Photo Note" }.take(200),
                     "partyName" to item.partyName.trim(),
@@ -1040,7 +1071,8 @@ class TaskRepository(
                         resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate)
                     ),
                     "isChecked" to item.isChecked,
-                    "imageBase64" to item.imageBase64,
+                    "imageBase64" to primaryImg,
+                    "extraImagesBase64" to extraImgs,
                     "orderIndex" to item.orderIndex,
                     "addedByUid" to user.uid,
                     "addedByName" to (user.displayName ?: "Shop Owner"),
@@ -1459,6 +1491,9 @@ class TaskRepository(
                     article.piecesLeft,
                     article.piecesLeftDate
                 )
+                val allImgs = article.allImagesBase64()
+                val primaryImg = allImgs.firstOrNull().orEmpty()
+                val extraImgs = allImgs.drop(1)
                 val payload = mapOf(
                     "billId" to billId,
                     "title" to cleanTitle,
@@ -1473,7 +1508,8 @@ class TaskRepository(
                     "piecesLeft" to article.piecesLeft.trim(),
                     "piecesLeftDate" to article.piecesLeftDate.trim(),
                     "piecesLeftHistory" to piecesLeftHistoryToMaps(resolvedHist),
-                    "imageBase64" to article.imageBase64,
+                    "imageBase64" to primaryImg,
+                    "extraImagesBase64" to extraImgs,
                     "sortOrder" to article.sortOrder,
                     "isBillPage" to article.isBillPage,
                     "createdAt" to ts,
@@ -1491,6 +1527,8 @@ class TaskRepository(
                         piecesLeft = article.piecesLeft.trim(),
                         piecesLeftDate = article.piecesLeftDate.trim(),
                         piecesLeftHistory = resolvedHist,
+                        imageBase64 = primaryImg,
+                        extraImagesBase64 = extraImgs,
                         category = cleanCat,
                         createdAt = ts,
                         updatedAt = ts,
@@ -1519,6 +1557,9 @@ class TaskRepository(
             article.piecesLeft,
             article.piecesLeftDate
         )
+        val allImgs = article.allImagesBase64()
+        val primaryImg = allImgs.firstOrNull().orEmpty()
+        val extraImgs = allImgs.drop(1)
         val payload = mapOf(
             "billId" to billId,
             "title" to cleanTitle,
@@ -1533,7 +1574,8 @@ class TaskRepository(
             "piecesLeft" to article.piecesLeft.trim(),
             "piecesLeftDate" to article.piecesLeftDate.trim(),
             "piecesLeftHistory" to piecesLeftHistoryToMaps(resolvedHist),
-            "imageBase64" to article.imageBase64,
+            "imageBase64" to primaryImg,
+            "extraImagesBase64" to extraImgs,
             "sortOrder" to article.sortOrder,
             "isBillPage" to article.isBillPage,
             "createdAt" to created,
@@ -1551,6 +1593,8 @@ class TaskRepository(
             piecesLeft = article.piecesLeft.trim(),
             piecesLeftDate = article.piecesLeftDate.trim(),
             piecesLeftHistory = resolvedHist,
+            imageBase64 = primaryImg,
+            extraImagesBase64 = extraImgs,
             category = cleanCat,
             createdAt = created,
             updatedAt = now,
@@ -2095,6 +2139,9 @@ class TaskRepository(
         preparedArticles.chunked(5).forEach { chunk ->
             val batch = firestore.batch()
             chunk.forEach { (artId, art) ->
+                val allImgs = art.allImagesBase64()
+                val primaryImg = allImgs.firstOrNull().orEmpty()
+                val extraImgs = allImgs.drop(1)
                 val payload = mapOf(
                     "ownerId" to user.uid,
                     "allowedEmails" to cleanEmails,
@@ -2113,7 +2160,8 @@ class TaskRepository(
                     "piecesLeftHistory" to piecesLeftHistoryToMaps(
                         resolvePiecesLeftHistory(art.piecesLeftHistory, art.piecesLeft, art.piecesLeftDate)
                     ),
-                    "imageBase64" to art.imageBase64,
+                    "imageBase64" to primaryImg,
+                    "extraImagesBase64" to extraImgs,
                     "sortOrder" to art.sortOrder,
                     "isBillPage" to art.isBillPage,
                     "createdAt" to art.createdAt,

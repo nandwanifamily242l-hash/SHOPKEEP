@@ -56,13 +56,17 @@ data class BillArticlePhoto(
     val piecesLeftDate: String = "",
     val piecesLeftHistory: List<PiecesLeftEntry> = emptyList(),
     val imageBase64: String = "",
+    val extraImagesBase64: List<String> = emptyList(),
     val sortOrder: Int = 0,
     @get:PropertyName("isBillPage") @PropertyName("isBillPage")
     val isBillPage: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val userId: String = ""
-)
+) {
+    fun allImagesBase64(): List<String> =
+        (listOf(imageBase64) + extraImagesBase64).map { it.trim() }.filter { it.isNotBlank() }
+}
 
 fun parseAmountNumber(raw: String): Double? {
     val cleaned = raw.replace(Regex("[^0-9.-]"), "").trim()

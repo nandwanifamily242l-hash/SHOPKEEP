@@ -43,9 +43,13 @@ data class SharedChecklistItem(
     @PropertyName("isChecked")
     val isChecked: Boolean = false,
     val imageBase64: String = "",
+    val extraImagesBase64: List<String> = emptyList(),
     val orderIndex: Int = 0,
     val addedByUid: String = "",
     val addedByName: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
-)
+) {
+    fun allImagesBase64(): List<String> =
+        (listOf(imageBase64) + extraImagesBase64).map { it.trim() }.filter { it.isNotBlank() }
+}

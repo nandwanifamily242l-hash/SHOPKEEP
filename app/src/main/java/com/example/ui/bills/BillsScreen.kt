@@ -117,7 +117,8 @@ import java.util.UUID
 private enum class BillPickTarget {
     DRAFT_BILL_PHOTO,
     DRAFT_BILL_ARTICLES,
-    EXISTING_BILL_ARTICLES
+    EXISTING_BILL_ARTICLES,
+    APPEND_TO_ARTICLE
 }
 
 private enum class BillEditorTarget {
@@ -233,6 +234,8 @@ fun BillsScreen(
     var editorTargetDraftArticleId by remember { mutableStateOf<String?>(null) }
     var editorTargetBill by remember { mutableStateOf<ShopBill?>(null) }
     var editorTargetArticle by remember { mutableStateOf<BillArticlePhoto?>(null) }
+    var editorTargetArticlePhotoIndex by remember { mutableIntStateOf(0) }
+    var appendingToArticlePair by remember { mutableStateOf<Pair<String, BillArticlePhoto>?>(null) }
 
     val activeSharedBundle = uiState.activeSharedBillBundle
     val isViewingShared = activeSharedBundle != null
@@ -398,6 +401,19 @@ fun BillsScreen(
                     )
                 }
                 pendingExistingBillArticleDrafts = pendingExistingBillArticleDrafts + multi
+            }
+            BillPickTarget.APPEND_TO_ARTICLE -> {
+                val target = appendingToArticlePair
+                if (target != null) {
+                    val (billId, baseArt) = target
+                    val latestArt = activeArticlesByBillId[billId]?.firstOrNull { it.id == baseArt.id } ?: baseArt
+                    val merged = latestArt.allImagesBase64() + items.map { it.second }
+                    val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(merged)
+                    val updated = latestArt.copy(imageBase64 = primaryImg, extraImagesBase64 = extraImgs)
+                    viewModel.upsertBillArticle(billId, updated)
+                    viewingArticlePair = billId to updated
+                    appendingToArticlePair = null
+                }
             }
         }
     }
@@ -1407,7 +1423,19 @@ fun BillsScreen(
                 editorTarget = BillEditorTarget.EXISTING_ARTICLE_PHOTO
                 editorTargetBill = uiState.bills.firstOrNull { it.id == billId }
                 editorTargetArticle = latestArticle
+                editorTargetArticlePhotoIndex = 0
                 editorBitmap = bmp
+            },
+            onCropPhotoAtIndex = { idx, bmp ->
+                editorTarget = BillEditorTarget.EXISTING_ARTICLE_PHOTO
+                editorTargetBill = uiState.bills.firstOrNull { it.id == billId }
+                editorTargetArticle = latestArticle
+                editorTargetArticlePhotoIndex = idx
+                editorBitmap = bmp
+            },
+            onAddMorePhotos = {
+                appendingToArticlePair = billId to latestArticle
+                launchPhotoPickerFor(BillPickTarget.APPEND_TO_ARTICLE)
             },
             onSaveUpdated = { updated ->
                 viewModel.upsertBillArticle(billId, updated)
@@ -1457,41 +1485,76 @@ fun BillsScreen(
     val targetBill = pendingExistingBillForArticles
     if (targetBill != null && pendingExistingBillArticleDrafts.isNotEmpty()) {
         MultiPhotoUploadDialog(
-            title = "Add Article Thumbnails to ${targetBill.title.ifBlank { targetBill.category }}",
+            title = "Add Article to ${targetBill.title.ifBlank { targetBill.category }}",
             photos = pendingExistingBillArticleDrafts,
             availableCategories = availableCategories,
             initialCategory = targetBill.category.ifBlank { "Suits" },
             showQuantityField = true,
             showProfitPercentageField = true,
+            allowSeparateEntriesToggle = true,
             onAddMoreClick = { launchPhotoPickerFor(BillPickTarget.EXISTING_BILL_ARTICLES) },
             onRemovePhoto = { id ->
                 pendingExistingBillArticleDrafts = pendingExistingBillArticleDrafts.filterNot { it.id == id }
             },
-            onSaveMetadata = { meta ->
+            onUpdatePhoto = { id, updatedBase64 ->
+                pendingExistingBillArticleDrafts = pendingExistingBillArticleDrafts.map {
+                    if (it.id == id) it.copy(base64 = updatedBase64) else it
+                }
+            },
+            onSaveMetadata = {},
+            onSaveMetadataWithMode = { meta, saveAsSingleEntry ->
                 val typedPrefix = meta.name.trim()
-                val items = pendingExistingBillArticleDrafts.mapIndexed { idx, draft ->
-                    val resolvedTitle = when {
-                        typedPrefix.isNotBlank() && pendingExistingBillArticleDrafts.size == 1 -> typedPrefix
-                        typedPrefix.isNotBlank() -> "$typedPrefix ${idx + 1}"
-                        else -> draft.displayName.ifBlank { "Article ${idx + 1}" }
-                    }
-                    BillArticlePhoto(
-                        billId = targetBill.id,
-                        title = resolvedTitle,
-                        partyName = meta.partyName.ifBlank { targetBill.partyName },
-                        price = meta.price,
-                        quantity = meta.quantity,
-                        purchase = meta.purchase,
-                        profitPercentage = meta.profitPercentage,
-                        category = meta.category.ifBlank { targetBill.category },
-                        tags = meta.tags,
-                        notes = meta.notes,
-                        piecesLeft = meta.piecesLeft,
-                        piecesLeftDate = meta.piecesLeftDate,
-                        piecesLeftHistory = meta.piecesLeftHistory,
-                        imageBase64 = draft.base64,
-                        isBillPage = false
+                val items = if (saveAsSingleEntry || pendingExistingBillArticleDrafts.size == 1) {
+                    val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(
+                        pendingExistingBillArticleDrafts.map { it.base64 }
                     )
+                    val resolvedTitle = typedPrefix.ifBlank {
+                        pendingExistingBillArticleDrafts.firstOrNull()?.displayName?.ifBlank { "Article" } ?: "Article"
+                    }
+                    listOf(
+                        BillArticlePhoto(
+                            billId = targetBill.id,
+                            title = resolvedTitle,
+                            partyName = meta.partyName.ifBlank { targetBill.partyName },
+                            price = meta.price,
+                            quantity = meta.quantity,
+                            purchase = meta.purchase,
+                            profitPercentage = meta.profitPercentage,
+                            category = meta.category.ifBlank { targetBill.category },
+                            tags = meta.tags,
+                            notes = meta.notes,
+                            piecesLeft = meta.piecesLeft,
+                            piecesLeftDate = meta.piecesLeftDate,
+                            piecesLeftHistory = meta.piecesLeftHistory,
+                            imageBase64 = primaryImg,
+                            extraImagesBase64 = extraImgs,
+                            isBillPage = false
+                        )
+                    )
+                } else {
+                    pendingExistingBillArticleDrafts.mapIndexed { idx, draft ->
+                        val resolvedTitle = when {
+                            typedPrefix.isNotBlank() -> "$typedPrefix ${idx + 1}"
+                            else -> draft.displayName.ifBlank { "Article ${idx + 1}" }
+                        }
+                        BillArticlePhoto(
+                            billId = targetBill.id,
+                            title = resolvedTitle,
+                            partyName = meta.partyName.ifBlank { targetBill.partyName },
+                            price = meta.price,
+                            quantity = meta.quantity,
+                            purchase = meta.purchase,
+                            profitPercentage = meta.profitPercentage,
+                            category = meta.category.ifBlank { targetBill.category },
+                            tags = meta.tags,
+                            notes = meta.notes,
+                            piecesLeft = meta.piecesLeft,
+                            piecesLeftDate = meta.piecesLeftDate,
+                            piecesLeftHistory = meta.piecesLeftHistory,
+                            imageBase64 = draft.base64,
+                            isBillPage = false
+                        )
+                    }
                 }
                 viewModel.addArticlesToBill(targetBill.id, items)
                 pendingExistingBillArticleDrafts = emptyList()
@@ -1569,7 +1632,15 @@ fun BillsScreen(
                         val b = editorTargetBill
                         val art = editorTargetArticle
                         if (b != null && art != null) {
-                            val updated = art.copy(imageBase64 = encoded)
+                            val currentPhotos = art.allImagesBase64().toMutableList()
+                            if (currentPhotos.isEmpty()) {
+                                currentPhotos.add(encoded)
+                            } else {
+                                val targetIdx = editorTargetArticlePhotoIndex.coerceIn(0, currentPhotos.lastIndex)
+                                currentPhotos[targetIdx] = encoded
+                            }
+                            val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(currentPhotos)
+                            val updated = art.copy(imageBase64 = primaryImg, extraImagesBase64 = extraImgs)
                             viewModel.upsertBillArticle(b.id, updated)
                             viewingArticlePair = b.id to updated
                         }
@@ -1581,6 +1652,7 @@ fun BillsScreen(
                 editorTargetDraftArticleId = null
                 editorTargetBill = null
                 editorTargetArticle = null
+                editorTargetArticlePhotoIndex = 0
             }
         )
     }
@@ -1588,7 +1660,11 @@ fun BillsScreen(
     if (showSmartPhotoSourceDialog) {
         val isSingle = pickTarget == BillPickTarget.DRAFT_BILL_PHOTO
         SmartPhotoSourceDialog(
-            title = if (isSingle) "Select Bill Photo" else "Select Article Thumbnail Photo(s)",
+            title = when (pickTarget) {
+                BillPickTarget.DRAFT_BILL_PHOTO -> "Select Bill Photo"
+                BillPickTarget.APPEND_TO_ARTICLE -> "Add More Photos to Article"
+                else -> "Select Article Thumbnail Photo(s)"
+            },
             savedAreaPhotos = uiState.photos,
             uploadedLibraryPhotos = uploadedLibraryEntries,
             isLoadingLibrary = uiState.isLoadingLibrary,
@@ -1614,7 +1690,10 @@ fun BillsScreen(
                 showSmartPhotoSourceDialog = false
                 handlePickedBrowserPhotos(picked)
             },
-            onDismiss = { showSmartPhotoSourceDialog = false }
+            onDismiss = {
+                showSmartPhotoSourceDialog = false
+                appendingToArticlePair = null
+            }
         )
     }
 
@@ -2537,6 +2616,9 @@ private fun BillCardArticleThumbnail(
             .clickable(onClick = onClick)
             .testTag("bill_article_thumb_${article.id}")
     ) {
+        val photoCount = remember(article.imageBase64, article.extraImagesBase64) {
+            article.allImagesBase64().size
+        }
         Column(modifier = Modifier.padding(4.dp)) {
             Box(
                 modifier = Modifier
@@ -2553,6 +2635,24 @@ private fun BillCardArticleThumbnail(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+                }
+                if (photoCount > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.Black.copy(alpha = 0.68f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(3.dp)
+                            .testTag("bill_article_count_badge_${article.id}")
+                    ) {
+                        Text(
+                            text = "$photoCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(2.dp))

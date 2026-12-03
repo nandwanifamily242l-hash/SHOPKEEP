@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ShopKeep Live Checklist</title>
-  <link rel="stylesheet" href="styles.css?v=21" />
+  <link rel="stylesheet" href="styles.css?v=22" />
 </head>
 <body>
   <header class="topbar">
@@ -62,6 +62,11 @@
         <select id="boardSelect" class="board-select" aria-label="Switch live board">
           <option value="">Loading live boards...</option>
         </select>
+        <select id="boardSortSelect" class="cat-sort-select board-sort-select" aria-label="Sort checklist boards">
+          <option value="board">Boards: Saved</option>
+          <option value="asc">Boards: A → Z</option>
+          <option value="desc">Boards: Z → A</option>
+        </select>
       </div>
     </section>
 
@@ -83,13 +88,17 @@
           <button id="densityStandardBtn" type="button" class="density-btn active" data-density="standard" title="Balanced grid">2–4 Col</button>
           <button id="densityCompactBtn" type="button" class="density-btn" data-density="compact" title="Compact dense grid">3–5 Col</button>
         </div>
-        <select id="categorySortSelect" class="cat-sort-select" aria-label="Sort categories">
-          <option value="asc">Cats: A → Z</option>
-          <option value="desc">Cats: Z → A</option>
-          <option value="count">Cats: Most Items</option>
-          <option value="pending">Cats: Pending First</option>
-          <option value="board">Cats: Board Order</option>
-        </select>
+        <div class="album-sort-group">
+          <select id="categorySortSelect" class="cat-sort-select" aria-label="Sort checklist albums">
+            <option value="board">Albums: Board Order</option>
+            <option value="asc">Albums: A → Z</option>
+            <option value="desc">Albums: Z → A</option>
+            <option value="count">Albums: Most Items</option>
+            <option value="pending">Albums: Pending First</option>
+            <option value="custom">Albums: Custom Order</option>
+          </select>
+          <button id="sortAlbumsBtn" type="button" class="btn-cat-reorder" title="Sort and reorder checklist albums">⇅ Sort Albums</button>
+        </div>
         <select id="itemSortSelect" class="cat-sort-select" aria-label="Sort items and photos inside categories">
           <option value="saved">Items: Saved Order</option>
           <option value="asc">Items: Name A → Z</option>
@@ -147,6 +156,7 @@
       <div id="lightboxStage" class="photo-lightbox-stage">
         <img id="lightboxImg" alt="Photo Note preview" />
       </div>
+      <div id="lightboxThumbs" class="lb-thumbs hidden"></div>
       <div class="photo-lightbox-bar">
         <span id="lightboxTitle">Photo Note</span>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -224,6 +234,30 @@
     </div>
   </div>
 
-  <script type="module" src="app.js?v=21"></script>
+  <div id="reorderAlbumsModal" class="photo-lightbox hidden" role="dialog" aria-modal="true" aria-labelledby="reorderAlbumsTitle">
+    <div class="photo-lightbox-content edit-modal-content">
+      <div class="photo-lightbox-bar">
+        <span id="reorderAlbumsTitle">Sort &amp; Reorder Checklist Albums</span>
+        <button id="closeReorderAlbumsBtn" type="button" class="btn-icon" title="Close">×</button>
+      </div>
+      <div class="reorder-modal-body">
+        <p id="reorderAlbumsHint" class="subtitle" style="margin:0;color:#475569;"></p>
+        <div class="reorder-quick-bar" aria-label="Quick sort albums">
+          <button type="button" class="cat-chip" data-album-quicksort="board">Board Order</button>
+          <button type="button" class="cat-chip" data-album-quicksort="asc">A → Z</button>
+          <button type="button" class="cat-chip" data-album-quicksort="desc">Z → A</button>
+          <button type="button" class="cat-chip" data-album-quicksort="count">Most Items</button>
+          <button type="button" class="cat-chip" data-album-quicksort="pending">Pending First</button>
+        </div>
+        <div id="reorderAlbumsList" class="reorder-items-list"></div>
+        <div class="edit-modal-footer">
+          <button id="cancelReorderAlbumsBtn" type="button" class="btn btn-outline">Cancel</button>
+          <button id="saveReorderAlbumsBtn" type="button" class="btn btn-primary">Save Album Order</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js?v=22"></script>
 </body>
 </html>

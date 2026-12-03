@@ -20,8 +20,12 @@ data class AreaPhoto(
     val piecesLeftHistory: List<PiecesLeftEntry> = emptyList(),
     val imageUri: String = "",
     val imageBase64: String = "",
+    val extraImagesBase64: List<String> = emptyList(),
     val mediaType: String = "IMAGE",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val userId: String = ""
-)
+) {
+    fun allImagesBase64(): List<String> =
+        (listOf(imageBase64) + extraImagesBase64).map { it.trim() }.filter { it.isNotBlank() }
+}

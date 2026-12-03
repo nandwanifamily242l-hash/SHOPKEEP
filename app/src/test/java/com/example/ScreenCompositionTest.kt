@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -307,7 +308,7 @@ class ScreenCompositionTest {
         composeRule.onNodeWithTag("multi_photo_add_more_button").assertIsDisplayed()
         composeRule.onNodeWithTag("multi_photo_category_input").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("confirm_save_multi_photos_button").assertIsDisplayed()
-        composeRule.onNodeWithText("Save All (3)").assertIsDisplayed()
+        composeRule.onNodeWithText("Save Product (3 photos)").assertIsDisplayed()
     }
 
     @Test
@@ -2064,7 +2065,7 @@ class ScreenCompositionTest {
 
         composeRule.onNodeWithText("Edit Stock Item").assertIsDisplayed()
         composeRule.onNodeWithTag("edit_dialog_crop_photo_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("edit_dialog_replace_photo_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_dialog_add_more_photos_button").assertIsDisplayed()
 
         composeRule.onNodeWithTag("edit_dialog_crop_photo_button").performClick()
         composeRule.waitForIdle()
@@ -2224,7 +2225,86 @@ class ScreenCompositionTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("reorder_checklist_items_dialog").assertDoesNotExist()
     }
+
+    @Test
+    fun checklistScreen_multiPhotoProduct_showsBadgePreviewGalleryAndAddMoreButton() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(24, 24, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val (baseState, vm) = makeStateAndVm()
+        val multiItem = ChecklistItem(
+            id = "c_multi_1",
+            title = "Bridal Gown",
+            category = "Beverages",
+            imageBase64 = encoded,
+            extraImagesBase64 = listOf(encoded, encoded)
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                ChecklistScreen(
+                    uiState = baseState.copy(checklistItems = listOf(multiItem)),
+                    viewModel = vm
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("personal_checklist_list")
+            .performScrollToNode(hasTestTag("photo_count_badge_c_multi_1"))
+        composeRule.onNodeWithTag("photo_count_badge_c_multi_1").assertIsDisplayed()
+
+        // Open preview by clicking the photo card image area (photo_note_card_c_multi_1)
+        composeRule.onNodeWithContentDescription("Bridal Gown").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("1/3 photos").assertIsDisplayed()
+        composeRule.onNodeWithTag("preview_next_photo_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2/3 photos").assertIsDisplayed()
+        composeRule.onNodeWithTag("preview_add_more_photos_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun photosScreen_multiPhotoCard_showsCountBadgeAddMoreOptionAndPreview() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(24, 24, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val (baseState, vm) = makeStateAndVm()
+        val multiAreaPhoto = com.example.data.model.AreaPhoto(
+            id = "ap_multi_1",
+            title = "Festive Rack",
+            category = "Display Shelves",
+            imageBase64 = encoded,
+            extraImagesBase64 = listOf(encoded)
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                PhotosScreen(
+                    uiState = baseState.copy(photos = listOf(multiAreaPhoto)),
+                    viewModel = vm
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("area_photo_count_badge_ap_multi_1").assertIsDisplayed()
+        composeRule.onNodeWithTag("add_more_photo_ap_multi_1").assertIsDisplayed()
+
+        // Tap card image to open multi-photo preview with Add Photos option
+        composeRule.onNodeWithTag("area_photo_image_ap_multi_1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("1/2 photos").assertIsDisplayed()
+        composeRule.onNodeWithTag("preview_add_more_photos_button").assertIsDisplayed()
+
+        // Open Edit Info dialog from preview and verify Add Photos button inside metadata editor
+        composeRule.onNodeWithTag("preview_edit_details_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Update Shop Photo").assertIsDisplayed()
+        composeRule.onNodeWithTag("photo_dialog_add_more_photos_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("photo_dialog_crop_button").assertIsDisplayed()
+    }
 }
+
 
 
 

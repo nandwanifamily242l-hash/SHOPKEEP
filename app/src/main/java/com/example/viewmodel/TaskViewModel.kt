@@ -31,11 +31,13 @@ import com.example.data.preferences.SortPreferencesStore
 import com.example.data.repository.FirestoreError
 import com.example.data.repository.TaskRepository
 import com.example.reminder.TaskReminderManager
+import com.example.ui.components.ImageUtils
 import com.example.ui.components.LibraryPhotoEntry
 import com.example.ui.components.LibrarySortOrder
 import com.example.ui.components.PhotoPickerSortOrder
 import com.example.ui.components.UploadedPhotoLibrary
 import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +45,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -547,10 +550,16 @@ class TaskViewModel(
         tags: String = "",
         piecesLeft: String = "",
         piecesLeftDate: String = "",
-        piecesLeftHistory: List<PiecesLeftEntry>? = null
+        piecesLeftHistory: List<PiecesLeftEntry>? = null,
+        extraImagesBase64: List<String>? = null
     ) {
         viewModelScope.launch {
             val existing = _uiState.value.photos.firstOrNull { it.id == id }
+            val rawPhotos = listOf(imageBase64) + (extraImagesBase64 ?: existing?.extraImagesBase64.orEmpty())
+            val fittedPhotos = withContext(Dispatchers.Default) {
+                ImageUtils.fitPhotosForFirestoreBudget(rawPhotos)
+            }
+            val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fittedPhotos)
             val finalizedHistory = finalizePiecesLeftHistory(
                 existingHistory = piecesLeftHistory ?: existing?.piecesLeftHistory.orEmpty(),
                 legacyPiecesLeft = if (piecesLeftHistory == null) existing?.piecesLeft.orEmpty() else "",
@@ -572,11 +581,19 @@ class TaskViewModel(
                 piecesLeftDate = snapDate,
                 piecesLeftHistory = finalizedHistory,
                 imageUri = imageUri,
-                imageBase64 = imageBase64,
+                imageBase64 = primaryImg,
+                extraImagesBase64 = extraImgs,
                 mediaType = mediaType
             )
             repository.upsertPhoto(photo)
-                .onSuccess { _uiState.update { it.copy(statusBanner = "Photo saved") } }
+                .onSuccess {
+                    val banner = if (fittedPhotos.size > 1) {
+                        "Saved entry with ${fittedPhotos.size} photos"
+                    } else {
+                        "Photo saved"
+                    }
+                    _uiState.update { it.copy(statusBanner = banner) }
+                }
                 .onFailure { t ->
                     _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
                 }
@@ -597,9 +614,12 @@ class TaskViewModel(
         piecesLeftDate: String = "",
         piecesLeftHistory: List<PiecesLeftEntry>? = null
     ) {
-        if (encodedPhotos.isEmpty()) return
-        val typedPrefix = baseTitle.trim()
+        val validEntries = encodedPhotos.filter { it.second.isNotBlank() }
+        if (validEntries.isEmpty()) return
         val cleanCategory = category.trim().ifBlank { "Display Shelves" }
+        val resolvedTitle = baseTitle.trim().ifBlank {
+            photoTitles.firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifBlank { "Shop Photo" }
+        }
         val finalizedHistory = finalizePiecesLeftHistory(
             existingHistory = piecesLeftHistory.orEmpty(),
             legacyPiecesLeft = "",
@@ -609,31 +629,33 @@ class TaskViewModel(
         )
         val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
         viewModelScope.launch {
-            val models = encodedPhotos.mapIndexed { idx, (uri, b64) ->
-                val resolvedTitle = when {
-                    typedPrefix.isNotBlank() && encodedPhotos.size == 1 -> typedPrefix
-                    typedPrefix.isNotBlank() -> "$typedPrefix ${idx + 1}"
-                    else -> photoTitles.getOrNull(idx)?.trim().orEmpty()
-                        .ifBlank { if (encodedPhotos.size == 1) "Shop Photo" else "Shop Photo ${idx + 1}" }
-                }
-                AreaPhoto(
-                    title = resolvedTitle,
-                    partyName = partyName.trim(),
-                    price = price.trim(),
-                    purchase = purchase.trim(),
-                    category = cleanCategory,
-                    tags = tags.trim(),
-                    notes = notes.trim(),
-                    piecesLeft = snapPieces,
-                    piecesLeftDate = snapDate,
-                    piecesLeftHistory = finalizedHistory,
-                    imageUri = uri,
-                    imageBase64 = b64
-                )
+            val fitted = withContext(Dispatchers.Default) {
+                ImageUtils.fitPhotosForFirestoreBudget(validEntries.map { it.second })
             }
-            repository.addAreaPhotos(models)
-                .onSuccess { count ->
-                    _uiState.update { it.copy(statusBanner = "$count photos saved under \"$cleanCategory\"") }
+            val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
+            val model = AreaPhoto(
+                title = resolvedTitle,
+                partyName = partyName.trim(),
+                price = price.trim(),
+                purchase = purchase.trim(),
+                category = cleanCategory,
+                tags = tags.trim(),
+                notes = notes.trim(),
+                piecesLeft = snapPieces,
+                piecesLeftDate = snapDate,
+                piecesLeftHistory = finalizedHistory,
+                imageUri = validEntries.firstOrNull()?.first.orEmpty(),
+                imageBase64 = primaryImg,
+                extraImagesBase64 = extraImgs
+            )
+            repository.addAreaPhotos(listOf(model))
+                .onSuccess {
+                    val msg = if (fitted.size > 1) {
+                        "1 entry with ${fitted.size} photos saved under \"$cleanCategory\""
+                    } else {
+                        "Photo saved under \"$cleanCategory\""
+                    }
+                    _uiState.update { it.copy(statusBanner = msg) }
                 }
                 .onFailure { t ->
                     _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
@@ -844,11 +866,20 @@ class TaskViewModel(
         tags: String = "",
         piecesLeft: String = "",
         piecesLeftDate: String = "",
-        piecesLeftHistory: List<PiecesLeftEntry>? = null
+        piecesLeftHistory: List<PiecesLeftEntry>? = null,
+        extraImagesBase64: List<String>? = null
     ) {
         viewModelScope.launch {
             val existing = _uiState.value.checklistItems.firstOrNull { it.id == id }
-            val resolvedPhoto = imageBase64 ?: existing?.imageBase64 ?: ""
+            val rawPhotos = if (extraImagesBase64 != null) {
+                listOfNotNull(imageBase64) + extraImagesBase64
+            } else {
+                listOf(imageBase64 ?: existing?.imageBase64 ?: "") + existing?.extraImagesBase64.orEmpty()
+            }
+            val fittedPhotos = withContext(Dispatchers.Default) {
+                ImageUtils.fitPhotosForFirestoreBudget(rawPhotos)
+            }
+            val (resolvedPhoto, resolvedExtras) = ImageUtils.splitProductPhotos(fittedPhotos)
             val resolvedTitle = title.trim().ifBlank { if (resolvedPhoto.isNotBlank()) "Photo Note" else "" }
             if (resolvedTitle.isBlank()) return@launch
             val finalizedHistory = finalizePiecesLeftHistory(
@@ -874,11 +905,14 @@ class TaskViewModel(
                 piecesLeftDate = snapDate,
                 piecesLeftHistory = finalizedHistory,
                 imageBase64 = resolvedPhoto,
+                extraImagesBase64 = resolvedExtras,
                 orderIndex = resolvedOrderIndex
             )
             repository.upsertChecklistItem(item)
                 .onSuccess {
-                    if (resolvedPhoto.isNotBlank()) {
+                    if (fittedPhotos.size > 1) {
+                        _uiState.update { it.copy(statusBanner = "Product saved with ${fittedPhotos.size} photos under \"$category\"") }
+                    } else if (resolvedPhoto.isNotBlank()) {
                         _uiState.update { it.copy(statusBanner = "Photo note saved under \"$category\"") }
                     }
                 }
@@ -903,9 +937,12 @@ class TaskViewModel(
         piecesLeftDate: String = "",
         piecesLeftHistory: List<PiecesLeftEntry>? = null
     ) {
-        if (photosBase64.isEmpty()) return
-        val typedPrefix = baseTitle.trim()
+        val validPhotos = photosBase64.map { it.trim() }.filter { it.isNotBlank() }
+        if (validPhotos.isEmpty()) return
         val cleanCategory = category.trim().ifBlank { "General Stock" }
+        val resolvedTitle = baseTitle.trim().ifBlank {
+            photoTitles.firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifBlank { "Photo Note" }
+        }
         val finalizedHistory = finalizePiecesLeftHistory(
             existingHistory = piecesLeftHistory.orEmpty(),
             legacyPiecesLeft = "",
@@ -916,32 +953,34 @@ class TaskViewModel(
         val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
         val baseOrder = nextPersonalOrderBase(cleanCategory)
         viewModelScope.launch {
-            val items = photosBase64.mapIndexed { idx, b64 ->
-                val resolvedTitle = when {
-                    typedPrefix.isNotBlank() && photosBase64.size == 1 -> typedPrefix
-                    typedPrefix.isNotBlank() -> "$typedPrefix ${idx + 1}"
-                    else -> photoTitles.getOrNull(idx)?.trim().orEmpty()
-                        .ifBlank { if (photosBase64.size == 1) "Photo Note" else "Photo Note ${idx + 1}" }
-                }
-                ChecklistItem(
-                    title = resolvedTitle,
-                    partyName = partyName.trim(),
-                    price = price.trim(),
-                    purchase = purchase.trim(),
-                    quantity = quantity.trim(),
-                    category = cleanCategory,
-                    tags = tags.trim(),
-                    notes = notes.trim(),
-                    piecesLeft = snapPieces,
-                    piecesLeftDate = snapDate,
-                    piecesLeftHistory = finalizedHistory,
-                    imageBase64 = b64,
-                    orderIndex = if (baseOrder > 0) baseOrder + idx else 0
-                )
+            val fitted = withContext(Dispatchers.Default) {
+                ImageUtils.fitPhotosForFirestoreBudget(validPhotos)
             }
-            repository.addChecklistPhotoNotes(items)
-                .onSuccess { count ->
-                    _uiState.update { it.copy(statusBanner = "$count photo notes added to \"$cleanCategory\"") }
+            val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
+            val singleProduct = ChecklistItem(
+                title = resolvedTitle,
+                partyName = partyName.trim(),
+                price = price.trim(),
+                purchase = purchase.trim(),
+                quantity = quantity.trim(),
+                category = cleanCategory,
+                tags = tags.trim(),
+                notes = notes.trim(),
+                piecesLeft = snapPieces,
+                piecesLeftDate = snapDate,
+                piecesLeftHistory = finalizedHistory,
+                imageBase64 = primaryImg,
+                extraImagesBase64 = extraImgs,
+                orderIndex = if (baseOrder > 0) baseOrder else 0
+            )
+            repository.addChecklistPhotoNotes(listOf(singleProduct))
+                .onSuccess {
+                    val banner = if (fitted.size > 1) {
+                        "1 product with ${fitted.size} photos added to \"$cleanCategory\""
+                    } else {
+                        "1 photo note added to \"$cleanCategory\""
+                    }
+                    _uiState.update { it.copy(statusBanner = banner) }
                 }
                 .onFailure { t ->
                     _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
@@ -1012,7 +1051,8 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.publishPersonalChecklistToPublicBoard(
                 items = _uiState.value.checklistItems,
-                title = title
+                title = title,
+                orderedCategories = visibleChecklistCategories()
             )
                 .onSuccess { code ->
                     selectSharedChecklist(code)
@@ -1278,12 +1318,21 @@ class TaskViewModel(
         tags: String = "",
         piecesLeft: String = "",
         piecesLeftDate: String = "",
-        piecesLeftHistory: List<PiecesLeftEntry>? = null
+        piecesLeftHistory: List<PiecesLeftEntry>? = null,
+        extraImagesBase64: List<String>? = null
     ) {
         val code = _uiState.value.activeSharedCode ?: return
         viewModelScope.launch {
             val existing = _uiState.value.activeSharedItems.firstOrNull { it.id == id }
-            val resolvedPhoto = imageBase64 ?: existing?.imageBase64 ?: ""
+            val rawPhotos = if (extraImagesBase64 != null) {
+                listOfNotNull(imageBase64) + extraImagesBase64
+            } else {
+                listOf(imageBase64 ?: existing?.imageBase64 ?: "") + existing?.extraImagesBase64.orEmpty()
+            }
+            val fittedPhotos = withContext(Dispatchers.Default) {
+                ImageUtils.fitPhotosForFirestoreBudget(rawPhotos)
+            }
+            val (resolvedPhoto, resolvedExtras) = ImageUtils.splitProductPhotos(fittedPhotos)
             val resolvedTitle = title.trim().ifBlank { if (resolvedPhoto.isNotBlank()) "Photo Note" else "" }
             if (resolvedTitle.isBlank()) return@launch
             val finalizedHistory = finalizePiecesLeftHistory(
@@ -1309,11 +1358,14 @@ class TaskViewModel(
                 piecesLeftDate = snapDate,
                 piecesLeftHistory = finalizedHistory,
                 imageBase64 = resolvedPhoto,
+                extraImagesBase64 = resolvedExtras,
                 orderIndex = resolvedOrderIndex
             )
             repository.upsertSharedItem(code, item)
                 .onSuccess {
-                    if (resolvedPhoto.isNotBlank()) {
+                    if (fittedPhotos.size > 1) {
+                        _uiState.update { it.copy(statusBanner = "Product (${fittedPhotos.size} photos) synced to live board") }
+                    } else if (resolvedPhoto.isNotBlank()) {
                         _uiState.update { it.copy(statusBanner = "Photo note synced to live board") }
                     }
                 }
@@ -1339,9 +1391,12 @@ class TaskViewModel(
         piecesLeftHistory: List<PiecesLeftEntry>? = null
     ) {
         val code = _uiState.value.activeSharedCode ?: return
-        if (photosBase64.isEmpty()) return
-        val typedPrefix = baseTitle.trim()
+        val validPhotos = photosBase64.map { it.trim() }.filter { it.isNotBlank() }
+        if (validPhotos.isEmpty()) return
         val cleanCategory = category.trim().ifBlank { "Supplies" }
+        val resolvedTitle = baseTitle.trim().ifBlank {
+            photoTitles.firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifBlank { "Photo Note" }
+        }
         val finalizedHistory = finalizePiecesLeftHistory(
             existingHistory = piecesLeftHistory.orEmpty(),
             legacyPiecesLeft = "",
@@ -1352,32 +1407,34 @@ class TaskViewModel(
         val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
         val baseOrder = nextSharedOrderBase(cleanCategory)
         viewModelScope.launch {
-            val items = photosBase64.mapIndexed { idx, b64 ->
-                val resolvedTitle = when {
-                    typedPrefix.isNotBlank() && photosBase64.size == 1 -> typedPrefix
-                    typedPrefix.isNotBlank() -> "$typedPrefix ${idx + 1}"
-                    else -> photoTitles.getOrNull(idx)?.trim().orEmpty()
-                        .ifBlank { if (photosBase64.size == 1) "Photo Note" else "Photo Note ${idx + 1}" }
-                }
-                SharedChecklistItem(
-                    title = resolvedTitle,
-                    partyName = partyName.trim(),
-                    price = price.trim(),
-                    purchase = purchase.trim(),
-                    quantity = quantity.trim(),
-                    category = cleanCategory,
-                    tags = tags.trim(),
-                    notes = notes.trim(),
-                    piecesLeft = snapPieces,
-                    piecesLeftDate = snapDate,
-                    piecesLeftHistory = finalizedHistory,
-                    imageBase64 = b64,
-                    orderIndex = if (baseOrder > 0) baseOrder + idx else 0
-                )
+            val fitted = withContext(Dispatchers.Default) {
+                ImageUtils.fitPhotosForFirestoreBudget(validPhotos)
             }
-            repository.addSharedPhotoNotes(code, items)
-                .onSuccess { count ->
-                    _uiState.update { it.copy(statusBanner = "$count photo notes synced to live board") }
+            val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
+            val singleProduct = SharedChecklistItem(
+                title = resolvedTitle,
+                partyName = partyName.trim(),
+                price = price.trim(),
+                purchase = purchase.trim(),
+                quantity = quantity.trim(),
+                category = cleanCategory,
+                tags = tags.trim(),
+                notes = notes.trim(),
+                piecesLeft = snapPieces,
+                piecesLeftDate = snapDate,
+                piecesLeftHistory = finalizedHistory,
+                imageBase64 = primaryImg,
+                extraImagesBase64 = extraImgs,
+                orderIndex = if (baseOrder > 0) baseOrder else 0
+            )
+            repository.addSharedPhotoNotes(code, listOf(singleProduct))
+                .onSuccess {
+                    val banner = if (fitted.size > 1) {
+                        "1 product with ${fitted.size} photos synced to live board"
+                    } else {
+                        "1 photo note synced to live board"
+                    }
+                    _uiState.update { it.copy(statusBanner = banner) }
                 }
                 .onFailure { t ->
                     _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
@@ -1448,6 +1505,24 @@ class TaskViewModel(
 
     fun setSharedChecklistSortOption(option: ChecklistSortOption) {
         updateSortPreference(SortFieldKey.SHARED_CATEGORY) { it.copy(sharedChecklistSortOption = option) }
+        val code = _uiState.value.activeSharedCode ?: return
+        val board = _uiState.value.activeSharedBoard ?: return
+        if (option == ChecklistSortOption.CUSTOM_ORDER) return
+        val sortedCats = visibleSharedCategories()
+        if (sortedCats.isEmpty()) return
+        _uiState.update { state ->
+            state.copy(
+                activeSharedBoard = state.activeSharedBoard?.let { current ->
+                    if (current.shareCode.equals(code, ignoreCase = true)) current.copy(categories = sortedCats) else current
+                }
+            )
+        }
+        val uid = FirebaseAuth.getInstance().currentUser?.uid
+        if (uid != null && (board.ownerId == uid || board.memberIds.contains(uid))) {
+            viewModelScope.launch {
+                repository.updateSharedCategories(code, sortedCats)
+            }
+        }
     }
 
     fun setSharedItemSortOption(option: ChecklistItemSortOption) {
@@ -1741,16 +1816,22 @@ class TaskViewModel(
         val existingList = _uiState.value.billArticlesByBillId[billId].orEmpty()
         val baseSort = maxOf(existingList.maxOfOrNull { it.sortOrder } ?: 0, existingList.size)
         viewModelScope.launch {
-            val prepared = articles.mapIndexed { idx, art ->
-                art.copy(
-                    billId = billId,
-                    partyName = art.partyName.ifBlank { parentBill?.partyName.orEmpty() },
-                    category = art.category.ifBlank { parentBill?.category ?: "Suits" },
-                    title = art.title.ifBlank {
-                        if (art.isBillPage) "Bill Page ${idx + 1}" else "Article ${idx + 1}"
-                    },
-                    sortOrder = if (art.sortOrder > 0) art.sortOrder else baseSort + idx + 1
-                )
+            val prepared = withContext(Dispatchers.Default) {
+                articles.mapIndexed { idx, art ->
+                    val fitted = ImageUtils.fitPhotosForFirestoreBudget(art.allImagesBase64())
+                    val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
+                    art.copy(
+                        billId = billId,
+                        partyName = art.partyName.ifBlank { parentBill?.partyName.orEmpty() },
+                        category = art.category.ifBlank { parentBill?.category ?: "Suits" },
+                        title = art.title.ifBlank {
+                            if (art.isBillPage) "Bill Page ${idx + 1}" else "Article ${idx + 1}"
+                        },
+                        imageBase64 = primaryImg,
+                        extraImagesBase64 = extraImgs,
+                        sortOrder = if (art.sortOrder > 0) art.sortOrder else baseSort + idx + 1
+                    )
+                }
             }
             repository.addBillArticles(billId, prepared)
                 .onSuccess { saved ->
@@ -1758,7 +1839,7 @@ class TaskViewModel(
                         val prev = state.billArticlesByBillId[billId].orEmpty()
                         state.copy(
                             billArticlesByBillId = state.billArticlesByBillId + (billId to (prev + saved)),
-                            statusBanner = "Added ${saved.size} photo(s) to bill"
+                            statusBanner = "Added ${saved.size} article(s) to bill"
                         )
                     }
                     onDone()
@@ -1791,7 +1872,16 @@ class TaskViewModel(
     fun upsertBillArticle(billId: String, article: BillArticlePhoto) {
         if (billId.isBlank()) return
         viewModelScope.launch {
-            repository.upsertBillArticle(billId, article.copy(billId = billId))
+            val fittedArticle = withContext(Dispatchers.Default) {
+                val fitted = ImageUtils.fitPhotosForFirestoreBudget(article.allImagesBase64())
+                val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
+                article.copy(
+                    billId = billId,
+                    imageBase64 = primaryImg,
+                    extraImagesBase64 = extraImgs
+                )
+            }
+            repository.upsertBillArticle(billId, fittedArticle)
                 .onSuccess { saved ->
                     _uiState.update { state ->
                         val prev = state.billArticlesByBillId[billId].orEmpty()

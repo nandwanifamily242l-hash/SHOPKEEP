@@ -26,6 +26,7 @@ data class HtmlChecklistItem(
     val notes: String = "",
     val isChecked: Boolean = false,
     val imageBase64: String = "",
+    val extraImagesBase64: List<String> = emptyList(),
     val updatedAt: Long = 0L,
     val partyName: String = "",
     val price: String = "",
@@ -255,7 +256,9 @@ object ShareUtils {
     ): String {
         val totalItems = sections.sumOf { it.second.size }
         val pendingItems = sections.sumOf { (_, list) -> list.count { !it.isChecked } }
-        val photoCount = sections.sumOf { (_, list) -> list.count { it.imageBase64.isNotBlank() } }
+        val photoCount = sections.sumOf { (_, list) ->
+            list.sumOf { item -> (listOf(item.imageBase64) + item.extraImagesBase64).count { it.isNotBlank() } }
+        }
 
         return buildString(65536) {
             append(
@@ -312,6 +315,10 @@ object ShareUtils {
                     .pieces-table tr:nth-child(even) td { background: #f8fafc; }
                     .pieces-table tr:last-child td { border-bottom: none; }
                     .lightbox-btn { border: none; background: #1a3878; color: #fff; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
+                    .photo-count-pill { position: absolute; right: 6px; bottom: 6px; background: rgba(15,23,42,0.78); color: #fff; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; pointer-events: none; }
+                    .lb-thumbs { display: flex; gap: 6px; padding: 8px 16px 0; overflow-x: auto; }
+                    .lb-thumb { width: 52px; height: 52px; object-fit: cover; border-radius: 8px; border: 2px solid transparent; cursor: pointer; flex-shrink: 0; }
+                    .lb-thumb.active { border-color: #1a3878; }
                   </style>
                 </head>
                 <body>
@@ -376,6 +383,7 @@ object ShareUtils {
                   <div id="lightbox" class="lightbox hidden">
                     <div class="lightbox-box">
                       <img id="lbImg" alt="Photo Preview" />
+                      <div id="lbThumbs" class="lb-thumbs hidden"></div>
                       <div class="lightbox-bar">
                         <span id="lbTitle">Photo Note</span>
                         <button id="lbClose" type="button" class="lightbox-btn">Close</button>
@@ -387,6 +395,7 @@ object ShareUtils {
                     (function () {
                       const lb = document.getElementById("lightbox");
                       const lbImg = document.getElementById("lbImg");
+                      const lbThumbs = document.getElementById("lbThumbs");
                       const lbTitle = document.getElementById("lbTitle");
                       const lbFields = document.getElementById("lbFields");
                       document.getElementById("lbClose").addEventListener("click", () => lb.classList.add("hidden"));
@@ -428,6 +437,31 @@ object ShareUtils {
                         if (img) {
                           img.addEventListener("click", () => {
                             lbImg.src = img.src;
+                            if (lbThumbs) {
+                              lbThumbs.innerHTML = "";
+                              let photosList = [img.src];
+                              try {
+                                const parsed = JSON.parse(card.dataset.photos || "[]");
+                                if (Array.isArray(parsed) && parsed.length > 0) photosList = parsed;
+                              } catch (_e) {}
+                              if (photosList.length > 1) {
+                                lbThumbs.classList.remove("hidden");
+                                photosList.forEach((srcUrl, pIdx) => {
+                                  const tImg = document.createElement("img");
+                                  tImg.src = srcUrl;
+                                  tImg.className = "lb-thumb" + (pIdx === 0 ? " active" : "");
+                                  tImg.addEventListener("click", () => {
+                                    lbImg.src = srcUrl;
+                                    lbThumbs.querySelectorAll(".lb-thumb").forEach((el, elIdx) => {
+                                      el.classList.toggle("active", elIdx === pIdx);
+                                    });
+                                  });
+                                  lbThumbs.appendChild(tImg);
+                                });
+                              } else {
+                                lbThumbs.classList.add("hidden");
+                              }
+                            }
                             lbTitle.textContent = titleEl ? titleEl.textContent : "Photo Note";
                             if (lbFields) {
                               lbFields.innerHTML = "";
@@ -518,8 +552,15 @@ object ShareUtils {
     }
 
     private fun appendPhotoCardHtml(sb: StringBuilder, item: HtmlChecklistItem, checked: Boolean) {
-        val rawB64 = item.imageBase64.trim()
-        val dataSrc = if (rawB64.startsWith("data:")) rawB64 else "data:image/jpeg;base64,$rawB64"
+        val allPhotos = (listOf(item.imageBase64.trim()) + item.extraImagesBase64.map { it.trim() })
+            .filter { it.isNotEmpty() }
+        val allDataSrcs = allPhotos.map { raw ->
+            if (raw.startsWith("data:")) raw else "data:image/jpeg;base64,$raw"
+        }
+        val dataSrc = allDataSrcs.firstOrNull().orEmpty()
+        val photosJson = JSONArray().apply {
+            allDataSrcs.forEach { put(it) }
+        }.toString()
         val subParts = mutableListOf<String>()
         if (item.partyName.isNotBlank()) subParts.add(item.partyName.trim())
         if (item.price.isNotBlank()) subParts.add("Price: ${item.price.trim()}")
@@ -557,10 +598,14 @@ object ShareUtils {
         sb.append(" data-notes=\"${escapeHtml(item.notes.trim())}\"")
         sb.append(" data-pieces-left=\"${escapeHtml(item.piecesLeft.trim())}\"")
         sb.append(" data-pieces-date=\"${escapeHtml(item.piecesLeftDate.trim())}\"")
-        sb.append(" data-pieces-history=\"${escapeHtml(historyJson)}\">")
+        sb.append(" data-pieces-history=\"${escapeHtml(historyJson)}\"")
+        sb.append(" data-photos=\"${escapeHtml(photosJson)}\">")
         sb.append("<div class=\"photo-wrap\">")
         sb.append("<img src=\"${escapeHtml(dataSrc)}\" alt=\"${escapeHtml(item.title)}\" loading=\"lazy\" />")
         sb.append("<button type=\"button\" class=\"mark-circle\" title=\"Mark or Unmark\">${if (checked) "✓" else ""}</button>")
+        if (allDataSrcs.size > 1) {
+            sb.append("<span class=\"photo-count-pill\">${allDataSrcs.size} photos</span>")
+        }
         sb.append("</div>")
         sb.append("<div class=\"photo-info\">")
         sb.append("<div class=\"photo-title\">${escapeHtml(item.title.ifBlank { "Photo Note" })}</div>")

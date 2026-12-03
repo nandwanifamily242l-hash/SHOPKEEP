@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -32,7 +33,10 @@ import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.CropRotate
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -60,6 +64,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -89,6 +94,7 @@ import com.example.data.model.resolvePiecesLeftHistory
 import com.example.ui.checklist.ImageMetadataDetailCard
 import com.example.ui.checklist.ImageMetadataDraft
 import com.example.ui.checklist.ImageMetadataFormFields
+import com.example.ui.checklist.ProductPhotosEditorSection
 import com.example.ui.checklist.formatPiecesLeftSummary
 import com.example.ui.components.ImageUtils
 import java.text.SimpleDateFormat
@@ -815,7 +821,7 @@ fun AddOrEditBillDialog(
             } else {
                 null
             },
-            onSave = { meta ->
+            onSave = { meta, _ ->
                 onUpdateDraftArticle(
                     target.copy(
                         title = meta.name,
@@ -1357,14 +1363,38 @@ fun BillDetailDialog(
                                     ) {
                                         Column {
                                             if (bmp != null) {
-                                                Image(
-                                                    bitmap = bmp.asImageBitmap(),
-                                                    contentDescription = article.title,
-                                                    contentScale = ContentScale.Crop,
+                                                val photoCount = remember(article.imageBase64, article.extraImagesBase64) {
+                                                    article.allImagesBase64().size
+                                                }
+                                                Box(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .height(54.dp)
-                                                )
+                                                ) {
+                                                    Image(
+                                                        bitmap = bmp.asImageBitmap(),
+                                                        contentDescription = article.title,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                    if (photoCount > 1) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = Color.Black.copy(alpha = 0.68f),
+                                                            modifier = Modifier
+                                                                .align(Alignment.BottomEnd)
+                                                                .padding(3.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = "$photoCount",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = Color.White,
+                                                                fontWeight = FontWeight.Bold,
+                                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                             Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp)) {
                                                 Text(
@@ -1481,13 +1511,21 @@ fun ArticlePreviewDialog(
     availableCategories: List<String>,
     onZoomPhoto: (Bitmap) -> Unit,
     onCropPhoto: (Bitmap) -> Unit,
+    onCropPhotoAtIndex: ((index: Int, bitmap: Bitmap) -> Unit)? = null,
+    onAddMorePhotos: (() -> Unit)? = null,
     onSaveUpdated: (BillArticlePhoto) -> Unit,
     onDelete: () -> Unit,
     isReadOnly: Boolean = false,
     onDismiss: () -> Unit
 ) {
-    val bmp = remember(article.imageBase64) {
-        ImageUtils.decodeBitmapFromBase64(article.imageBase64)
+    val allPhotosBase64 = remember(article.imageBase64, article.extraImagesBase64) {
+        article.allImagesBase64()
+    }
+    var selectedPhotoIndex by remember(article.id, allPhotosBase64.size) { mutableIntStateOf(0) }
+    val safeIndex = selectedPhotoIndex.coerceIn(0, (allPhotosBase64.size - 1).coerceAtLeast(0))
+    val activeBase64 = allPhotosBase64.getOrNull(safeIndex) ?: article.imageBase64
+    val bmp = remember(activeBase64) {
+        ImageUtils.decodeBitmapFromBase64(activeBase64)
     }
     var isEditing by remember(article.id) { mutableStateOf(false) }
 
@@ -1495,6 +1533,7 @@ fun ArticlePreviewDialog(
         ArticleMetadataEditDialog(
             dialogTitle = "Edit Article Details",
             bitmap = bmp,
+            photosBase64 = allPhotosBase64,
             initialName = article.title,
             initialPartyName = article.partyName,
             initialPrice = article.price,
@@ -1509,11 +1548,18 @@ fun ArticlePreviewDialog(
             initialPiecesLeftHistory = article.piecesLeftHistory,
             availableCategories = availableCategories,
             onCropClick = if (bmp != null) {
-                { onCropPhoto(bmp) }
+                {
+                    if (onCropPhotoAtIndex != null) onCropPhotoAtIndex(safeIndex, bmp) else onCropPhoto(bmp)
+                }
             } else {
                 null
             },
-            onSave = { meta ->
+            onCropPhotoAtIndex = onCropPhotoAtIndex,
+            onAddMorePhotosClick = onAddMorePhotos,
+            onSave = { meta, updatedPhotos ->
+                val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(
+                    updatedPhotos.ifEmpty { allPhotosBase64 }
+                )
                 onSaveUpdated(
                     article.copy(
                         title = meta.name.ifBlank { "Article" },
@@ -1527,7 +1573,9 @@ fun ArticlePreviewDialog(
                         notes = meta.notes,
                         piecesLeft = meta.piecesLeft,
                         piecesLeftDate = meta.piecesLeftDate,
-                        piecesLeftHistory = meta.piecesLeftHistory
+                        piecesLeftHistory = meta.piecesLeftHistory,
+                        imageBase64 = primaryImg,
+                        extraImagesBase64 = extraImgs
                     )
                 )
                 isEditing = false
@@ -1553,6 +1601,21 @@ fun ArticlePreviewDialog(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                if (allPhotosBase64.size > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.padding(end = if (!isReadOnly) 4.dp else 0.dp)
+                    ) {
+                        Text(
+                            text = "${safeIndex + 1}/${allPhotosBase64.size} photos",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
                 if (!isReadOnly) {
                     IconButton(
                         onClick = onDelete,
@@ -1586,6 +1649,40 @@ fun ArticlePreviewDialog(
                                 .heightIn(min = 160.dp, max = 260.dp)
                                 .clip(RoundedCornerShape(12.dp))
                         )
+                        if (allPhotosBase64.size > 1) {
+                            if (safeIndex > 0) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .padding(6.dp)
+                                        .size(32.dp)
+                                        .clickable { selectedPhotoIndex = (safeIndex - 1).coerceAtLeast(0) }
+                                        .testTag("article_preview_prev_photo")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous photo", tint = Color.White)
+                                    }
+                                }
+                            }
+                            if (safeIndex < allPhotosBase64.lastIndex) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(6.dp)
+                                        .size(32.dp)
+                                        .clickable { selectedPhotoIndex = (safeIndex + 1).coerceAtMost(allPhotosBase64.lastIndex) }
+                                        .testTag("article_preview_next_photo")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Next photo", tint = Color.White)
+                                    }
+                                }
+                            }
+                        }
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = Color.Black.copy(alpha = 0.65f),
@@ -1602,6 +1699,52 @@ fun ArticlePreviewDialog(
                                 Text("Zoom", color = Color.White, style = MaterialTheme.typography.labelSmall)
                             }
                         }
+                    }
+                }
+                if (allPhotosBase64.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        allPhotosBase64.forEachIndexed { idx, b64 ->
+                            val thumbBmp = remember(b64) { ImageUtils.decodeBitmapFromBase64(b64, maxDimension = 160) }
+                            val isActive = idx == safeIndex
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(
+                                        width = if (isActive) 2.dp else 1.dp,
+                                        color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { selectedPhotoIndex = idx }
+                                    .testTag("article_preview_thumb_$idx")
+                            ) {
+                                if (thumbBmp != null) {
+                                    Image(
+                                        bitmap = thumbBmp.asImageBitmap(),
+                                        contentDescription = "Photo ${idx + 1}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!isReadOnly && onAddMorePhotos != null) {
+                    OutlinedButton(
+                        onClick = onAddMorePhotos,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("article_preview_add_more_photos_button")
+                    ) {
+                        Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add More Photos to Article")
                     }
                 }
                 ImageMetadataDetailCard(
@@ -1658,7 +1801,11 @@ fun ArticlePreviewDialog(
             if (!isReadOnly) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (bmp != null) {
-                        TextButton(onClick = { onCropPhoto(bmp) }) {
+                        TextButton(
+                            onClick = {
+                                if (onCropPhotoAtIndex != null) onCropPhotoAtIndex(safeIndex, bmp) else onCropPhoto(bmp)
+                            }
+                        ) {
                             Icon(Icons.Rounded.CropRotate, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Crop")
@@ -1675,6 +1822,7 @@ fun ArticlePreviewDialog(
 private fun ArticleMetadataEditDialog(
     dialogTitle: String,
     bitmap: Bitmap?,
+    photosBase64: List<String> = emptyList(),
     initialName: String,
     initialPartyName: String,
     initialPrice: String,
@@ -1689,7 +1837,9 @@ private fun ArticleMetadataEditDialog(
     initialPiecesLeftHistory: List<PiecesLeftEntry> = emptyList(),
     availableCategories: List<String>,
     onCropClick: (() -> Unit)?,
-    onSave: (ImageMetadataDraft) -> Unit,
+    onCropPhotoAtIndex: ((index: Int, bitmap: Bitmap) -> Unit)? = null,
+    onAddMorePhotosClick: (() -> Unit)? = null,
+    onSave: (ImageMetadataDraft, List<String>) -> Unit,
     onDismiss: () -> Unit
 ) {
     var name by remember { mutableStateOf(initialName) }
@@ -1724,6 +1874,7 @@ private fun ArticleMetadataEditDialog(
             )
         )
     }
+    var editablePhotos by remember(photosBase64) { mutableStateOf(photosBase64) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1736,7 +1887,27 @@ private fun ArticleMetadataEditDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (bitmap != null && onCropClick != null) {
+                if (editablePhotos.isNotEmpty() && onAddMorePhotosClick != null) {
+                    ProductPhotosEditorSection(
+                        photosBase64 = editablePhotos,
+                        onCropPhotoAt = { idx, bmpToCrop ->
+                            if (onCropPhotoAtIndex != null) {
+                                onCropPhotoAtIndex(idx, bmpToCrop)
+                            } else {
+                                onCropClick?.invoke()
+                            }
+                        },
+                        onRemovePhotoAt = { idx ->
+                            if (editablePhotos.size > 1 && idx in editablePhotos.indices) {
+                                editablePhotos = editablePhotos.toMutableList().also { it.removeAt(idx) }
+                            }
+                        },
+                        onAddMorePhotosClick = onAddMorePhotosClick,
+                        cropButtonTag = "article_edit_crop_button",
+                        addMoreButtonTag = "article_edit_add_more_photos_button",
+                        removeButtonTag = "article_edit_remove_photo_button"
+                    )
+                } else if (bitmap != null && onCropClick != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1826,7 +1997,8 @@ private fun ArticleMetadataEditDialog(
                             piecesLeft = snapPieces,
                             piecesLeftDate = snapDate,
                             piecesLeftHistory = finalHistory
-                        )
+                        ),
+                        editablePhotos
                     )
                 },
                 modifier = Modifier.testTag("confirm_save_article_metadata_button")

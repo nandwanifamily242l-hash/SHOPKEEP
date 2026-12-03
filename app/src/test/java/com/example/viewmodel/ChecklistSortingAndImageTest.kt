@@ -284,4 +284,69 @@ class ChecklistSortingAndImageTest {
         assertThat(restored.librarySortOrder).isEqualTo(LibrarySortOrder.NAME_ASC)
         assertThat(restored.photoPickerSortOrder).isEqualTo(PhotoPickerSortOrder.NEWEST)
     }
+
+    @Test
+    fun imageUtils_splitProductPhotosAndBudgetFit_preservesOrderAndFitsBudget() {
+        val (primary, extras) = ImageUtils.splitProductPhotos(listOf("  ", "cover_b64 ", "", " extra1 ", "extra2"))
+        assertThat(primary).isEqualTo("cover_b64")
+        assertThat(extras).containsExactly("extra1", "extra2").inOrder()
+
+        val smallBmp1 = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888)
+        val smallBmp2 = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888)
+        val small1 = ImageUtils.encodeToBase64(smallBmp1, maxWidth = 40, quality = 80)
+        val small2 = ImageUtils.encodeToBase64(smallBmp2, maxWidth = 40, quality = 80)
+        val fitted = ImageUtils.fitPhotosForFirestoreBudget(listOf(small1, small2), maxTotalBase64Chars = 720_000)
+        assertThat(fitted).hasSize(2)
+        assertThat(fitted[0]).isEqualTo(small1)
+        assertThat(fitted[1]).isEqualTo(small2)
+    }
+
+    @Test
+    fun multiPhotoModels_combineCoverAndExtrasInLibraryAndHtmlExport() {
+        val bmp = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888)
+        val b1 = ImageUtils.encodeToBase64(bmp, maxWidth = 20, quality = 80)
+        val b2 = b1 + "==" // distinct base64 hash for library check
+        val item = ChecklistItem(
+            id = "multi_stock_1",
+            title = "Bridal Lehenga Set",
+            category = "Lehengas",
+            imageBase64 = b1,
+            extraImagesBase64 = listOf(b2)
+        )
+        assertThat(item.allImagesBase64()).containsExactly(b1, b2).inOrder()
+
+        val areaPhoto = com.example.data.model.AreaPhoto(
+            id = "multi_area_1",
+            title = "Rack Display",
+            imageBase64 = b1,
+            extraImagesBase64 = listOf(b2)
+        )
+        assertThat(areaPhoto.allImagesBase64()).containsExactly(b1, b2).inOrder()
+
+        val collected = com.example.ui.components.UploadedPhotoLibrary.collectEntries(
+            shopPhotos = listOf(areaPhoto),
+            stockItems = listOf(item),
+            sharedBoards = emptyList(),
+            sharedBoardItemsByCode = emptyMap()
+        )
+        assertThat(collected.count { it.id.startsWith("stock_multi_stock_1") }).isEqualTo(2)
+        assertThat(collected.count { it.id.startsWith("shop_multi_area_1") }).isEqualTo(2)
+
+        val html = com.example.ui.components.ShareUtils.buildChecklistHtml(
+            title = "Shop Stock",
+            sections = listOf(
+                "Lehengas" to listOf(
+                    com.example.ui.components.HtmlChecklistItem(
+                        title = item.title,
+                        category = item.category,
+                        imageBase64 = item.imageBase64,
+                        extraImagesBase64 = item.extraImagesBase64
+                    )
+                )
+            )
+        )
+        assertThat(html).contains("2 photos")
+        assertThat(html).contains("data-photos=")
+    }
 }
+

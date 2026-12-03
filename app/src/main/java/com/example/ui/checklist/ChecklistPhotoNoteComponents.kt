@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,13 +21,18 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.CropRotate
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -42,7 +49,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,6 +109,7 @@ fun ChecklistPhotoNoteCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    extraImagesBase64: List<String> = emptyList(),
     partyName: String = "",
     price: String = "",
     purchase: String = "",
@@ -106,6 +117,9 @@ fun ChecklistPhotoNoteCard(
     piecesLeft: String = "",
     piecesLeftDate: String = ""
 ) {
+    val totalPhotoCount = remember(imageBase64, extraImagesBase64) {
+        (listOf(imageBase64) + extraImagesBase64).count { it.isNotBlank() }
+    }
     val bitmap = remember(imageBase64) {
         ImageUtils.decodeBitmapFromBase64(imageBase64)
     }
@@ -134,8 +148,12 @@ fun ChecklistPhotoNoteCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(128.dp)
-                    .clickable { onPreviewPhoto() }
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable { onPreviewPhoto() }
+                ) {
                 if (bitmap != null) {
                     Image(
                         bitmap = bitmap.asImageBitmap(),
@@ -187,6 +205,7 @@ fun ChecklistPhotoNoteCard(
                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
                     )
                 }
+                }
 
                 // Top-left circular select / unselect toggle (48.dp touch target)
                 Box(
@@ -220,6 +239,36 @@ fun ChecklistPhotoNoteCard(
                                     modifier = Modifier.size(17.dp)
                                 )
                             }
+                        }
+                    }
+                }
+
+                if (totalPhotoCount > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.Black.copy(alpha = 0.68f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                            .testTag("photo_count_badge_$itemId")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Collections,
+                                contentDescription = "$totalPhotoCount photos",
+                                tint = Color.White,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "$totalPhotoCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
                         }
                     }
                 }
@@ -302,6 +351,176 @@ fun ChecklistPhotoNoteCard(
 }
 
 @Composable
+fun ProductPhotosEditorSection(
+    photosBase64: List<String>,
+    onCropPhotoAt: (index: Int, bitmap: Bitmap) -> Unit,
+    onRemovePhotoAt: (index: Int) -> Unit,
+    onAddMorePhotosClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    cropButtonTag: String = "edit_dialog_crop_photo_button",
+    addMoreButtonTag: String = "edit_dialog_add_more_photos_button",
+    removeButtonTag: String = "edit_dialog_remove_photo_button"
+) {
+    val cleanPhotos = remember(photosBase64) { photosBase64.filter { it.isNotBlank() } }
+    if (cleanPhotos.isEmpty()) {
+        OutlinedButton(
+            onClick = onAddMorePhotosClick,
+            modifier = modifier.fillMaxWidth().testTag(addMoreButtonTag)
+        ) {
+            Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Attach Photo(s)")
+        }
+        return
+    }
+
+    var selectedIdx by remember(cleanPhotos.size) { mutableIntStateOf(0) }
+    val safeIdx = selectedIdx.coerceIn(0, cleanPhotos.lastIndex)
+    val selectedBase64 = cleanPhotos[safeIdx]
+    val selectedBmp = remember(selectedBase64) { ImageUtils.decodeBitmapFromBase64(selectedBase64) }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (selectedBmp != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(130.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Image(
+                    bitmap = selectedBmp.asImageBitmap(),
+                    contentDescription = "Product photo ${safeIdx + 1}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (cleanPhotos.size > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.Black.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                    ) {
+                        Text(
+                            text = if (safeIdx == 0) "Cover • 1/${cleanPhotos.size}" else "${safeIdx + 1}/${cleanPhotos.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (cleanPhotos.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                cleanPhotos.forEachIndexed { idx, b64 ->
+                    val thumbBmp = remember(b64) { ImageUtils.decodeBitmapFromBase64(b64, maxDimension = 180) }
+                    val isCurrent = idx == safeIdx
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(
+                                width = if (isCurrent) 2.dp else 1.dp,
+                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .clickable { selectedIdx = idx }
+                            .testTag("edit_dialog_photo_thumb_$idx")
+                    ) {
+                        if (thumbBmp != null) {
+                            Image(
+                                bitmap = thumbBmp.asImageBitmap(),
+                                contentDescription = "Photo thumbnail ${idx + 1}",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.68f),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(2.dp)
+                                .size(18.dp)
+                                .clickable {
+                                    onRemovePhotoAt(idx)
+                                    if (selectedIdx >= cleanPhotos.size - 1) {
+                                        selectedIdx = (cleanPhotos.size - 2).coerceAtLeast(0)
+                                    }
+                                }
+                                .testTag("edit_dialog_remove_photo_at_$idx")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Remove photo ${idx + 1}",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (selectedBmp != null) {
+                OutlinedButton(
+                    onClick = { onCropPhotoAt(safeIdx, selectedBmp) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(cropButtonTag)
+                ) {
+                    Icon(Icons.Rounded.CropRotate, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Crop / Edit", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            OutlinedButton(
+                onClick = onAddMorePhotosClick,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(addMoreButtonTag)
+            ) {
+                Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Add Photos", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
+            TextButton(
+                onClick = {
+                    onRemovePhotoAt(safeIdx)
+                    if (selectedIdx >= cleanPhotos.size - 1) {
+                        selectedIdx = (cleanPhotos.size - 2).coerceAtLeast(0)
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                modifier = Modifier.testTag(removeButtonTag)
+            ) {
+                Text("Remove", maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
 fun ChecklistPhotoNotePreviewDialog(
     title: String,
     quantity: String,
@@ -320,15 +539,56 @@ fun ChecklistPhotoNotePreviewDialog(
     piecesLeftDate: String = "",
     piecesLeftHistory: List<PiecesLeftEntry> = emptyList(),
     onPiecesLeftHistoryChange: ((List<PiecesLeftEntry>) -> Unit)? = null,
-    onEditDetails: (() -> Unit)? = null
+    onEditDetails: (() -> Unit)? = null,
+    extraImagesBase64: List<String> = emptyList(),
+    onOpenEditorAtIndex: ((index: Int, bitmap: Bitmap) -> Unit)? = null,
+    onAddMorePhotos: (() -> Unit)? = null,
+    showSelectionToggle: Boolean = true
 ) {
+    val allPhotosBase64 = remember(extraImagesBase64) {
+        extraImagesBase64.filter { it.isNotBlank() }
+    }
+    var selectedPhotoIndex by remember(title, allPhotosBase64.size) { mutableIntStateOf(0) }
+    val totalPhotos = 1 + allPhotosBase64.size
+    val safeIndex = selectedPhotoIndex.coerceIn(0, (totalPhotos - 1).coerceAtLeast(0))
+    val activeBitmap = remember(safeIndex, bitmap, allPhotosBase64) {
+        if (safeIndex == 0) {
+            bitmap
+        } else {
+            ImageUtils.decodeBitmapFromBase64(allPhotosBase64[safeIndex - 1]) ?: bitmap
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(
-                text = title.ifBlank { "Photo Note" },
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title.ifBlank { "Photo Note" },
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (totalPhotos > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            text = "${safeIndex + 1}/$totalPhotos photos",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
         },
         text = {
             Column(
@@ -339,7 +599,7 @@ fun ChecklistPhotoNotePreviewDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .heightIn(max = 340.dp)
+                        .heightIn(max = 350.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -350,33 +610,107 @@ fun ChecklistPhotoNotePreviewDialog(
                             .clip(RoundedCornerShape(14.dp))
                     ) {
                         Image(
-                            bitmap = bitmap.asImageBitmap(),
+                            bitmap = activeBitmap.asImageBitmap(),
                             contentDescription = title,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .size(48.dp)
-                                .clickable { onToggleSelect() }
-                                .testTag("preview_photo_select_circle"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.45f),
-                                border = BorderStroke(2.dp, Color.White),
-                                modifier = Modifier.size(30.dp)
+                        if (showSelectionToggle) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .size(48.dp)
+                                    .clickable { onToggleSelect() }
+                                    .testTag("preview_photo_select_circle"),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (isSelected) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.45f),
+                                    border = BorderStroke(2.dp, Color.White),
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (isSelected) {
+                                            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (totalPhotos > 1) {
+                            if (safeIndex > 0) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .padding(6.dp)
+                                        .size(32.dp)
+                                        .clickable { selectedPhotoIndex = (safeIndex - 1).coerceAtLeast(0) }
+                                        .testTag("preview_prev_photo_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous photo", tint = Color.White)
+                                    }
+                                }
+                            }
+                            if (safeIndex < totalPhotos - 1) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(6.dp)
+                                        .size(32.dp)
+                                        .clickable { selectedPhotoIndex = (safeIndex + 1).coerceAtMost(totalPhotos - 1) }
+                                        .testTag("preview_next_photo_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Next photo", tint = Color.White)
                                     }
                                 }
                             }
                         }
                     }
+
+                    if (totalPhotos > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            repeat(totalPhotos) { idx ->
+                                val thumbBmp = remember(idx, bitmap, allPhotosBase64) {
+                                    if (idx == 0) bitmap else ImageUtils.decodeBitmapFromBase64(allPhotosBase64[idx - 1], maxDimension = 160)
+                                }
+                                val isActive = idx == safeIndex
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(
+                                            width = if (isActive) 2.dp else 1.dp,
+                                            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { selectedPhotoIndex = idx }
+                                        .testTag("preview_photo_thumb_$idx")
+                                ) {
+                                    if (thumbBmp != null) {
+                                        Image(
+                                            bitmap = thumbBmp.asImageBitmap(),
+                                            contentDescription = "Photo ${idx + 1}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     ImageMetadataDetailCard(
                         name = title,
                         partyName = partyName,
@@ -404,7 +738,13 @@ fun ChecklistPhotoNotePreviewDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
-                            onClick = onOpenEditor,
+                            onClick = {
+                                if (onOpenEditorAtIndex != null) {
+                                    onOpenEditorAtIndex(safeIndex, activeBitmap)
+                                } else {
+                                    onOpenEditor()
+                                }
+                            },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -428,16 +768,38 @@ fun ChecklistPhotoNotePreviewDialog(
                             }
                         }
                     }
-                    Button(
-                        onClick = onToggleSelect,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("preview_toggle_select_button")
-                    ) {
-                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (isSelected) "Unselect" else "Select", maxLines = 1)
+                    if (onAddMorePhotos != null || showSelectionToggle) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (onAddMorePhotos != null) {
+                                OutlinedButton(
+                                    onClick = onAddMorePhotos,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("preview_add_more_photos_button")
+                                ) {
+                                    Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Add Photos", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (showSelectionToggle) {
+                                Button(
+                                    onClick = onToggleSelect,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("preview_toggle_select_button")
+                                ) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (isSelected) "Unselect" else "Select", maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 }
             }

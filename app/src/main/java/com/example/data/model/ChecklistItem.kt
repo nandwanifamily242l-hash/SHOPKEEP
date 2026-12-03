@@ -27,8 +27,12 @@ data class ChecklistItem(
     @PropertyName("isDeleted")
     val isDeleted: Boolean = false,
     val imageBase64: String = "",
+    val extraImagesBase64: List<String> = emptyList(),
     val orderIndex: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val userId: String = ""
-)
+) {
+    fun allImagesBase64(): List<String> =
+        (listOf(imageBase64) + extraImagesBase64).map { it.trim() }.filter { it.isNotBlank() }
+}

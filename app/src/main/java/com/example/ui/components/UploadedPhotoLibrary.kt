@@ -101,68 +101,74 @@ object UploadedPhotoLibrary {
             val code = rawCode.trim().uppercase()
             if (code.isBlank()) return@forEach
             val boardLabel = boardTitleByCode[code] ?: code
-            items.filter { it.imageBase64.isNotBlank() }.forEach { item ->
+            items.forEach { item ->
+                val photos = item.allImagesBase64()
                 val ts = maxOf(item.updatedAt, item.createdAt)
-                entries.add(
-                    LibraryPhotoEntry(
-                        id = "board_${code}_${item.id}",
-                        title = item.title.trim().ifBlank { "Photo Note" },
-                        category = item.category.trim().ifBlank { "Supplies" },
-                        partyName = item.partyName.trim(),
-                        price = item.price.trim(),
-                        purchase = item.purchase.trim(),
-                        tags = item.tags.trim(),
-                        quantity = item.quantity.trim(),
-                        notes = item.notes.trim(),
-                        piecesLeft = item.piecesLeft.trim(),
-                        piecesLeftDate = item.piecesLeftDate.trim(),
-                        piecesLeftHistory = resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate),
-                        imageBase64 = item.imageBase64,
-                        sourceType = LibraryPhotoSourceType.SHARED_BOARD,
-                        sourceLabel = boardLabel,
-                        sourceBoardCode = code,
-                        timestamp = ts
+                photos.forEachIndexed { idx, imgB64 ->
+                    entries.add(
+                        LibraryPhotoEntry(
+                            id = if (idx == 0) "board_${code}_${item.id}" else "board_${code}_${item.id}_extra_$idx",
+                            title = item.title.trim().ifBlank { "Photo Note" },
+                            category = item.category.trim().ifBlank { "Supplies" },
+                            partyName = item.partyName.trim(),
+                            price = item.price.trim(),
+                            purchase = item.purchase.trim(),
+                            tags = item.tags.trim(),
+                            quantity = item.quantity.trim(),
+                            notes = item.notes.trim(),
+                            piecesLeft = item.piecesLeft.trim(),
+                            piecesLeftDate = item.piecesLeftDate.trim(),
+                            piecesLeftHistory = resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate),
+                            imageBase64 = imgB64,
+                            sourceType = LibraryPhotoSourceType.SHARED_BOARD,
+                            sourceLabel = boardLabel,
+                            sourceBoardCode = code,
+                            timestamp = ts
+                        )
                     )
-                )
+                }
             }
         }
 
         // 2. My Stock Lists photo notes
         stockItems
-            .filter { !it.isDeleted && it.imageBase64.isNotBlank() }
+            .filter { !it.isDeleted }
             .forEach { item ->
+                val photos = item.allImagesBase64()
                 val ts = maxOf(item.updatedAt, item.createdAt)
-                entries.add(
-                    LibraryPhotoEntry(
-                        id = "stock_${item.id}",
-                        title = item.title.trim().ifBlank { "Photo Note" },
-                        category = item.category.trim().ifBlank { "General Stock" },
-                        partyName = item.partyName.trim(),
-                        price = item.price.trim(),
-                        purchase = item.purchase.trim(),
-                        tags = item.tags.trim(),
-                        quantity = item.quantity.trim(),
-                        notes = item.notes.trim(),
-                        piecesLeft = item.piecesLeft.trim(),
-                        piecesLeftDate = item.piecesLeftDate.trim(),
-                        piecesLeftHistory = resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate),
-                        imageBase64 = item.imageBase64,
-                        sourceType = LibraryPhotoSourceType.STOCK_LIST,
-                        sourceLabel = "My Stock Lists",
-                        sourceBoardCode = null,
-                        timestamp = ts
+                photos.forEachIndexed { idx, imgB64 ->
+                    entries.add(
+                        LibraryPhotoEntry(
+                            id = if (idx == 0) "stock_${item.id}" else "stock_${item.id}_extra_$idx",
+                            title = item.title.trim().ifBlank { "Photo Note" },
+                            category = item.category.trim().ifBlank { "General Stock" },
+                            partyName = item.partyName.trim(),
+                            price = item.price.trim(),
+                            purchase = item.purchase.trim(),
+                            tags = item.tags.trim(),
+                            quantity = item.quantity.trim(),
+                            notes = item.notes.trim(),
+                            piecesLeft = item.piecesLeft.trim(),
+                            piecesLeftDate = item.piecesLeftDate.trim(),
+                            piecesLeftHistory = resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate),
+                            imageBase64 = imgB64,
+                            sourceType = LibraryPhotoSourceType.STOCK_LIST,
+                            sourceLabel = "My Stock Lists",
+                            sourceBoardCode = null,
+                            timestamp = ts
+                        )
                     )
-                )
+                }
             }
 
         // 3. Shop Photos gallery items
-        shopPhotos
-            .filter { it.imageBase64.isNotBlank() }
-            .forEach { photo ->
-                val ts = maxOf(photo.updatedAt, photo.createdAt)
+        shopPhotos.forEach { photo ->
+            val photos = photo.allImagesBase64()
+            val ts = maxOf(photo.updatedAt, photo.createdAt)
+            photos.forEachIndexed { idx, imgB64 ->
                 entries.add(
                     LibraryPhotoEntry(
-                        id = "shop_${photo.id}",
+                        id = if (idx == 0) "shop_${photo.id}" else "shop_${photo.id}_extra_$idx",
                         title = photo.title.trim().ifBlank { "Shop Photo" },
                         category = photo.category.trim().ifBlank { "Display Shelves" },
                         partyName = photo.partyName.trim(),
@@ -174,7 +180,7 @@ object UploadedPhotoLibrary {
                         piecesLeft = photo.piecesLeft.trim(),
                         piecesLeftDate = photo.piecesLeftDate.trim(),
                         piecesLeftHistory = resolvePiecesLeftHistory(photo.piecesLeftHistory, photo.piecesLeft, photo.piecesLeftDate),
-                        imageBase64 = photo.imageBase64,
+                        imageBase64 = imgB64,
                         sourceType = LibraryPhotoSourceType.SHOP_PHOTOS,
                         sourceLabel = "Shop Photos",
                         sourceBoardCode = null,
@@ -182,6 +188,7 @@ object UploadedPhotoLibrary {
                     )
                 )
             }
+        }
 
         // 4. Bills & attached article photos
         val billById = bills.associateBy { it.id }
@@ -212,34 +219,37 @@ object UploadedPhotoLibrary {
         billArticlesByBillId.forEach { (billId, articles) ->
             val parentBill = billById[billId]
             val billTitle = parentBill?.title?.trim().orEmpty().ifBlank { "Bill" }
-            articles.filter { it.imageBase64.isNotBlank() }.forEach { art ->
+            articles.forEach { art ->
+                val photos = art.allImagesBase64()
                 val ts = maxOf(art.updatedAt, art.createdAt)
-                entries.add(
-                    LibraryPhotoEntry(
-                        id = "billart_${billId}_${art.id}",
-                        title = art.title.trim().ifBlank { "Article Photo" },
-                        category = art.category.trim().ifBlank { parentBill?.category ?: "Suits" },
-                        partyName = art.partyName.trim().ifBlank { parentBill?.partyName.orEmpty() },
-                        price = art.price.trim(),
-                        purchase = art.purchase.trim(),
-                        profitPercentage = com.example.data.model.resolveDisplayProfitPercentage(
-                            art.profitPercentage,
-                            art.price,
-                            art.purchase
-                        ),
-                        tags = art.tags.trim(),
-                        quantity = art.quantity.trim(),
-                        notes = art.notes.trim(),
-                        piecesLeft = art.piecesLeft.trim(),
-                        piecesLeftDate = art.piecesLeftDate.trim(),
-                        piecesLeftHistory = resolvePiecesLeftHistory(art.piecesLeftHistory, art.piecesLeft, art.piecesLeftDate),
-                        imageBase64 = art.imageBase64,
-                        sourceType = LibraryPhotoSourceType.BILLS,
-                        sourceLabel = "Bills • $billTitle",
-                        sourceBoardCode = null,
-                        timestamp = ts
+                photos.forEachIndexed { idx, imgB64 ->
+                    entries.add(
+                        LibraryPhotoEntry(
+                            id = if (idx == 0) "billart_${billId}_${art.id}" else "billart_${billId}_${art.id}_extra_$idx",
+                            title = art.title.trim().ifBlank { "Article Photo" },
+                            category = art.category.trim().ifBlank { parentBill?.category ?: "Suits" },
+                            partyName = art.partyName.trim().ifBlank { parentBill?.partyName.orEmpty() },
+                            price = art.price.trim(),
+                            purchase = art.purchase.trim(),
+                            profitPercentage = com.example.data.model.resolveDisplayProfitPercentage(
+                                art.profitPercentage,
+                                art.price,
+                                art.purchase
+                            ),
+                            tags = art.tags.trim(),
+                            quantity = art.quantity.trim(),
+                            notes = art.notes.trim(),
+                            piecesLeft = art.piecesLeft.trim(),
+                            piecesLeftDate = art.piecesLeftDate.trim(),
+                            piecesLeftHistory = resolvePiecesLeftHistory(art.piecesLeftHistory, art.piecesLeft, art.piecesLeftDate),
+                            imageBase64 = imgB64,
+                            sourceType = LibraryPhotoSourceType.BILLS,
+                            sourceLabel = "Bills • $billTitle",
+                            sourceBoardCode = null,
+                            timestamp = ts
+                        )
                     )
-                )
+                }
             }
         }
 

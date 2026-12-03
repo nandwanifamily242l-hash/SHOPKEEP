@@ -245,6 +245,94 @@ class TaskRepositoryRuleTest : FirestoreEmulatorTestBase() {
         assertThat(permErr.message).contains(ALICE_EMAIL)
     }
 
+    @Test
+    fun multiPhotoEntries_persistCoverAndExtrasAsSingleDocumentInFirestore() = runBlocking<Unit> {
+        signInTestUser(ALICE_EMAIL)
+        val repo = TaskRepository(firestore, auth)
+
+        val checklistId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.upsertChecklistItem(
+                ChecklistItem(
+                    title = "Silk Kurta Set",
+                    category = "Suits",
+                    imageBase64 = "cover_stock",
+                    extraImagesBase64 = listOf("extra_stock_1", "extra_stock_2")
+                )
+            ).getOrThrow()
+        }
+        val personalItems = withTimeout(FLOW_TIMEOUT_MS) {
+            repo.observeChecklistItems().first { list -> list.any { it.id == checklistId } }
+        }
+        assertThat(personalItems.count { it.title == "Silk Kurta Set" }).isEqualTo(1)
+        val savedStock = personalItems.first { it.id == checklistId }
+        assertThat(savedStock.allImagesBase64()).containsExactly("cover_stock", "extra_stock_1", "extra_stock_2").inOrder()
+
+        val photoId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.upsertPhoto(
+                com.example.data.model.AreaPhoto(
+                    title = "Corner Shelf",
+                    category = "Display Shelves",
+                    imageBase64 = "cover_shop",
+                    extraImagesBase64 = listOf("extra_shop_1")
+                )
+            ).getOrThrow()
+        }
+        val savedPhotos = withTimeout(FLOW_TIMEOUT_MS) {
+            repo.observePhotos().first { list -> list.any { it.id == photoId } }
+        }
+        assertThat(savedPhotos.count { it.title == "Corner Shelf" }).isEqualTo(1)
+        assertThat(savedPhotos.first { it.id == photoId }.allImagesBase64())
+            .containsExactly("cover_shop", "extra_shop_1")
+            .inOrder()
+
+        val shareCode = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.createSharedChecklist("Multi Photo Board", isPublicEditable = true).getOrThrow()
+        }
+        val sharedId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.upsertSharedItem(
+                shareCode,
+                SharedChecklistItem(
+                    title = "Board Lehenga",
+                    category = "Lehengas",
+                    imageBase64 = "cover_shared",
+                    extraImagesBase64 = listOf("extra_shared_1", "extra_shared_2")
+                )
+            ).getOrThrow()
+        }
+        val sharedItems = withTimeout(FLOW_TIMEOUT_MS) {
+            repo.observeSharedChecklistItems(shareCode).first { list -> list.any { it.id == sharedId } }
+        }
+        assertThat(sharedItems.count { it.title == "Board Lehenga" }).isEqualTo(1)
+        assertThat(sharedItems.first { it.id == sharedId }.allImagesBase64())
+            .containsExactly("cover_shared", "extra_shared_1", "extra_shared_2")
+            .inOrder()
+    }
+
+    @Test
+    fun publishPersonalChecklistToPublicBoard_preservesOrderedCategories() = runBlocking<Unit> {
+        signInTestUser(ALICE_EMAIL)
+        val repo = TaskRepository(firestore, auth)
+
+        val items = listOf(
+            ChecklistItem(id = "i1", title = "Soda", category = "Beverages"),
+            ChecklistItem(id = "i2", title = "Suit", category = "Suits"),
+            ChecklistItem(id = "i3", title = "Kurti", category = "Kurtis")
+        )
+        val ordered = listOf("Suits", "Kurtis", "Beverages")
+        val code = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.publishPersonalChecklistToPublicBoard(
+                items = items,
+                title = "Album Sorted Board",
+                orderedCategories = ordered
+            ).getOrThrow()
+        }
+
+        val board = withTimeout(FLOW_TIMEOUT_MS) {
+            repo.observeSharedChecklist(code).first { it != null && it.categories.isNotEmpty() }
+        }!!
+        assertThat(board.categories.take(3)).containsExactly("Suits", "Kurtis", "Beverages").inOrder()
+    }
+
     private companion object {
         const val ALICE_EMAIL = "alice_owner@shopkeep.test"
         const val BOB_EMAIL = "bob_staff@shopkeep.test"
