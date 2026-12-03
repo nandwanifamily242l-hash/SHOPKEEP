@@ -1549,6 +1549,16 @@ async function openBoard(rawCode) {
       }
     });
 
+function isPermissionDeniedError(err) {
+  const code = String(err?.code || "").toLowerCase();
+  const msg = String(err?.message || "").toLowerCase();
+  return (
+    code.includes("permission-denied") ||
+    msg.includes("missing or insufficient permissions") ||
+    msg.includes("http 403")
+  );
+}
+
   // Real-time SDK listeners for live mark/unmark & stock updates
   const boardRef = doc(db, "shared_checklists", code);
   unsubBoard = onSnapshot(
@@ -1559,8 +1569,14 @@ async function openBoard(rawCode) {
     },
     (err) => {
       if (activeCode === code && !currentBoardData) {
-        boardTitle.textContent = "Unable to connect to live board";
-        boardMeta.textContent = err?.message || "Check internet connection.";
+        if (isPermissionDeniedError(err)) {
+          boardTitle.textContent = "Permission Required";
+          boardMeta.textContent = "Permission denied for this checklist link. Ask the owner to update Firestore rules or sign in with Google.";
+          if (signInBtn && !currentUser) signInBtn.classList.remove("hidden");
+        } else {
+          boardTitle.textContent = "Unable to connect to live board";
+          boardMeta.textContent = err?.message || "Check internet connection.";
+        }
       }
     }
   );
@@ -1574,7 +1590,13 @@ async function openBoard(rawCode) {
     },
     (err) => {
       if (activeCode === code && !hasItemsLoadedForBoard) {
-        categoriesContainer.innerHTML = `<p class="subtitle">Unable to load items: ${err?.message || "Connection error"}</p>`;
+        const friendly = isPermissionDeniedError(err)
+          ? "Permission denied reading items for this checklist. Sign in with the board owner's Google account or refresh after the owner shares an updated link."
+          : (err?.message || "Connection error");
+        categoriesContainer.innerHTML = `<p class="subtitle">Unable to load items: ${friendly}</p>`;
+        if (isPermissionDeniedError(err) && signInBtn && !currentUser) {
+          signInBtn.classList.remove("hidden");
+        }
       }
     }
   );
@@ -1629,8 +1651,11 @@ function subscribeToPublicDirectory(autoOpenDefault = true) {
     .then((data) => handlePublicDirectoryData(data, autoOpenDefault))
     .catch((err) => {
       if (autoOpenDefault && !activeCode) {
-        emptyTitle.textContent = "Connection Issue";
-        emptyDesc.textContent = `Could not reach ShopKeep server (${err?.message || "network error"}). Check internet and tap Retry.`;
+        emptyTitle.textContent = isPermissionDeniedError(err) ? "Permission Required" : "Connection Issue";
+        emptyDesc.textContent = isPermissionDeniedError(err)
+          ? "Permission denied loading ShopKeep Live directory. Sign in with Google or retry in a moment."
+          : `Could not reach ShopKeep server (${err?.message || "network error"}). Check internet and tap Retry.`;
+        if (isPermissionDeniedError(err) && signInBtn && !currentUser) signInBtn.classList.remove("hidden");
         if (retryLoadBtn) retryLoadBtn.classList.remove("hidden");
       }
     });
@@ -1643,8 +1668,11 @@ function subscribeToPublicDirectory(autoOpenDefault = true) {
     },
     (err) => {
       if (autoOpenDefault && !activeCode) {
-        emptyTitle.textContent = "Connection Issue";
-        emptyDesc.textContent = err?.message || "Unable to connect to Firebase Firestore.";
+        emptyTitle.textContent = isPermissionDeniedError(err) ? "Permission Required" : "Connection Issue";
+        emptyDesc.textContent = isPermissionDeniedError(err)
+          ? "Permission denied reading ShopKeep Live directory. Sign in with Google or ask the shop owner for a direct checklist link."
+          : (err?.message || "Unable to connect to Firebase Firestore.");
+        if (isPermissionDeniedError(err) && signInBtn && !currentUser) signInBtn.classList.remove("hidden");
         if (retryLoadBtn) retryLoadBtn.classList.remove("hidden");
       }
     }
@@ -2839,13 +2867,12 @@ async function loadPrivateSharedBills(code) {
     if (privateBillsSection) privateBillsSection.classList.remove("hidden");
     renderSharedBills();
   } catch (err) {
-    const codeStr = String(err?.code || "").toLowerCase();
-    if (codeStr.includes("permission-denied")) {
+    if (isPermissionDeniedError(err)) {
       showBillsAuthState({
         badgeText: `Access Denied for ${userEmail}`,
         isDenied: true,
         title: `Access Denied for ${userEmail}`,
-        desc: "Your Google email is not on the allowed list for this Bills link. Ask the shop owner to add your email, or switch to an invited Google account.",
+        desc: "Your Google email is not on the allowed list for this Bills link (or the link was deleted). Ask the shop owner to add your email, or switch Google account.",
         showSignIn: false,
         showSwitch: true,
         showRetry: false
@@ -3179,7 +3206,16 @@ if (saveReorderAlbumsBtn) {
         if (hasItemsLoadedForBoard) renderItems(latestItemsList);
         closeReorderAlbumsModal();
       } catch (err) {
-        alert("Could not save album order: " + (err?.message || "Permission denied"));
+        if (isPermissionDeniedError(err)) {
+          categorySortMode = "custom";
+          saveCategorySortMode("custom");
+          if (categorySortSelect) categorySortSelect.value = "custom";
+          selectedCategoryFilter = "ALL";
+          if (hasItemsLoadedForBoard) renderItems(latestItemsList);
+          closeReorderAlbumsModal();
+        } else {
+          alert("Could not save album order: " + (err?.message || "Connection error"));
+        }
       } finally {
         saveReorderAlbumsBtn.disabled = false;
       }

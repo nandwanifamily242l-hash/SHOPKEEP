@@ -333,6 +333,58 @@ class TaskRepositoryRuleTest : FirestoreEmulatorTestBase() {
         assertThat(board.categories.take(3)).containsExactly("Suits", "Kurtis", "Beverages").inOrder()
     }
 
+    @Test
+    fun publishPersonalChecklistToPublicBoard_secondOwner_succeedsWhenPublicDefaultOwnedByAnotherUser() = runBlocking<Unit> {
+        signInTestUser(ALICE_EMAIL)
+        val aliceRepo = TaskRepository(firestore, auth)
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            aliceRepo.publishPersonalChecklistToPublicBoard(
+                items = listOf(ChecklistItem(id = "a1", title = "Tea", category = "Beverages")),
+                title = "Alice Public Board"
+            ).getOrThrow()
+        }
+
+        signInTestUser(BOB_EMAIL)
+        val bobRepo = TaskRepository(firestore, auth)
+        val bobCode = withTimeout(DEFAULT_TIMEOUT_MS) {
+            bobRepo.publishPersonalChecklistToPublicBoard(
+                items = listOf(ChecklistItem(id = "b1", title = "Suit", category = "Suits")),
+                title = "Bob Public Board"
+            ).getOrThrow()
+        }
+        assertThat(bobCode).isNotEmpty()
+
+        val bobBoard = withTimeout(FLOW_TIMEOUT_MS) {
+            bobRepo.observeSharedChecklist(bobCode).first { it != null }
+        }
+        assertThat(bobBoard?.title).isEqualTo("Bob Public Board")
+    }
+
+    @Test
+    fun joinSharedChecklist_viewOnlyBoard_succeedsReadOnlyWithoutPermissionDenied() = runBlocking<Unit> {
+        signInTestUser(ALICE_EMAIL)
+        val aliceRepo = TaskRepository(firestore, auth)
+        val shareCode = withTimeout(DEFAULT_TIMEOUT_MS) {
+            aliceRepo.createSharedChecklist("View Only Stock", isPublicEditable = false).getOrThrow()
+        }
+
+        signInTestUser(BOB_EMAIL)
+        val bobRepo = TaskRepository(firestore, auth)
+        val joined = withTimeout(DEFAULT_TIMEOUT_MS) {
+            bobRepo.joinSharedChecklist("https://nandwanifamily242l-hash.github.io/SHOPKEEP/?checklist=$shareCode").getOrThrow()
+        }
+        assertThat(joined.shareCode).isEqualTo(shareCode)
+        assertThat(joined.isPublicEditable).isFalse()
+    }
+
+    @Test
+    fun extractShareCode_parsesEncodedAndCaseInsensitiveChecklistLinks() {
+        val repo = TaskRepository(firestore, auth)
+        assertThat(repo.extractShareCode("https://nandwanifamily242l-hash.github.io/SHOPKEEP/?CHECKLIST=shop-12ab%2F")).isEqualTo("SHOP-12AB")
+        assertThat(repo.extractShareCode("https://nandwanifamily242l-hash.github.io/SHOPKEEP/?board=shop-99xy&v=2")).isEqualTo("SHOP-99XY")
+        assertThat(repo.extractShareCode("https://nandwanifamily242l-hash.github.io/SHOPKEEP/")).isEqualTo(TaskRepository.PUBLIC_DEFAULT_BOARD_ID)
+    }
+
     private companion object {
         const val ALICE_EMAIL = "alice_owner@shopkeep.test"
         const val BOB_EMAIL = "bob_staff@shopkeep.test"

@@ -796,8 +796,19 @@ class TaskRepository(
             "updatedAt" to now
         )
         sharedChecklistsCol().document(code).set(payload).await()
-        setPublicDefaultBoard(code, cleanTitle, isPublicEditable).getOrThrow()
+        setPublicDefaultBoard(code, cleanTitle, isPublicEditable)
         code
+    }
+
+    private fun canWriteBoardSnapshot(
+        snap: com.google.firebase.firestore.DocumentSnapshot,
+        uid: String
+    ): Boolean {
+        if (!snap.exists()) return true
+        val ownerId = snap.getString("ownerId").orEmpty()
+        if (ownerId == uid) return true
+        val members = (snap.get("memberIds") as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
+        return uid in members
     }
 
     suspend fun setPublicDefaultBoard(
@@ -813,6 +824,11 @@ class TaskRepository(
         val pointerRef = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID)
         val existingSnap = pointerRef.get().await()
         if (existingSnap.exists()) {
+            if (!canWriteBoardSnapshot(existingSnap, user.uid)) {
+                throw IllegalStateException(
+                    "The global public directory belongs to another owner account. Share this board's direct link (?checklist=$code) instead."
+                )
+            }
             pointerRef.update(
                 mapOf(
                     "activeShareCode" to code,
@@ -841,7 +857,7 @@ class TaskRepository(
         shareCode: String,
         isPublicEditable: Boolean
     ): Result<Unit> = runCatching {
-        requireUid()
+        val uid = requireUid()
         val code = shareCode.trim().uppercase()
         val now = System.currentTimeMillis()
         sharedChecklistsCol().document(code).update(
@@ -849,10 +865,15 @@ class TaskRepository(
         ).await()
         val pointerRef = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID)
         val pointerSnap = pointerRef.get().await()
-        if (pointerSnap.exists() && pointerSnap.getString("activeShareCode") == code) {
-            pointerRef.update(
-                mapOf("isPublicEditable" to isPublicEditable, "updatedAt" to now)
-            ).await()
+        if (pointerSnap.exists() &&
+            pointerSnap.getString("activeShareCode") == code &&
+            canWriteBoardSnapshot(pointerSnap, uid)
+        ) {
+            runCatching {
+                pointerRef.update(
+                    mapOf("isPublicEditable" to isPublicEditable, "updatedAt" to now)
+                ).await()
+            }
         }
     }
 
@@ -863,7 +884,7 @@ class TaskRepository(
     ): Result<String> = runCatching {
         val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
         val uidSlug = user.uid.replace(Regex("[^A-Za-z0-9]"), "").take(6).uppercase().ifBlank { "PUBLIC" }
-        val code = "SHOP-$uidSlug"
+        var code = "SHOP-$uidSlug"
         val now = System.currentTimeMillis()
         val cleanTitle = title.trim().ifBlank { "Shop Stock Checklist" }.take(120)
         val activeItems = items.filter { !it.isDeleted }
@@ -873,8 +894,13 @@ class TaskRepository(
                 listOf("Beverages", "Dairy & Cold", "Snacks", "Supplies")
             ).distinctBy { it.lowercase() }
 
-        val boardRef = sharedChecklistsCol().document(code)
-        val existingBoard = boardRef.get().await()
+        var boardRef = sharedChecklistsCol().document(code)
+        var existingBoard = boardRef.get().await()
+        if (existingBoard.exists() && !canWriteBoardSnapshot(existingBoard, user.uid)) {
+            code = "SHOP-" + UUID.randomUUID().toString().take(6).uppercase()
+            boardRef = sharedChecklistsCol().document(code)
+            existingBoard = boardRef.get().await()
+        }
         if (existingBoard.exists()) {
             boardRef.update(
                 mapOf(
@@ -939,7 +965,7 @@ class TaskRepository(
             }
         }
 
-        setPublicDefaultBoard(code, cleanTitle, isPublicEditable = true).getOrThrow()
+        setPublicDefaultBoard(code, cleanTitle, isPublicEditable = true)
         code
     }
 
@@ -959,13 +985,16 @@ class TaskRepository(
         val snap = docRef.get().await()
         val board = snap.toObjectSafe<SharedChecklist>()?.copy(id = snap.id)
             ?: throw NoSuchElementException("Shared checklist '$code' not found")
-        if (!board.memberIds.contains(uid)) {
-            docRef.update(
-                mapOf(
-                    "memberIds" to FieldValue.arrayUnion(uid),
-                    "updatedAt" to System.currentTimeMillis()
-                )
-            ).await()
+        val isMemberOrOwner = board.ownerId == uid || board.memberIds.contains(uid)
+        if (!isMemberOrOwner && board.isPublicEditable) {
+            runCatching {
+                docRef.update(
+                    mapOf(
+                        "memberIds" to FieldValue.arrayUnion(uid),
+                        "updatedAt" to System.currentTimeMillis()
+                    )
+                ).await()
+            }
         }
         board
     }
@@ -1239,7 +1268,7 @@ class TaskRepository(
     }
 
     suspend fun renameSharedChecklist(shareCode: String, newTitle: String): Result<Unit> = runCatching {
-        requireUid()
+        val uid = requireUid()
         val code = shareCode.trim().uppercase()
         val cleanTitle = newTitle.trim().take(120)
         require(code.isNotBlank() && cleanTitle.isNotEmpty()) { "Board name cannot be empty" }
@@ -1249,10 +1278,15 @@ class TaskRepository(
         ).await()
         val pointerRef = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID)
         val pointerSnap = pointerRef.get().await()
-        if (pointerSnap.exists() && pointerSnap.getString("activeShareCode") == code) {
-            pointerRef.update(
-                mapOf("title" to cleanTitle, "updatedAt" to now)
-            ).await()
+        if (pointerSnap.exists() &&
+            pointerSnap.getString("activeShareCode") == code &&
+            canWriteBoardSnapshot(pointerSnap, uid)
+        ) {
+            runCatching {
+                pointerRef.update(
+                    mapOf("title" to cleanTitle, "updatedAt" to now)
+                ).await()
+            }
         }
     }
 
@@ -1273,8 +1307,11 @@ class TaskRepository(
             boardRef.delete().await()
             val pointerRef = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID)
             val pointerSnap = pointerRef.get().await()
-            if (pointerSnap.exists() && pointerSnap.getString("activeShareCode") == code) {
-                pointerRef.delete().await()
+            if (pointerSnap.exists() &&
+                pointerSnap.getString("activeShareCode") == code &&
+                pointerSnap.getString("ownerId").orEmpty() == uid
+            ) {
+                runCatching { pointerRef.delete().await() }
             }
         } else {
             boardRef.update(
@@ -1338,6 +1375,10 @@ class TaskRepository(
             return@runCatching
         }
 
+        if (!canWriteBoardSnapshot(snap, user.uid)) {
+            return@runCatching
+        }
+
         val currentActive = snap.getString("activeShareCode").orEmpty().trim().uppercase()
         val activeExists = currentActive.isNotEmpty() &&
             filtered.any { it.shareCode.equals(currentActive, ignoreCase = true) }
@@ -1379,14 +1420,25 @@ class TaskRepository(
 
     fun extractShareCode(input: String): String {
         val trimmed = input.trim()
-        if (trimmed.contains("checklist=")) {
-            val after = trimmed.substringAfter("checklist=").substringBefore("&").substringBefore("#")
-            val decoded = after.trim().trim('/').uppercase()
+        val queryMatch = Regex("[?&#](?:checklist|board)=([^&#]+)", RegexOption.IGNORE_CASE).find(trimmed)
+        if (queryMatch != null) {
+            val raw = queryMatch.groupValues[1]
+            val urlDecoded = runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+            val decoded = urlDecoded.trim().trim('/').uppercase()
             if (decoded.isNotEmpty()) return decoded
         }
-        if (trimmed.contains("/checklist/")) {
-            val after = trimmed.substringAfter("/checklist/").substringBefore("?").substringBefore("#").substringBefore("/")
-            val decoded = after.trim().uppercase()
+        val bareQueryMatch = Regex("^(?:checklist|board)=([^&#]+)", RegexOption.IGNORE_CASE).find(trimmed)
+        if (bareQueryMatch != null) {
+            val raw = bareQueryMatch.groupValues[1]
+            val urlDecoded = runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+            val decoded = urlDecoded.trim().trim('/').uppercase()
+            if (decoded.isNotEmpty()) return decoded
+        }
+        val pathMatch = Regex("/checklist/([^/?#]+)", RegexOption.IGNORE_CASE).find(trimmed)
+        if (pathMatch != null) {
+            val raw = pathMatch.groupValues[1]
+            val urlDecoded = runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+            val decoded = urlDecoded.trim().uppercase()
             if (decoded.isNotEmpty()) return decoded
         }
         if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
@@ -2298,28 +2350,37 @@ class TaskRepository(
         }
 
         coroutineScope {
-            val billsDeferred = async {
-                billsQuery.get().await().documents.mapNotNull { doc ->
-                    doc.toObjectSafe<ShopBill>()?.copy(id = doc.id)
-                }.sortedByDescending { it.createdAt }
-            }
-            val articlesDeferred = async {
-                articlesQuery.get().await().documents.mapNotNull { doc ->
-                    doc.toObjectSafe<BillArticlePhoto>()?.copy(id = doc.id)
-                }.sortedWith(
-                    compareBy<BillArticlePhoto>(
-                        { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE },
-                        { it.createdAt }
+            try {
+                val billsDeferred = async {
+                    billsQuery.get().await().documents.mapNotNull { doc ->
+                        doc.toObjectSafe<ShopBill>()?.copy(id = doc.id)
+                    }.sortedByDescending { it.createdAt }
+                }
+                val articlesDeferred = async {
+                    articlesQuery.get().await().documents.mapNotNull { doc ->
+                        doc.toObjectSafe<BillArticlePhoto>()?.copy(id = doc.id)
+                    }.sortedWith(
+                        compareBy<BillArticlePhoto>(
+                            { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE },
+                            { it.createdAt }
+                        )
                     )
+                }
+                val bills = billsDeferred.await()
+                val articles = articlesDeferred.await().groupBy { it.billId }
+                SharedBillBundle(
+                    link = link,
+                    bills = bills,
+                    articlesByBillId = articles
                 )
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    throw SecurityException(
+                        "Access denied: ${emailLower.ifBlank { "your Google account" }} is not authorized to view all bills in this link."
+                    )
+                }
+                throw e
             }
-            val bills = billsDeferred.await()
-            val articles = articlesDeferred.await().groupBy { it.billId }
-            SharedBillBundle(
-                link = link,
-                bills = bills,
-                articlesByBillId = articles
-            )
         }
     }
 }

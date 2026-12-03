@@ -608,6 +608,38 @@ test("Email-restricted shared_bills allow only owner and verified listed emails,
     aliceDb.collection("shared_bills").doc(shareCode).collection("bills").doc("b1").delete()
   );
   await assertSucceeds(aliceDb.collection("shared_bills").doc(shareCode).delete());
+
+  // Non-existent/deleted shared_bills doc returns exists === false (not PERMISSION_DENIED) for signed-in users,
+  // while unauthenticated users remain denied
+  const missingBillsSnap = await assertSucceeds(
+    friendDb.collection("shared_bills").doc("BILLS-DOES-NOT-EXIST").get()
+  );
+  if (missingBillsSnap.exists) {
+    throw new Error("Expected missing shared_bills doc to have exists === false");
+  }
+  await assertFails(unauthDb.collection("shared_bills").doc("BILLS-DOES-NOT-EXIST").get());
+
+  // Non-member cannot self-join a strictly view-only board (isPublicEditable: false)
+  await assertSucceeds(
+    aliceDb.collection("shared_checklists").doc("SHOP-VIEWONLY").set({
+      shareCode: "SHOP-VIEWONLY",
+      title: "Strict Read Only",
+      ownerId: ALICE_UID,
+      ownerName: "Alice",
+      memberIds: [ALICE_UID],
+      isPublicEditable: false,
+      createdAt: 7100,
+      updatedAt: 7100,
+    })
+  );
+  await assertFails(
+    strangerDb.collection("shared_checklists").doc("SHOP-VIEWONLY").update({
+      memberIds: [ALICE_UID, "stranger_uid"],
+      updatedAt: 7110,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("shared_checklists").doc("SHOP-VIEWONLY").delete());
 });
+
 
 
