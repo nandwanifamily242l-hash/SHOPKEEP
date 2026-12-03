@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CategorySortHelper
 import com.example.data.model.HouseholdTask
 import com.example.data.model.TaskPriority
 import com.example.viewmodel.ShopKeepUiState
@@ -62,12 +63,16 @@ fun TasksScreen(
     var editingTask by remember { mutableStateOf<HouseholdTask?>(null) }
 
     val filteredTasks = remember(uiState.tasks, filter) {
-        when (filter) {
+        val matching = when (filter) {
             "Pending" -> uiState.tasks.filter { !it.isDeleted && !it.isCompleted }
             "Bills" -> uiState.tasks.filter { !it.isDeleted && it.category.equals("Bill", ignoreCase = true) }
             "Completed" -> uiState.tasks.filter { !it.isDeleted && it.isCompleted }
             "Trash" -> uiState.tasks.filter { it.isDeleted }
             else -> uiState.tasks.filter { !it.isDeleted }
+        }
+        matching.sortedWith { a, b ->
+            val cmp = CategorySortHelper.compareNaturally(a.title, b.title)
+            if (cmp != 0) cmp else b.createdAt.compareTo(a.createdAt)
         }
     }
 

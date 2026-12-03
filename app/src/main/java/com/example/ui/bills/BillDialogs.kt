@@ -1,6 +1,11 @@
 package com.example.ui.bills
 
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -91,8 +96,10 @@ import com.example.data.model.finalizePiecesLeftHistory
 import com.example.data.model.latestPiecesSnapshot
 import com.example.data.model.resolveDisplayProfitPercentage
 import com.example.data.model.resolvePiecesLeftHistory
+import com.example.ui.checklist.ImageFooterDetails
 import com.example.ui.checklist.ImageMetadataDetailCard
 import com.example.ui.checklist.ImageMetadataDraft
+import com.example.ui.components.EditableOptionDropdownField
 import com.example.ui.checklist.ImageMetadataFormFields
 import com.example.ui.checklist.ProductPhotosEditorSection
 import com.example.ui.checklist.formatPiecesLeftSummary
@@ -124,6 +131,7 @@ fun ZoomableBillPhotoDialog(
     title: String,
     subtitle: String = "",
     bitmap: Bitmap,
+    footerDetails: List<Pair<String, String>> = emptyList(),
     onCropClick: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -249,73 +257,149 @@ fun ZoomableBillPhotoDialog(
                     }
                 }
 
-                // Bottom zoom controls (+, -, 1x reset)
-                Surface(
-                    shape = RoundedCornerShape(28.dp),
-                    color = Color.Black.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                // Bottom footer details + zoom controls (+, -, 1x reset)
+                val visibleFooterDetails = remember(footerDetails) {
+                    footerDetails.filter { it.first.isNotBlank() && it.second.isNotBlank() }
+                }
+                var isZoomFooterExpanded by remember(visibleFooterDetails) { mutableStateOf(true) }
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 24.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    if (visibleFooterDetails.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color.Black.copy(alpha = 0.74f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("zoom_photo_footer")
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { isZoomFooterExpanded = !isZoomFooterExpanded }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .testTag("zoom_photo_footer_toggle"),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Details (${visibleFooterDetails.size})",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Icon(
+                                        imageVector = if (isZoomFooterExpanded) {
+                                            Icons.Rounded.KeyboardArrowDown
+                                        } else {
+                                            Icons.Rounded.KeyboardArrowUp
+                                        },
+                                        contentDescription = if (isZoomFooterExpanded) {
+                                            "Collapse details footer"
+                                        } else {
+                                            "Expand details footer"
+                                        },
+                                        tint = Color.White.copy(alpha = 0.9f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                AnimatedVisibility(
+                                    visible = isZoomFooterExpanded,
+                                    enter = expandVertically() + fadeIn(),
+                                    exit = shrinkVertically() + fadeOut()
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 112.dp)
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        visibleFooterDetails.forEach { (label, value) ->
+                                            Text(
+                                                text = "$label: $value",
+                                                color = Color.White.copy(alpha = 0.92f),
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(28.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
                     ) {
-                        IconButton(
-                            onClick = {
-                                val next = clampScale(scale - 0.5f)
-                                scale = next
-                                if (next <= 1.02f) offset = Offset.Zero
-                            },
-                            enabled = scale > 1.02f,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("zoom_out_button")
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                Icons.Rounded.ZoomOut,
-                                contentDescription = "Zoom out",
-                                tint = if (scale > 1.02f) Color.White else Color.White.copy(alpha = 0.35f)
+                            IconButton(
+                                onClick = {
+                                    val next = clampScale(scale - 0.5f)
+                                    scale = next
+                                    if (next <= 1.02f) offset = Offset.Zero
+                                },
+                                enabled = scale > 1.02f,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("zoom_out_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ZoomOut,
+                                    contentDescription = "Zoom out",
+                                    tint = if (scale > 1.02f) Color.White else Color.White.copy(alpha = 0.35f)
+                                )
+                            }
+                            Text(
+                                text = "${((scale * 10f).roundToInt() / 10f)}x",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp)
+                                    .testTag("zoom_scale_label")
                             )
-                        }
-                        Text(
-                            text = "${((scale * 10f).roundToInt() / 10f)}x",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .padding(horizontal = 8.dp)
-                                .testTag("zoom_scale_label")
-                        )
-                        IconButton(
-                            onClick = { scale = clampScale(scale + 0.5f) },
-                            enabled = scale < 5f,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("zoom_in_button")
-                        ) {
-                            Icon(
-                                Icons.Rounded.ZoomIn,
-                                contentDescription = "Zoom in",
-                                tint = if (scale < 5f) Color.White else Color.White.copy(alpha = 0.35f)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                scale = 1f
-                                offset = Offset.Zero
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("zoom_reset_button")
-                        ) {
-                            Icon(
-                                Icons.Rounded.CenterFocusStrong,
-                                contentDescription = "Reset zoom",
-                                tint = Color.White
-                            )
+                            IconButton(
+                                onClick = { scale = clampScale(scale + 0.5f) },
+                                enabled = scale < 5f,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("zoom_in_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ZoomIn,
+                                    contentDescription = "Zoom in",
+                                    tint = if (scale < 5f) Color.White else Color.White.copy(alpha = 0.35f)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("zoom_reset_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.CenterFocusStrong,
+                                    contentDescription = "Reset zoom",
+                                    tint = Color.White
+                                )
+                            }
                         }
                     }
                 }
@@ -333,6 +417,13 @@ fun AddOrEditBillDialog(
     initialCategory: String,
     availableParties: List<String> = emptyList(),
     initialPartyName: String = "",
+    availableTags: List<String> = emptyList(),
+    onAddCategory: ((String) -> Unit)? = null,
+    onEditCategory: ((oldValue: String, newValue: String) -> Unit)? = null,
+    onAddParty: ((String) -> Unit)? = null,
+    onEditParty: ((oldValue: String, newValue: String) -> Unit)? = null,
+    onAddTag: ((String) -> Unit)? = null,
+    onEditTag: ((oldValue: String, newValue: String) -> Unit)? = null,
     existingArticlesCount: Int = 0,
     onPickBillPhotoClick: () -> Unit,
     onCropBillPhotoClick: (Bitmap) -> Unit,
@@ -663,14 +754,16 @@ fun AddOrEditBillDialog(
                     }
                 }
 
-                OutlinedTextField(
+                EditableOptionDropdownField(
                     value = category,
                     onValueChange = { category = it },
-                    label = { Text("Category (Suits, Sarees, Pant-Shirts, ...)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("bill_category_input")
+                    label = "Category (Suits, Sarees, Pant-Shirts, ...)",
+                    entityLabel = "Category",
+                    options = availableCategories,
+                    testTag = "bill_category_input",
+                    isMultiToken = false,
+                    onAddOption = onAddCategory,
+                    onEditOption = onEditCategory
                 )
 
                 OutlinedTextField(
@@ -683,14 +776,16 @@ fun AddOrEditBillDialog(
                         .testTag("bill_title_input")
                 )
 
-                OutlinedTextField(
+                EditableOptionDropdownField(
                     value = partyName,
                     onValueChange = { partyName = it },
-                    label = { Text("Party / Supplier Name") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("bill_party_input")
+                    label = "Party / Supplier Name",
+                    entityLabel = "Party Name",
+                    options = availableParties,
+                    testTag = "bill_party_input",
+                    isMultiToken = false,
+                    onAddOption = onAddParty,
+                    onEditOption = onEditParty
                 )
 
                 if (availableParties.isNotEmpty()) {
@@ -746,14 +841,17 @@ fun AddOrEditBillDialog(
                         .testTag("bill_amount_input")
                 )
 
-                OutlinedTextField(
+                EditableOptionDropdownField(
                     value = tags,
                     onValueChange = { tags = it },
-                    label = { Text("Tags (comma separated)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("bill_tags_input")
+                    label = "Tags (comma separated)",
+                    entityLabel = "Tag",
+                    placeholder = "Select or type comma-separated tags",
+                    options = availableTags,
+                    testTag = "bill_tags_input",
+                    isMultiToken = true,
+                    onAddOption = onAddTag,
+                    onEditOption = onEditTag
                 )
 
                 OutlinedTextField(
@@ -813,6 +911,14 @@ fun AddOrEditBillDialog(
             initialPiecesLeftDate = target.piecesLeftDate,
             initialPiecesLeftHistory = target.piecesLeftHistory,
             availableCategories = availableCategories,
+            availableParties = availableParties,
+            onAddParty = onAddParty,
+            onEditParty = onEditParty,
+            availableTags = availableTags,
+            onAddTag = onAddTag,
+            onEditTag = onEditTag,
+            onAddCategory = onAddCategory,
+            onEditCategory = onEditCategory,
             onCropClick = if (bmp != null) {
                 {
                     onCropDraftArticleClick(target, bmp)
@@ -1168,63 +1274,110 @@ fun BillDetailDialog(
                     verticalAlignment = Alignment.Top
                 ) {
                     if (billBitmap != null) {
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .width(116.dp)
-                                .height(104.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .clickable { onZoomBillPhoto(billBitmap) }
-                                .testTag("detail_bill_photo_box")
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
                         ) {
-                            Image(
-                                bitmap = billBitmap.asImageBitmap(),
-                                contentDescription = bill.title.ifBlank { "Bill photo" },
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color.Black.copy(alpha = 0.68f),
+                            Box(
                                 modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(4.dp)
+                                    .fillMaxWidth()
+                                    .height(104.dp)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
                                     .clickable { onZoomBillPhoto(billBitmap) }
-                                    .testTag("detail_zoom_bill_button")
+                                    .testTag("detail_bill_photo_box")
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.ZoomIn,
-                                        contentDescription = "Zoom bill photo",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Text(
-                                        text = "Zoom",
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                            }
-                            if (!isReadOnly) {
+                                Image(
+                                    bitmap = billBitmap.asImageBitmap(),
+                                    contentDescription = bill.title.ifBlank { "Bill photo" },
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                                    color = Color.Black.copy(alpha = 0.68f),
                                     modifier = Modifier
-                                        .align(Alignment.TopEnd)
+                                        .align(Alignment.BottomEnd)
                                         .padding(4.dp)
-                                        .clickable { onCropBillPhoto(billBitmap) }
+                                        .clickable { onZoomBillPhoto(billBitmap) }
+                                        .testTag("detail_zoom_bill_button")
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.CropRotate,
-                                        contentDescription = "Crop bill photo",
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.ZoomIn,
+                                            contentDescription = "Zoom bill photo",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = "Zoom",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                                if (!isReadOnly) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
                                         modifier = Modifier
+                                            .align(Alignment.TopEnd)
                                             .padding(4.dp)
-                                            .size(13.dp)
+                                            .clickable { onCropBillPhoto(billBitmap) }
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.CropRotate,
+                                            contentDescription = "Crop bill photo",
+                                            modifier = Modifier
+                                                .padding(4.dp)
+                                                .size(13.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            val billThumbCaption = listOfNotNull(
+                                bill.billNumber.takeIf { it.isNotBlank() }?.let { "#$it" },
+                                bill.totalAmount.takeIf { it.isNotBlank() }?.let { "Amt: $it" }
+                            ).joinToString(" • ")
+                            if (billThumbCaption.isNotBlank()) {
+                                var isThumbFooterExpanded by remember(bill.id) { mutableStateOf(true) }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { isThumbFooterExpanded = !isThumbFooterExpanded }
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                        .testTag("detail_bill_photo_footer_toggle"),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (isThumbFooterExpanded) "Bill Info" else "Details",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Icon(
+                                        imageVector = if (isThumbFooterExpanded) {
+                                            Icons.Rounded.KeyboardArrowUp
+                                        } else {
+                                            Icons.Rounded.KeyboardArrowDown
+                                        },
+                                        contentDescription = if (isThumbFooterExpanded) "Collapse bill caption" else "Expand bill caption",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                                AnimatedVisibility(visible = isThumbFooterExpanded) {
+                                    Text(
+                                        text = billThumbCaption,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 4.dp)
                                     )
                                 }
                             }
@@ -1396,57 +1549,22 @@ fun BillDetailDialog(
                                                     }
                                                 }
                                             }
-                                            Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp)) {
-                                                Text(
-                                                    text = article.title.ifBlank { "Article" },
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                if (article.quantity.isNotBlank()) {
-                                                    Text(
-                                                        text = "Qty: ${article.quantity}",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.tertiary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                                if (article.price.isNotBlank()) {
-                                                    Text(
-                                                        text = article.price,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                                val resolvedProfit = resolveDisplayProfitPercentage(
-                                                    explicitProfit = article.profitPercentage,
-                                                    price = article.price,
-                                                    purchase = article.purchase
-                                                )
-                                                if (resolvedProfit.isNotBlank()) {
-                                                    Text(
-                                                        text = "Profit: $resolvedProfit",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.secondary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                                val piecesSummary = formatPiecesLeftSummary(article.piecesLeft, article.piecesLeftDate)
-                                                if (piecesSummary.isNotBlank()) {
-                                                    Text(
-                                                        text = piecesSummary,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.tertiary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                            }
+                                            ImageFooterDetails(
+                                                title = article.title.ifBlank { "Article" },
+                                                category = article.category,
+                                                partyName = article.partyName,
+                                                price = article.price,
+                                                purchase = article.purchase,
+                                                profitPercentage = article.profitPercentage,
+                                                quantity = article.quantity,
+                                                piecesLeft = article.piecesLeft,
+                                                piecesLeftDate = article.piecesLeftDate,
+                                                tags = article.tags,
+                                                notes = article.notes,
+                                                compact = true,
+                                                separateMetricLines = true,
+                                                footerTestTag = "detail_article_footer_${article.id}"
+                                            )
                                         }
                                     }
                                 }
@@ -1509,6 +1627,14 @@ private fun DetailInfoRow(label: String, value: String) {
 fun ArticlePreviewDialog(
     article: BillArticlePhoto,
     availableCategories: List<String>,
+    availableParties: List<String> = emptyList(),
+    onAddParty: ((String) -> Unit)? = null,
+    onEditParty: ((oldValue: String, newValue: String) -> Unit)? = null,
+    availableTags: List<String> = emptyList(),
+    onAddTag: ((String) -> Unit)? = null,
+    onEditTag: ((oldValue: String, newValue: String) -> Unit)? = null,
+    onAddCategory: ((String) -> Unit)? = null,
+    onEditCategory: ((oldValue: String, newValue: String) -> Unit)? = null,
     onZoomPhoto: (Bitmap) -> Unit,
     onCropPhoto: (Bitmap) -> Unit,
     onCropPhotoAtIndex: ((index: Int, bitmap: Bitmap) -> Unit)? = null,
@@ -1547,6 +1673,14 @@ fun ArticlePreviewDialog(
             initialPiecesLeftDate = article.piecesLeftDate,
             initialPiecesLeftHistory = article.piecesLeftHistory,
             availableCategories = availableCategories,
+            availableParties = availableParties,
+            onAddParty = onAddParty,
+            onEditParty = onEditParty,
+            availableTags = availableTags,
+            onAddTag = onAddTag,
+            onEditTag = onEditTag,
+            onAddCategory = onAddCategory,
+            onEditCategory = onEditCategory,
             onCropClick = if (bmp != null) {
                 {
                     if (onCropPhotoAtIndex != null) onCropPhotoAtIndex(safeIndex, bmp) else onCropPhoto(bmp)
@@ -1836,6 +1970,14 @@ private fun ArticleMetadataEditDialog(
     initialPiecesLeftDate: String = "",
     initialPiecesLeftHistory: List<PiecesLeftEntry> = emptyList(),
     availableCategories: List<String>,
+    availableParties: List<String> = emptyList(),
+    onAddParty: ((String) -> Unit)? = null,
+    onEditParty: ((oldValue: String, newValue: String) -> Unit)? = null,
+    availableTags: List<String> = emptyList(),
+    onAddTag: ((String) -> Unit)? = null,
+    onEditTag: ((oldValue: String, newValue: String) -> Unit)? = null,
+    onAddCategory: ((String) -> Unit)? = null,
+    onEditCategory: ((oldValue: String, newValue: String) -> Unit)? = null,
     onCropClick: (() -> Unit)?,
     onCropPhotoAtIndex: ((index: Int, bitmap: Bitmap) -> Unit)? = null,
     onAddMorePhotosClick: (() -> Unit)? = null,
@@ -1954,6 +2096,14 @@ private fun ArticleMetadataEditDialog(
                     notes = notes,
                     onNotesChange = { notes = it },
                     availableCategories = availableCategories,
+                    availableParties = availableParties,
+                    onAddParty = onAddParty,
+                    onEditParty = onEditParty,
+                    availableTags = availableTags,
+                    onAddTag = onAddTag,
+                    onEditTag = onEditTag,
+                    onAddCategory = onAddCategory,
+                    onEditCategory = onEditCategory,
                     nameLabel = "1. Name (e.g. Anarkali Suit)",
                     quantity = quantity,
                     onQuantityChange = { quantity = it },

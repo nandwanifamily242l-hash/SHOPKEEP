@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CategorySortHelper
 import com.example.data.model.HabitFrequency
 import com.example.viewmodel.ShopKeepUiState
 import com.example.viewmodel.TaskViewModel
@@ -54,6 +55,12 @@ fun HabitsScreen(
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     val today = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    val sortedHabits = remember(uiState.habits) {
+        uiState.habits.sortedWith { a, b ->
+            val cmp = CategorySortHelper.compareNaturally(a.title, b.title)
+            if (cmp != 0) cmp else a.createdAt.compareTo(b.createdAt)
+        }
+    }
 
     Scaffold(
         floatingActionButton = {
@@ -102,7 +109,7 @@ fun HabitsScreen(
                     }
                 }
             } else {
-                items(uiState.habits, key = { it.id }) { habit ->
+                items(sortedHabits, key = { it.id }) { habit ->
                     val doneToday = today in habit.completedDates
                     Card(
                         shape = RoundedCornerShape(16.dp),

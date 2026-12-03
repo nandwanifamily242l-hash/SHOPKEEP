@@ -187,7 +187,7 @@ fun UploadedPhotoLibraryBrowser(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedSourceKey by remember { mutableStateOf(LibraryPhotoEntry.SOURCE_ALL) }
-    var localSortOrder by remember { mutableStateOf(sortOrder ?: LibrarySortOrder.NEWEST) }
+    var localSortOrder by remember { mutableStateOf(sortOrder ?: LibrarySortOrder.NAME_ASC) }
     val activeSortOrder = sortOrder ?: localSortOrder
     var showSortMenu by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -619,56 +619,27 @@ private fun LibraryPhotoGridCard(
                 }
             }
 
-            Column(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = entry.title,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = entry.category,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val extraMeta = buildCompactPhotoSubtitle(
-                    partyName = entry.partyName,
-                    price = entry.price,
-                    purchase = entry.purchase,
-                    profitPercentage = entry.profitPercentage,
-                    tags = entry.tags,
-                    quantity = entry.quantity,
-                    piecesLeft = entry.piecesLeft,
-                    piecesLeftDate = entry.piecesLeftDate
-                )
-                if (extraMeta.isNotBlank()) {
-                    Text(
-                        text = extraMeta,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                val sourceBadge = if (entry.usedInSources.size > 1) {
-                    "${entry.sourceLabel} +${entry.usedInSources.size - 1}"
-                } else {
-                    entry.sourceLabel
-                }
-                Text(
-                    text = sourceBadge,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            val sourceBadge = if (entry.usedInSources.size > 1) {
+                "${entry.sourceLabel} +${entry.usedInSources.size - 1}"
+            } else {
+                entry.sourceLabel
             }
+            ImageFooterDetails(
+                title = entry.title,
+                category = entry.category,
+                partyName = entry.partyName,
+                price = entry.price,
+                purchase = entry.purchase,
+                profitPercentage = entry.profitPercentage,
+                quantity = entry.quantity,
+                piecesLeft = entry.piecesLeft,
+                piecesLeftDate = entry.piecesLeftDate,
+                tags = entry.tags,
+                notes = entry.notes,
+                extraBadge = sourceBadge,
+                isSelected = isSelected,
+                footerTestTag = "library_photo_footer_${entry.id}"
+            )
         }
     }
 }

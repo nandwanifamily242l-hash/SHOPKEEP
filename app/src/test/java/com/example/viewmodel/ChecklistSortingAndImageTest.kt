@@ -348,5 +348,135 @@ class ChecklistSortingAndImageTest {
         assertThat(html).contains("2 photos")
         assertThat(html).contains("data-photos=")
     }
+
+    @Test
+    fun taskViewModel_distinctMetadataOptions_andAddRenamePropagateAcrossRecords() = runBlocking {
+        val (context, vm) = createViewModel()
+        val store = SortPreferencesStore(context)
+
+        val sampleState = com.example.viewmodel.ShopKeepUiState(
+            customPartyNames = listOf("Apex Looms"),
+            customTags = listOf("festive"),
+            customPhotoCategories = listOf("Rack A"),
+            checklistItems = listOf(
+                ChecklistItem(id = "c1", title = "Suit", partyName = "Kiran Textiles", tags = "festive, bridal"),
+                ChecklistItem(id = "c2", title = "Kurta", partyName = "Jaipur Loom", tags = "daily, cotton")
+            ),
+            photos = listOf(
+                com.example.data.model.AreaPhoto(
+                    id = "p1",
+                    title = "Corner",
+                    category = "Showcase",
+                    partyName = "Kiran Textiles",
+                    tags = "festive, new"
+                )
+            ),
+            bills = listOf(
+                com.example.data.model.ShopBill(
+                    id = "b1",
+                    title = "Invoice 1",
+                    partyName = "Surat Mills",
+                    category = "Sarees",
+                    tags = "bridal, wholesale"
+                )
+            ),
+            billArticlesByBillId = mapOf(
+                "b1" to listOf(
+                    com.example.data.model.BillArticlePhoto(
+                        id = "a1",
+                        billId = "b1",
+                        title = "Zari Saree",
+                        partyName = "Surat Mills",
+                        tags = "silk, festive"
+                    )
+                )
+            )
+        )
+
+        val parties = vm.distinctPartyNameOptions(sampleState)
+        assertThat(parties).containsExactly("Apex Looms", "Jaipur Loom", "Kiran Textiles", "Surat Mills").inOrder()
+
+        val tags = vm.distinctTagOptions(sampleState)
+        assertThat(tags).containsExactly("bridal", "cotton", "daily", "festive", "new", "silk", "wholesale").inOrder()
+
+        val photoCats = vm.distinctPhotoCategories(sampleState)
+        assertThat(photoCats).contains("Showcase")
+        assertThat(photoCats).contains("Rack A")
+
+        vm.addCustomPartyName("Bombay Dyeing")
+        vm.addCustomTag("wedding")
+        vm.addPhotoCategory("Window Display")
+
+        assertThat(vm.uiState.value.customPartyNames).contains("Bombay Dyeing")
+        assertThat(vm.uiState.value.customTags).contains("wedding")
+        assertThat(vm.uiState.value.customPhotoCategories).contains("Window Display")
+
+        vm.renamePartyName("Bombay Dyeing", "Mumbai Fabrics")
+        assertThat(vm.uiState.value.customPartyNames).contains("Mumbai Fabrics")
+        assertThat(vm.uiState.value.customPartyNames).doesNotContain("Bombay Dyeing")
+
+        vm.renameTag("wedding", "shaadi")
+        assertThat(vm.uiState.value.customTags).contains("shaadi")
+        assertThat(vm.uiState.value.customTags).doesNotContain("wedding")
+
+        vm.renamePhotoCategory("Window Display", "Front Window")
+        assertThat(vm.uiState.value.customPhotoCategories).contains("Front Window")
+
+        withTimeout(5000) {
+            while (true) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                val persisted = store.sortPreferencesFlow.first()
+                if (persisted.customParties.contains("Mumbai Fabrics") &&
+                    persisted.customTags.contains("shaadi") &&
+                    persisted.customPhotoCategories.contains("Front Window")
+                ) {
+                    break
+                }
+                delay(25)
+            }
+        }
+    }
+
+    @Test
+    fun defaultSortOptions_areAlphabeticalAtoZEverywhere() {
+        val defaults = SortPreferences()
+        assertThat(defaults.checklistSortOption).isEqualTo(ChecklistSortOption.ALPHABETICAL_ASC)
+        assertThat(defaults.sharedChecklistSortOption).isEqualTo(ChecklistSortOption.ALPHABETICAL_ASC)
+        assertThat(defaults.checklistItemSortOption).isEqualTo(ChecklistItemSortOption.NAME_ASC)
+        assertThat(defaults.sharedItemSortOption).isEqualTo(ChecklistItemSortOption.NAME_ASC)
+        assertThat(defaults.billCategorySortOption).isEqualTo(ChecklistSortOption.ALPHABETICAL_ASC)
+        assertThat(defaults.photoCategorySortOption).isEqualTo(ChecklistSortOption.ALPHABETICAL_ASC)
+        assertThat(defaults.librarySortOrder).isEqualTo(LibrarySortOrder.NAME_ASC)
+        assertThat(defaults.photoPickerSortOrder).isEqualTo(PhotoPickerSortOrder.NAME_ASC)
+
+        val initialState = com.example.viewmodel.ShopKeepUiState()
+        assertThat(initialState.checklistSortOption).isEqualTo(ChecklistSortOption.ALPHABETICAL_ASC)
+        assertThat(initialState.sharedChecklistSortOption).isEqualTo(ChecklistSortOption.ALPHABETICAL_ASC)
+        assertThat(initialState.checklistItemSortOption).isEqualTo(ChecklistItemSortOption.NAME_ASC)
+        assertThat(initialState.sharedItemSortOption).isEqualTo(ChecklistItemSortOption.NAME_ASC)
+        assertThat(initialState.billCategorySortOption).isEqualTo(ChecklistSortOption.ALPHABETICAL_ASC)
+        assertThat(initialState.photoCategorySortOption).isEqualTo(ChecklistSortOption.ALPHABETICAL_ASC)
+        assertThat(initialState.librarySortOrder).isEqualTo(LibrarySortOrder.NAME_ASC)
+        assertThat(initialState.photoPickerSortOrder).isEqualTo(PhotoPickerSortOrder.NAME_ASC)
+
+        val b1 = ImageUtils.encodeToBase64(Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888), maxWidth = 16, quality = 80) + "a"
+        val b2 = b1 + "b"
+        val b3 = b1 + "c"
+        val entries = com.example.ui.components.UploadedPhotoLibrary.collectEntries(
+            shopPhotos = listOf(
+                com.example.data.model.AreaPhoto(id = "p10", title = "10. Zari Rack", category = "Suits", imageBase64 = b1, createdAt = 300L),
+                com.example.data.model.AreaPhoto(id = "p2", title = "2. Bridal Counter", category = "Kurtis", imageBase64 = b2, createdAt = 100L),
+                com.example.data.model.AreaPhoto(id = "p1", title = "1. Anarkali Wall", category = "Sarees", imageBase64 = b3, createdAt = 200L)
+            ),
+            stockItems = emptyList(),
+            sharedBoards = emptyList(),
+            sharedBoardItemsByCode = emptyMap()
+        )
+        assertThat(entries.map { it.title }).containsExactly("1. Anarkali Wall", "2. Bridal Counter", "10. Zari Rack").inOrder()
+
+        val defaultFiltered = com.example.ui.components.UploadedPhotoLibrary.filterAndSort(entries = entries)
+        assertThat(defaultFiltered.map { it.title }).containsExactly("1. Anarkali Wall", "2. Bridal Counter", "10. Zari Rack").inOrder()
+    }
 }
+
 

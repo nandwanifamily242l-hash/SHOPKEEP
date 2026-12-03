@@ -6,7 +6,9 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.CategorySortHelper
 import com.example.data.model.ChecklistItemSortOption
 import com.example.data.model.ChecklistSortOption
 import com.example.ui.components.LibrarySortOrder
@@ -23,12 +25,15 @@ private val Context.sortPreferencesDataStore: DataStore<Preferences> by preferen
 data class SortPreferences(
     val checklistSortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
     val sharedChecklistSortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
-    val checklistItemSortOption: ChecklistItemSortOption = ChecklistItemSortOption.SAVED_ORDER,
-    val sharedItemSortOption: ChecklistItemSortOption = ChecklistItemSortOption.SAVED_ORDER,
-    val billCategorySortOption: ChecklistSortOption = ChecklistSortOption.CUSTOM_ORDER,
+    val checklistItemSortOption: ChecklistItemSortOption = ChecklistItemSortOption.NAME_ASC,
+    val sharedItemSortOption: ChecklistItemSortOption = ChecklistItemSortOption.NAME_ASC,
+    val billCategorySortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
     val photoCategorySortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
-    val librarySortOrder: LibrarySortOrder = LibrarySortOrder.NEWEST,
-    val photoPickerSortOrder: PhotoPickerSortOrder = PhotoPickerSortOrder.NAME_ASC
+    val librarySortOrder: LibrarySortOrder = LibrarySortOrder.NAME_ASC,
+    val photoPickerSortOrder: PhotoPickerSortOrder = PhotoPickerSortOrder.NAME_ASC,
+    val customParties: List<String> = emptyList(),
+    val customTags: List<String> = emptyList(),
+    val customPhotoCategories: List<String> = emptyList()
 )
 
 class SortPreferencesStore(context: Context) {
@@ -38,79 +43,11 @@ class SortPreferencesStore(context: Context) {
         .catch { err ->
             if (err is IOException) emit(emptyPreferences()) else throw err
         }
-        .map { prefs ->
-            SortPreferences(
-                checklistSortOption = parseEnum(
-                    prefs[KEY_CHECKLIST_CATEGORY_SORT],
-                    ChecklistSortOption.ALPHABETICAL_ASC
-                ),
-                sharedChecklistSortOption = parseEnum(
-                    prefs[KEY_SHARED_CATEGORY_SORT],
-                    ChecklistSortOption.ALPHABETICAL_ASC
-                ),
-                checklistItemSortOption = parseEnum(
-                    prefs[KEY_CHECKLIST_ITEM_SORT],
-                    ChecklistItemSortOption.SAVED_ORDER
-                ),
-                sharedItemSortOption = parseEnum(
-                    prefs[KEY_SHARED_ITEM_SORT],
-                    ChecklistItemSortOption.SAVED_ORDER
-                ),
-                billCategorySortOption = parseEnum(
-                    prefs[KEY_BILL_CATEGORY_SORT],
-                    ChecklistSortOption.CUSTOM_ORDER
-                ),
-                photoCategorySortOption = parseEnum(
-                    prefs[KEY_PHOTO_CATEGORY_SORT],
-                    ChecklistSortOption.ALPHABETICAL_ASC
-                ),
-                librarySortOrder = parseEnum(
-                    prefs[KEY_LIBRARY_SORT],
-                    LibrarySortOrder.NEWEST
-                ),
-                photoPickerSortOrder = parseEnum(
-                    prefs[KEY_PICKER_SORT],
-                    PhotoPickerSortOrder.NAME_ASC
-                )
-            )
-        }
+        .map { prefs -> readFromPreferences(prefs) }
 
     suspend fun update(transform: (SortPreferences) -> SortPreferences) {
         dataStore.edit { prefs ->
-            val current = SortPreferences(
-                checklistSortOption = parseEnum(
-                    prefs[KEY_CHECKLIST_CATEGORY_SORT],
-                    ChecklistSortOption.ALPHABETICAL_ASC
-                ),
-                sharedChecklistSortOption = parseEnum(
-                    prefs[KEY_SHARED_CATEGORY_SORT],
-                    ChecklistSortOption.ALPHABETICAL_ASC
-                ),
-                checklistItemSortOption = parseEnum(
-                    prefs[KEY_CHECKLIST_ITEM_SORT],
-                    ChecklistItemSortOption.SAVED_ORDER
-                ),
-                sharedItemSortOption = parseEnum(
-                    prefs[KEY_SHARED_ITEM_SORT],
-                    ChecklistItemSortOption.SAVED_ORDER
-                ),
-                billCategorySortOption = parseEnum(
-                    prefs[KEY_BILL_CATEGORY_SORT],
-                    ChecklistSortOption.CUSTOM_ORDER
-                ),
-                photoCategorySortOption = parseEnum(
-                    prefs[KEY_PHOTO_CATEGORY_SORT],
-                    ChecklistSortOption.ALPHABETICAL_ASC
-                ),
-                librarySortOrder = parseEnum(
-                    prefs[KEY_LIBRARY_SORT],
-                    LibrarySortOrder.NEWEST
-                ),
-                photoPickerSortOrder = parseEnum(
-                    prefs[KEY_PICKER_SORT],
-                    PhotoPickerSortOrder.NAME_ASC
-                )
-            )
+            val current = readFromPreferences(prefs)
             val updated = transform(current)
             prefs[KEY_CHECKLIST_CATEGORY_SORT] = updated.checklistSortOption.name
             prefs[KEY_SHARED_CATEGORY_SORT] = updated.sharedChecklistSortOption.name
@@ -120,8 +57,56 @@ class SortPreferencesStore(context: Context) {
             prefs[KEY_PHOTO_CATEGORY_SORT] = updated.photoCategorySortOption.name
             prefs[KEY_LIBRARY_SORT] = updated.librarySortOrder.name
             prefs[KEY_PICKER_SORT] = updated.photoPickerSortOrder.name
+            prefs[KEY_CUSTOM_PARTIES] = cleanOptions(updated.customParties).toSet()
+            prefs[KEY_CUSTOM_TAGS] = cleanOptions(updated.customTags).toSet()
+            prefs[KEY_CUSTOM_PHOTO_CATEGORIES] = cleanOptions(updated.customPhotoCategories).toSet()
         }
     }
+
+    private fun readFromPreferences(prefs: Preferences): SortPreferences =
+        SortPreferences(
+            checklistSortOption = parseEnum(
+                prefs[KEY_CHECKLIST_CATEGORY_SORT],
+                ChecklistSortOption.ALPHABETICAL_ASC
+            ),
+            sharedChecklistSortOption = parseEnum(
+                prefs[KEY_SHARED_CATEGORY_SORT],
+                ChecklistSortOption.ALPHABETICAL_ASC
+            ),
+            checklistItemSortOption = parseEnum(
+                prefs[KEY_CHECKLIST_ITEM_SORT],
+                ChecklistItemSortOption.NAME_ASC
+            ),
+            sharedItemSortOption = parseEnum(
+                prefs[KEY_SHARED_ITEM_SORT],
+                ChecklistItemSortOption.NAME_ASC
+            ),
+            billCategorySortOption = parseEnum(
+                prefs[KEY_BILL_CATEGORY_SORT],
+                ChecklistSortOption.ALPHABETICAL_ASC
+            ),
+            photoCategorySortOption = parseEnum(
+                prefs[KEY_PHOTO_CATEGORY_SORT],
+                ChecklistSortOption.ALPHABETICAL_ASC
+            ),
+            librarySortOrder = parseEnum(
+                prefs[KEY_LIBRARY_SORT],
+                LibrarySortOrder.NAME_ASC
+            ),
+            photoPickerSortOrder = parseEnum(
+                prefs[KEY_PICKER_SORT],
+                PhotoPickerSortOrder.NAME_ASC
+            ),
+            customParties = cleanOptions(prefs[KEY_CUSTOM_PARTIES]?.toList().orEmpty()),
+            customTags = cleanOptions(prefs[KEY_CUSTOM_TAGS]?.toList().orEmpty()),
+            customPhotoCategories = cleanOptions(prefs[KEY_CUSTOM_PHOTO_CATEGORIES]?.toList().orEmpty())
+        )
+
+    private fun cleanOptions(raw: List<String>): List<String> =
+        raw.map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .sortedWith { a, b -> CategorySortHelper.compareNaturally(a, b) }
 
     private inline fun <reified T : Enum<T>> parseEnum(raw: String?, fallback: T): T {
         if (raw.isNullOrBlank()) return fallback
@@ -137,5 +122,8 @@ class SortPreferencesStore(context: Context) {
         val KEY_PHOTO_CATEGORY_SORT = stringPreferencesKey("photo_category_sort")
         val KEY_LIBRARY_SORT = stringPreferencesKey("library_sort")
         val KEY_PICKER_SORT = stringPreferencesKey("picker_sort")
+        val KEY_CUSTOM_PARTIES = stringSetPreferencesKey("custom_parties")
+        val KEY_CUSTOM_TAGS = stringSetPreferencesKey("custom_tags")
+        val KEY_CUSTOM_PHOTO_CATEGORIES = stringSetPreferencesKey("custom_photo_categories")
     }
 }

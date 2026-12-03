@@ -289,10 +289,20 @@ object ShareUtils {
                     .photo-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: pointer; }
                     .mark-circle { position: absolute; top: 6px; left: 6px; width: 28px; height: 28px; border-radius: 999px; border: 2px solid #fff; background: rgba(0,0,0,0.48); color: #fff; font-weight: 800; font-size: 14px; display: grid; place-items: center; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,0.35); }
                     .photo-card.checked .mark-circle { background: #1a3878; }
-                    .photo-info { padding: 7px 8px; min-width: 0; }
-                    .photo-title { font-size: 12px; font-weight: 600; color: #121826; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                    .photo-info { padding: 8px 9px; min-width: 0; border-top: 1px solid #e2e8f0; background: #ffffff; display: grid; gap: 3px; }
+                    .photo-footer-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; }
+                    .photo-footer-toggle { border: none; background: #eef2ff; color: #1a3878; border-radius: 6px; font-size: 11px; font-weight: 800; width: 22px; height: 22px; display: grid; place-items: center; cursor: pointer; flex-shrink: 0; padding: 0; }
+                    .photo-footer-body { display: grid; gap: 3px; }
+                    .photo-info.collapsed .photo-footer-body { display: none; }
+                    .photo-info.collapsed .photo-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                    .photo-title { font-size: 12px; font-weight: 700; color: #121826; line-height: 1.3; word-break: break-word; flex: 1; min-width: 0; }
                     .photo-card.checked .photo-title { text-decoration: line-through; color: #475569; }
-                    .photo-sub { font-size: 11px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+                    .photo-badges { display: flex; flex-wrap: wrap; gap: 4px; }
+                    .photo-badge-cat { font-size: 10px; font-weight: 700; color: #1a3878; background: #eef2ff; padding: 1px 6px; border-radius: 6px; }
+                    .photo-badge-party { font-size: 10px; font-weight: 600; color: #7c2d12; background: #ffedd5; padding: 1px 6px; border-radius: 6px; }
+                    .photo-sub { font-size: 11px; color: #475569; line-height: 1.35; word-break: break-word; }
+                    .photo-tags { font-size: 11px; font-weight: 600; color: #0f766e; word-break: break-word; }
+                    .photo-notes { font-size: 11px; color: #64748b; line-height: 1.35; word-break: break-word; }
                     .text-row { display: flex; align-items: center; gap: 10px; padding: 8px 4px; border-top: 1px solid #eef1f8; cursor: pointer; }
                     .text-row input[type="checkbox"] { width: 18px; height: 18px; flex-shrink: 0; cursor: pointer; }
                     .text-main { flex: 1; min-width: 0; }
@@ -469,7 +479,9 @@ object ShareUtils {
                                 ["1. Name", card.dataset.name || ""],
                                 ["2. Party Name", card.dataset.party || ""],
                                 ["3. Price", card.dataset.price || ""],
+                                ["Quantity", card.dataset.quantity || ""],
                                 ["4. Purchase", card.dataset.purchase || ""],
+                                ["Profit %", card.dataset.profit || ""],
                                 ["5. Category", card.dataset.category || ""],
                                 ["6. Tags", card.dataset.tags || ""],
                                 ["7. Notes", card.dataset.notes || ""],
@@ -533,6 +545,18 @@ object ShareUtils {
                             refreshCounts();
                           });
                         }
+                        const footerInfo = card.querySelector(".photo-info");
+                        const footerHead = card.querySelector(".photo-footer-head");
+                        const footerToggle = card.querySelector(".photo-footer-toggle");
+                        if (footerInfo && footerHead && footerToggle) {
+                          footerHead.addEventListener("click", (e) => {
+                            e.stopPropagation();
+                            const nextCollapsed = !footerInfo.classList.contains("collapsed");
+                            footerInfo.classList.toggle("collapsed", nextCollapsed);
+                            footerToggle.textContent = nextCollapsed ? "\u25BE" : "\u25B4";
+                            footerToggle.setAttribute("aria-expanded", String(!nextCollapsed));
+                          });
+                        }
                       });
 
                       document.querySelectorAll(".text-row input[type='checkbox']").forEach((cb) => {
@@ -561,15 +585,14 @@ object ShareUtils {
         val photosJson = JSONArray().apply {
             allDataSrcs.forEach { put(it) }
         }.toString()
+        val resolvedProfit = com.example.data.model.resolveDisplayProfitPercentage("", item.price, item.purchase)
         val subParts = mutableListOf<String>()
-        if (item.partyName.isNotBlank()) subParts.add(item.partyName.trim())
         if (item.price.isNotBlank()) subParts.add("Price: ${item.price.trim()}")
+        if (item.quantity.isNotBlank()) subParts.add("Qty: ${item.quantity.trim()}")
         if (item.purchase.isNotBlank()) subParts.add("Pur: ${item.purchase.trim()}")
-        if (item.quantity.isNotBlank()) subParts.add(item.quantity.trim())
+        if (resolvedProfit.isNotBlank()) subParts.add("Profit: $resolvedProfit")
         val piecesSummary = com.example.ui.checklist.formatPiecesLeftSummary(item.piecesLeft, item.piecesLeftDate)
         if (piecesSummary.isNotBlank()) subParts.add(piecesSummary)
-        if (item.tags.isNotBlank()) subParts.add("#${item.tags.trim()}")
-        if (item.notes.isNotBlank()) subParts.add(item.notes.trim())
         val sub = subParts.joinToString(" • ")
         val resolvedHistory = resolvePiecesLeftHistory(
             history = item.piecesLeftHistory,
@@ -592,7 +615,9 @@ object ShareUtils {
         sb.append(" data-name=\"${escapeHtml(item.title.ifBlank { "Photo Note" })}\"")
         sb.append(" data-party=\"${escapeHtml(item.partyName.trim())}\"")
         sb.append(" data-price=\"${escapeHtml(item.price.trim())}\"")
+        sb.append(" data-quantity=\"${escapeHtml(item.quantity.trim())}\"")
         sb.append(" data-purchase=\"${escapeHtml(item.purchase.trim())}\"")
+        sb.append(" data-profit=\"${escapeHtml(resolvedProfit)}\"")
         sb.append(" data-category=\"${escapeHtml(item.category.trim())}\"")
         sb.append(" data-tags=\"${escapeHtml(item.tags.trim())}\"")
         sb.append(" data-notes=\"${escapeHtml(item.notes.trim())}\"")
@@ -607,10 +632,40 @@ object ShareUtils {
             sb.append("<span class=\"photo-count-pill\">${allDataSrcs.size} photos</span>")
         }
         sb.append("</div>")
+        val hasFooterDetails = item.category.isNotBlank() ||
+            item.partyName.isNotBlank() ||
+            sub.isNotBlank() ||
+            item.tags.isNotBlank() ||
+            item.notes.isNotBlank()
         sb.append("<div class=\"photo-info\">")
+        sb.append("<div class=\"photo-footer-head\">")
         sb.append("<div class=\"photo-title\">${escapeHtml(item.title.ifBlank { "Photo Note" })}</div>")
-        if (sub.isNotBlank()) {
-            sb.append("<div class=\"photo-sub\">${escapeHtml(sub)}</div>")
+        if (hasFooterDetails) {
+            sb.append("<button type=\"button\" class=\"photo-footer-toggle\" aria-expanded=\"true\" title=\"Collapse or expand details\">&#9652;</button>")
+        }
+        sb.append("</div>")
+        if (hasFooterDetails) {
+            sb.append("<div class=\"photo-footer-body\">")
+            if (item.category.isNotBlank() || item.partyName.isNotBlank()) {
+                sb.append("<div class=\"photo-badges\">")
+                if (item.category.isNotBlank()) {
+                    sb.append("<span class=\"photo-badge-cat\">${escapeHtml(item.category.trim())}</span>")
+                }
+                if (item.partyName.isNotBlank()) {
+                    sb.append("<span class=\"photo-badge-party\">Party: ${escapeHtml(item.partyName.trim())}</span>")
+                }
+                sb.append("</div>")
+            }
+            if (sub.isNotBlank()) {
+                sb.append("<div class=\"photo-sub\">${escapeHtml(sub)}</div>")
+            }
+            if (item.tags.isNotBlank()) {
+                sb.append("<div class=\"photo-tags\">#${escapeHtml(item.tags.trim())}</div>")
+            }
+            if (item.notes.isNotBlank()) {
+                sb.append("<div class=\"photo-notes\">${escapeHtml(item.notes.trim())}</div>")
+            }
+            sb.append("</div>")
         }
         sb.append("</div></div>")
     }

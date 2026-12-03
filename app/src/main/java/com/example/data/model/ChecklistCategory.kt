@@ -187,12 +187,12 @@ object CategorySortHelper {
 }
 
 enum class ChecklistItemSortOption(val label: String) {
-    SAVED_ORDER("Saved Order"),
     NAME_ASC("Name A -> Z"),
     NAME_DESC("Name Z -> A"),
     NEWEST("Newest"),
     OLDEST("Oldest"),
     PRICE_LOW_HIGH("Price Low -> High"),
-    PRICE_HIGH_LOW("Price High -> Low")
+    PRICE_HIGH_LOW("Price High -> Low"),
+    SAVED_ORDER("Saved Order")
 }
 

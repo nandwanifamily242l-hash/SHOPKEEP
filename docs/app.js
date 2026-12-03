@@ -380,7 +380,7 @@ function loadBoardSortMode() {
   } catch {
     // Ignore storage errors
   }
-  return "board";
+  return "asc";
 }
 
 function saveBoardSortMode(mode) {
@@ -398,7 +398,7 @@ function loadCategorySortMode() {
   } catch {
     // Ignore storage errors
   }
-  return "board";
+  return "asc";
 }
 
 function saveCategorySortMode(mode) {
@@ -446,7 +446,7 @@ function loadItemSortMode() {
   } catch {
     // Ignore storage errors
   }
-  return "saved";
+  return "asc";
 }
 
 function saveItemSortMode(mode) {
@@ -460,7 +460,7 @@ function saveItemSortMode(mode) {
 if (boardSortSelect) {
   boardSortSelect.value = boardSortMode;
   boardSortSelect.addEventListener("change", () => {
-    boardSortMode = boardSortSelect.value || "board";
+    boardSortMode = boardSortSelect.value || "asc";
     saveBoardSortMode(boardSortMode);
     renderBoardSwitcher();
   });
@@ -469,7 +469,7 @@ if (boardSortSelect) {
 if (categorySortSelect) {
   categorySortSelect.value = categorySortMode;
   categorySortSelect.addEventListener("change", () => {
-    categorySortMode = categorySortSelect.value || "board";
+    categorySortMode = categorySortSelect.value || "asc";
     saveCategorySortMode(categorySortMode);
     if (hasItemsLoadedForBoard) renderItems(latestItemsList);
   });
@@ -478,7 +478,7 @@ if (categorySortSelect) {
 if (itemSortSelect) {
   itemSortSelect.value = itemSortMode;
   itemSortSelect.addEventListener("change", () => {
-    itemSortMode = itemSortSelect.value || "saved";
+    itemSortMode = itemSortSelect.value || "asc";
     saveItemSortMode(itemSortMode);
     if (hasItemsLoadedForBoard) renderItems(latestItemsList);
   });
@@ -1078,31 +1078,84 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
     footer.className = "photo-note-footer";
     const infoWrap = document.createElement("div");
     infoWrap.className = "photo-note-info";
-    const titleSpan = document.createElement("span");
-    titleSpan.className = "photo-note-title";
-    titleSpan.textContent = item.title || "Photo Note";
-    infoWrap.appendChild(titleSpan);
 
+    const profitPct = resolveDisplayProfitPercentage("", item.price || "", item.purchase || "");
     const metaParts = [];
-    if (item.partyName) metaParts.push(String(item.partyName).trim());
     if (item.price) metaParts.push(`Price: ${String(item.price).trim()}`);
+    if (item.quantity) metaParts.push(`Qty: ${String(item.quantity).trim()}`);
     if (item.purchase) metaParts.push(`Pur: ${String(item.purchase).trim()}`);
-    if (item.quantity) metaParts.push(String(item.quantity).trim());
+    if (profitPct) metaParts.push(`Profit: ${profitPct}`);
     const piecesSummary = formatPiecesLeftSummary(item.piecesLeft, item.piecesLeftDate);
     if (piecesSummary) metaParts.push(piecesSummary);
-    if (item.tags) metaParts.push(`#${String(item.tags).trim()}`);
-    if (item.notes) metaParts.push(String(item.notes).trim());
+
+    const hasFooterBody = Boolean(
+      item.category || item.partyName || metaParts.length > 0 || item.tags || item.notes || canManage
+    );
+
+    const footerHead = document.createElement("div");
+    footerHead.className = "footer-head";
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "photo-note-title footer-head-label";
+    titleSpan.textContent = item.title || "Photo Note";
+    footerHead.appendChild(titleSpan);
+
+    let footerToggleBtn = null;
+    if (hasFooterBody) {
+      footerToggleBtn = document.createElement("button");
+      footerToggleBtn.type = "button";
+      footerToggleBtn.className = "footer-toggle-btn";
+      footerToggleBtn.title = "Collapse or expand footer details";
+      footerToggleBtn.setAttribute("aria-expanded", "true");
+      footerToggleBtn.textContent = "▴";
+      footerHead.appendChild(footerToggleBtn);
+    }
+    infoWrap.appendChild(footerHead);
+
+    const footerBody = document.createElement("div");
+    footerBody.className = "footer-body";
+
+    if (item.category || item.partyName) {
+      const badgesWrap = document.createElement("div");
+      badgesWrap.className = "photo-note-badges";
+      if (item.category) {
+        const catChip = document.createElement("span");
+        catChip.className = "photo-note-badge";
+        catChip.textContent = String(item.category).trim();
+        badgesWrap.appendChild(catChip);
+      }
+      if (item.partyName) {
+        const partyChip = document.createElement("span");
+        partyChip.className = "photo-note-badge party";
+        partyChip.textContent = `Party: ${String(item.partyName).trim()}`;
+        badgesWrap.appendChild(partyChip);
+      }
+      footerBody.appendChild(badgesWrap);
+    }
+
     if (metaParts.length > 0) {
       const subSpan = document.createElement("span");
       subSpan.className = "photo-note-sub";
       subSpan.textContent = metaParts.join(" • ");
-      infoWrap.appendChild(subSpan);
+      footerBody.appendChild(subSpan);
+    }
+    if (item.tags) {
+      const tagsSpan = document.createElement("span");
+      tagsSpan.className = "photo-note-tags";
+      tagsSpan.textContent = `#${String(item.tags).trim()}`;
+      footerBody.appendChild(tagsSpan);
+    }
+    if (item.notes) {
+      const notesSpan = document.createElement("span");
+      notesSpan.className = "photo-note-notes";
+      notesSpan.textContent = String(item.notes).trim();
+      footerBody.appendChild(notesSpan);
     }
     if (canManage) {
-      infoWrap.style.cursor = "pointer";
-      infoWrap.title = "Edit photo note";
-      infoWrap.addEventListener("click", () => openEditItemModal(item));
+      footerBody.style.cursor = "pointer";
+      footerBody.title = "Edit photo note";
+      footerBody.addEventListener("click", () => openEditItemModal(item));
     }
+    infoWrap.appendChild(footerBody);
     footer.appendChild(infoWrap);
 
     if (canManage) {
@@ -1136,7 +1189,17 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
       });
       actionsWrap.appendChild(delBtn);
 
-      footer.appendChild(actionsWrap);
+      footerBody.appendChild(actionsWrap);
+    }
+
+    if (footerToggleBtn) {
+      footerHead.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const nextCollapsed = !footer.classList.contains("collapsed");
+        footer.classList.toggle("collapsed", nextCollapsed);
+        footerToggleBtn.textContent = nextCollapsed ? "▾" : "▴";
+        footerToggleBtn.setAttribute("aria-expanded", String(!nextCollapsed));
+      });
     }
 
     pCard.appendChild(footer);
@@ -1901,6 +1964,7 @@ function syncEditPhotoPreview(src) {
 }
 
 function closeEditItemModal() {
+  closeActiveComboMenu();
   editingItemRecord = null;
   editingDraftPhotoBase64 = "";
   editingPhotoChanged = false;
@@ -2034,6 +2098,7 @@ if (editItemForm) {
     if (saveEditItemBtn) saveEditItemBtn.disabled = true;
     try {
       await updateDoc(doc(db, "shared_checklists", activeCode, "items", item.id), patch);
+      rememberSubmittedMetaOptions({ partyName, category, tags });
       latestItemsList = latestItemsList.map((it) => (it.id === item.id ? { ...it, ...patch } : it));
       renderItems(latestItemsList);
       closeEditItemModal();
@@ -2136,6 +2201,8 @@ addItemForm.addEventListener("submit", async (e) => {
         updatedAt: baseTime
       });
     }
+    rememberSubmittedMetaOptions({ partyName, category, tags });
+    closeActiveComboMenu();
     ["itemTitleInput", "itemPartyInput", "itemPriceInput", "itemPurchaseInput", "itemTagsInput", "itemNotesInput", "itemQtyInput", "itemPiecesLeftInput", "itemPiecesDateInput"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.value = "";
@@ -2469,7 +2536,7 @@ function renderSharedBillsCategoryChips() {
         .map((b) => String(b.category || "Suits").trim() || "Suits")
         .filter(Boolean)
     )
-  ).sort((a, b) => a.localeCompare(b));
+  ).sort(compareCategoriesNatural);
 
   if (cats.length <= 1) {
     billsCategoryFilterBar.classList.add("hidden");
@@ -2556,6 +2623,9 @@ function buildSharedBillCard(bill) {
 
   const billSrc = resolveBillPhotoSrc(bill.billImageBase64);
   if (billSrc) {
+    const billPhotoCard = document.createElement("div");
+    billPhotoCard.className = "bill-photo-card";
+
     const photoWrap = document.createElement("div");
     photoWrap.className = "bill-photo-wrap";
     const img = document.createElement("img");
@@ -2585,7 +2655,69 @@ function buildSharedBillCard(bill) {
         showMarkButton: false
       });
     });
-    mainCol.appendChild(photoWrap);
+    billPhotoCard.appendChild(photoWrap);
+
+    const billFooter = document.createElement("div");
+    billFooter.className = "bill-photo-footer";
+    const footerMetrics = [
+      bill.category ? `Cat: ${String(bill.category).trim()}` : "",
+      bill.partyName ? `Party: ${String(bill.partyName).trim()}` : "",
+      bill.billNumber ? `Bill #${String(bill.billNumber).trim()}` : "",
+      bill.billDate ? String(bill.billDate).trim() : "",
+      bill.totalAmount ? `Amount: ₹${String(bill.totalAmount).trim()}` : ""
+    ].filter(Boolean);
+    const hasBillFooterBody = footerMetrics.length > 0 || Boolean(bill.tags) || Boolean(bill.notes);
+
+    const billFooterHead = document.createElement("div");
+    billFooterHead.className = "footer-head";
+    const footerHeader = document.createElement("strong");
+    footerHeader.className = "footer-head-label";
+    footerHeader.textContent = titleEl.textContent;
+    billFooterHead.appendChild(footerHeader);
+
+    let billFooterToggleBtn = null;
+    if (hasBillFooterBody) {
+      billFooterToggleBtn = document.createElement("button");
+      billFooterToggleBtn.type = "button";
+      billFooterToggleBtn.className = "footer-toggle-btn";
+      billFooterToggleBtn.title = "Collapse or expand bill footer";
+      billFooterToggleBtn.setAttribute("aria-expanded", "true");
+      billFooterToggleBtn.textContent = "▴";
+      billFooterHead.appendChild(billFooterToggleBtn);
+    }
+    billFooter.appendChild(billFooterHead);
+
+    if (hasBillFooterBody) {
+      const billFooterBody = document.createElement("div");
+      billFooterBody.className = "footer-body";
+      if (footerMetrics.length > 0) {
+        const mLine = document.createElement("span");
+        mLine.textContent = footerMetrics.join(" • ");
+        billFooterBody.appendChild(mLine);
+      }
+      if (bill.tags) {
+        const tLine = document.createElement("span");
+        tLine.className = "photo-note-tags";
+        tLine.textContent = `#${String(bill.tags).trim()}`;
+        billFooterBody.appendChild(tLine);
+      }
+      if (bill.notes) {
+        const nLine = document.createElement("span");
+        nLine.className = "photo-note-notes";
+        nLine.textContent = String(bill.notes).trim();
+        billFooterBody.appendChild(nLine);
+      }
+      billFooter.appendChild(billFooterBody);
+      billFooterHead.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const nextCollapsed = !billFooter.classList.contains("collapsed");
+        billFooter.classList.toggle("collapsed", nextCollapsed);
+        billFooterToggleBtn.textContent = nextCollapsed ? "▾" : "▴";
+        billFooterToggleBtn.setAttribute("aria-expanded", String(!nextCollapsed));
+      });
+    }
+    billPhotoCard.appendChild(billFooter);
+    mainCol.appendChild(billPhotoCard);
   }
 
   card.appendChild(mainCol);
@@ -2609,9 +2741,10 @@ function buildSharedBillCard(bill) {
       ].filter(Boolean);
       const artSrc = artSrcs[0] || "";
       const profit = resolveDisplayProfitPercentage(art.profitPercentage, art.price, art.purchase);
-      const chip = document.createElement("button");
-      chip.type = "button";
+      const chip = document.createElement("div");
       chip.className = "bill-article-chip";
+      chip.setAttribute("role", "button");
+      chip.tabIndex = 0;
 
       if (artSrc) {
         const thumb = document.createElement("img");
@@ -2624,36 +2757,100 @@ function buildSharedBillCard(bill) {
       const info = document.createElement("div");
       info.className = "bill-article-info";
 
-      const artTitle = document.createElement("span");
-      artTitle.className = "bill-article-title";
-      const countSuffix = artSrcs.length > 1 ? ` (${artSrcs.length} photos)` : "";
-      artTitle.textContent = `${art.title || `Article ${idx + 1}`}${countSuffix}`;
-      info.appendChild(artTitle);
-
+      const artCat = String(art.category || "").trim();
+      const artParty = String(art.partyName || "").trim();
       const subParts = [];
       if (art.quantity) subParts.push(`Qty: ${art.quantity}`);
       if (art.price) subParts.push(`Price: ${art.price}`);
       if (art.purchase) subParts.push(`Pur: ${art.purchase}`);
-      if (subParts.length > 0) {
-        const sub = document.createElement("span");
-        sub.className = "bill-article-sub";
-        sub.textContent = subParts.join(" • ");
-        info.appendChild(sub);
-      }
-
-      if (profit) {
-        const profEl = document.createElement("span");
-        profEl.className = "bill-article-profit";
-        profEl.textContent = `Profit: ${profit}`;
-        info.appendChild(profEl);
-      }
-
       const piecesSummary = formatPiecesLeftSummary(art.piecesLeft, art.piecesLeftDate);
-      if (piecesSummary) {
-        const piecesEl = document.createElement("span");
-        piecesEl.className = "bill-article-sub";
-        piecesEl.textContent = piecesSummary;
-        info.appendChild(piecesEl);
+      const hasArtBody = Boolean(artCat || artParty || subParts.length > 0 || profit || piecesSummary || art.tags || art.notes);
+
+      const artHead = document.createElement("div");
+      artHead.className = "footer-head";
+      const artTitle = document.createElement("span");
+      artTitle.className = "bill-article-title footer-head-label";
+      const countSuffix = artSrcs.length > 1 ? ` (${artSrcs.length} photos)` : "";
+      artTitle.textContent = `${art.title || `Article ${idx + 1}`}${countSuffix}`;
+      artHead.appendChild(artTitle);
+
+      let artToggleBtn = null;
+      if (hasArtBody) {
+        artToggleBtn = document.createElement("button");
+        artToggleBtn.type = "button";
+        artToggleBtn.className = "footer-toggle-btn";
+        artToggleBtn.title = "Collapse or expand article footer";
+        artToggleBtn.setAttribute("aria-expanded", "true");
+        artToggleBtn.textContent = "▴";
+        artHead.appendChild(artToggleBtn);
+      }
+      info.appendChild(artHead);
+
+      if (hasArtBody) {
+        const artBody = document.createElement("div");
+        artBody.className = "footer-body";
+
+        if (artCat || artParty) {
+          const badges = document.createElement("div");
+          badges.className = "photo-note-badges";
+          if (artCat) {
+            const c = document.createElement("span");
+            c.className = "photo-note-badge";
+            c.textContent = artCat;
+            badges.appendChild(c);
+          }
+          if (artParty) {
+            const p = document.createElement("span");
+            p.className = "photo-note-badge party";
+            p.textContent = `Party: ${artParty}`;
+            badges.appendChild(p);
+          }
+          artBody.appendChild(badges);
+        }
+
+        if (subParts.length > 0) {
+          const sub = document.createElement("span");
+          sub.className = "bill-article-sub";
+          sub.textContent = subParts.join(" • ");
+          artBody.appendChild(sub);
+        }
+
+        if (profit) {
+          const profEl = document.createElement("span");
+          profEl.className = "bill-article-profit";
+          profEl.textContent = `Profit: ${profit}`;
+          artBody.appendChild(profEl);
+        }
+
+        if (piecesSummary) {
+          const piecesEl = document.createElement("span");
+          piecesEl.className = "bill-article-sub";
+          piecesEl.textContent = piecesSummary;
+          artBody.appendChild(piecesEl);
+        }
+
+        if (art.tags) {
+          const tagsEl = document.createElement("span");
+          tagsEl.className = "photo-note-tags";
+          tagsEl.textContent = `#${String(art.tags).trim()}`;
+          artBody.appendChild(tagsEl);
+        }
+
+        if (art.notes) {
+          const notesEl = document.createElement("span");
+          notesEl.className = "photo-note-notes";
+          notesEl.textContent = String(art.notes).trim();
+          artBody.appendChild(notesEl);
+        }
+
+        info.appendChild(artBody);
+        artHead.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const nextCollapsed = !info.classList.contains("collapsed");
+          info.classList.toggle("collapsed", nextCollapsed);
+          artToggleBtn.textContent = nextCollapsed ? "▾" : "▴";
+          artToggleBtn.setAttribute("aria-expanded", String(!nextCollapsed));
+        });
       }
 
       chip.appendChild(info);
@@ -2840,7 +3037,10 @@ async function loadPrivateSharedBills(code) {
     const [billsSnap, articlesSnap] = await Promise.all([getDocs(billsQuery), getDocs(articlesQuery)]);
     const bills = [];
     billsSnap.forEach((docSnap) => bills.push({ id: docSnap.id, ...docSnap.data() }));
-    bills.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    bills.sort((a, b) => {
+      const cmp = compareCategoriesNatural(a.title || "", b.title || "");
+      return cmp !== 0 ? cmp : toMillis(b.createdAt) - toMillis(a.createdAt);
+    });
 
     const articlesMap = new Map();
     articlesSnap.forEach((docSnap) => {
@@ -3230,6 +3430,605 @@ if (saveReorderAlbumsBtn) {
     closeReorderAlbumsModal();
   });
 }
+
+const CUSTOM_META_OPTIONS_STORAGE_KEY = "shopkeep_custom_meta_options_v1";
+const META_FIELD_LABELS = {
+  party: "Party Name",
+  category: "Category",
+  tags: "Tag"
+};
+
+function loadCustomMetaOptions() {
+  const empty = { party: [], category: [], tags: [] };
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_META_OPTIONS_STORAGE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw);
+    return {
+      party: Array.isArray(parsed?.party) ? parsed.party.map((v) => String(v || "").trim()).filter(Boolean) : [],
+      category: Array.isArray(parsed?.category) ? parsed.category.map((v) => String(v || "").trim()).filter(Boolean) : [],
+      tags: Array.isArray(parsed?.tags) ? parsed.tags.map((v) => String(v || "").trim()).filter(Boolean) : []
+    };
+  } catch {
+    return empty;
+  }
+}
+
+let customMetaOptions = loadCustomMetaOptions();
+
+function saveCustomMetaOptions() {
+  try {
+    window.localStorage.setItem(CUSTOM_META_OPTIONS_STORAGE_KEY, JSON.stringify(customMetaOptions));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function parseCommaTokens(raw) {
+  const seen = new Set();
+  const out = [];
+  String(raw || "")
+    .split(",")
+    .forEach((part) => {
+      const clean = part.trim();
+      if (!clean) return;
+      const lower = clean.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        out.push(clean);
+      }
+    });
+  return out;
+}
+
+function toggleCommaToken(raw, token) {
+  const cleanToken = String(token || "").trim();
+  if (!cleanToken) return String(raw || "");
+  const tokens = parseCommaTokens(raw);
+  const existsIdx = tokens.findIndex((t) => t.toLowerCase() === cleanToken.toLowerCase());
+  if (existsIdx >= 0) {
+    tokens.splice(existsIdx, 1);
+  } else {
+    tokens.push(cleanToken);
+  }
+  return tokens.join(", ");
+}
+
+function appendCommaTokenIfMissing(raw, token) {
+  const cleanToken = String(token || "").trim();
+  if (!cleanToken) return String(raw || "");
+  const tokens = parseCommaTokens(raw);
+  if (!tokens.some((t) => t.toLowerCase() === cleanToken.toLowerCase())) {
+    tokens.push(cleanToken);
+  }
+  return tokens.join(", ");
+}
+
+function replaceCommaToken(raw, oldToken, newToken) {
+  const oldLower = String(oldToken || "").trim().toLowerCase();
+  const cleanNew = String(newToken || "").trim();
+  if (!oldLower || !cleanNew) return String(raw || "");
+  const seen = new Set();
+  const out = [];
+  String(raw || "")
+    .split(",")
+    .forEach((part) => {
+      const clean = part.trim();
+      if (!clean) return;
+      const mapped = clean.toLowerCase() === oldLower ? cleanNew : clean;
+      const lower = mapped.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        out.push(mapped);
+      }
+    });
+  return out.join(", ");
+}
+
+function dedupeNaturalSort(list) {
+  const byLower = new Map();
+  list.forEach((entry) => {
+    const clean = String(entry || "").trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!byLower.has(key)) byLower.set(key, clean);
+  });
+  return Array.from(byLower.values()).sort(compareCategoriesNatural);
+}
+
+function getAvailableMetaOptions(fieldType) {
+  if (fieldType === "party") {
+    const itemParties = latestItemsList.map((it) => it.partyName);
+    return dedupeNaturalSort([...itemParties, ...customMetaOptions.party]);
+  }
+  if (fieldType === "category") {
+    const boardCats = Array.isArray(currentBoardData?.categories) ? currentBoardData.categories : [];
+    const itemCats = latestItemsList.map((it) => it.category);
+    return dedupeNaturalSort(["Supplies", ...boardCats, ...itemCats, ...customMetaOptions.category]);
+  }
+  const itemTags = latestItemsList.flatMap((it) => parseCommaTokens(it.tags));
+  return dedupeNaturalSort([...itemTags, ...customMetaOptions.tags]);
+}
+
+function rememberSubmittedMetaOptions({ partyName = "", category = "", tags = "" }) {
+  let changed = false;
+  const p = String(partyName || "").trim();
+  if (p && !customMetaOptions.party.some((x) => x.toLowerCase() === p.toLowerCase())) {
+    customMetaOptions.party.push(p);
+    changed = true;
+  }
+  const c = String(category || "").trim();
+  if (c && !customMetaOptions.category.some((x) => x.toLowerCase() === c.toLowerCase())) {
+    customMetaOptions.category.push(c);
+    changed = true;
+  }
+  parseCommaTokens(tags).forEach((t) => {
+    if (!customMetaOptions.tags.some((x) => x.toLowerCase() === t.toLowerCase())) {
+      customMetaOptions.tags.push(t);
+      changed = true;
+    }
+  });
+  if (changed) saveCustomMetaOptions();
+}
+
+async function addMetaOption(fieldType, rawValue, inputEl) {
+  const clean = String(rawValue || "").trim();
+  if (!clean) return;
+  const existing = customMetaOptions[fieldType] || [];
+  if (!existing.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+    customMetaOptions[fieldType] = [...existing, clean];
+    saveCustomMetaOptions();
+  }
+  if (inputEl) {
+    inputEl.value = fieldType === "tags"
+      ? appendCommaTokenIfMissing(inputEl.value, clean)
+      : clean;
+  }
+  if (fieldType === "category" && canManageStock() && activeCode) {
+    const currentCats = Array.isArray(currentBoardData?.categories)
+      ? currentBoardData.categories.map((c) => String(c || "").trim()).filter(Boolean)
+      : [];
+    if (!currentCats.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      const nextCats = [...currentCats, clean];
+      try {
+        const now = Date.now();
+        await updateDoc(doc(db, "shared_checklists", activeCode), {
+          categories: nextCats,
+          updatedAt: now
+        });
+        if (currentBoardData) {
+          currentBoardData = { ...currentBoardData, categories: nextCats, updatedAt: now };
+        }
+      } catch {
+        // Keep local custom category even if remote board update fails
+      }
+    }
+  }
+}
+
+async function renameMetaOption(fieldType, oldValue, newRawValue) {
+  const oldTrimmed = String(oldValue || "").trim();
+  const newTrimmed = String(newRawValue || "").trim();
+  if (!oldTrimmed || !newTrimmed || oldTrimmed === newTrimmed) return;
+  const oldLower = oldTrimmed.toLowerCase();
+
+  const updatedCustom = [];
+  const seen = new Set();
+  (customMetaOptions[fieldType] || []).forEach((entry) => {
+    const mapped = entry.toLowerCase() === oldLower ? newTrimmed : entry;
+    const key = mapped.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      updatedCustom.push(mapped);
+    }
+  });
+  if (!seen.has(newTrimmed.toLowerCase())) {
+    updatedCustom.push(newTrimmed);
+  }
+  customMetaOptions[fieldType] = updatedCustom;
+  saveCustomMetaOptions();
+
+  // Keep form inputs in sync when an open form holds the renamed value
+  const inputIds = fieldType === "party"
+    ? ["itemPartyInput", "editItemPartyInput"]
+    : fieldType === "category"
+      ? ["itemCatInput", "editItemCatInput"]
+      : ["itemTagsInput", "editItemTagsInput"];
+  inputIds.forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (fieldType === "tags") {
+      el.value = replaceCommaToken(el.value, oldTrimmed, newTrimmed);
+    } else if (el.value.trim().toLowerCase() === oldLower) {
+      el.value = newTrimmed;
+    }
+  });
+
+  if (fieldType === "category" && activeCode) {
+    customAlbumOrder = customAlbumOrder.map((c) => (c.toLowerCase() === oldLower ? newTrimmed : c));
+    saveCustomAlbumOrder(activeCode, customAlbumOrder);
+    if (selectedCategoryFilter.toLowerCase() === oldLower) {
+      selectedCategoryFilter = newTrimmed;
+    }
+  }
+
+  const now = Date.now();
+  const updatesToPersist = [];
+  latestItemsList = latestItemsList.map((item) => {
+    if (fieldType === "party") {
+      if (String(item.partyName || "").trim().toLowerCase() === oldLower) {
+        updatesToPersist.push({ id: item.id, patch: { partyName: newTrimmed, updatedAt: now } });
+        return { ...item, partyName: newTrimmed, updatedAt: now };
+      }
+      return item;
+    }
+    if (fieldType === "category") {
+      if (String(item.category || "Supplies").trim().toLowerCase() === oldLower) {
+        updatesToPersist.push({ id: item.id, patch: { category: newTrimmed, updatedAt: now } });
+        return { ...item, category: newTrimmed, updatedAt: now };
+      }
+      return item;
+    }
+    const existingTags = String(item.tags || "");
+    if (parseCommaTokens(existingTags).some((t) => t.toLowerCase() === oldLower)) {
+      const nextTags = replaceCommaToken(existingTags, oldTrimmed, newTrimmed);
+      updatesToPersist.push({ id: item.id, patch: { tags: nextTags, updatedAt: now } });
+      return { ...item, tags: nextTags, updatedAt: now };
+    }
+    return item;
+  });
+
+  if (fieldType === "category" && Array.isArray(currentBoardData?.categories)) {
+    const catSeen = new Set();
+    const nextBoardCats = [];
+    currentBoardData.categories.forEach((c) => {
+      const clean = String(c || "").trim();
+      if (!clean) return;
+      const mapped = clean.toLowerCase() === oldLower ? newTrimmed : clean;
+      const key = mapped.toLowerCase();
+      if (!catSeen.has(key)) {
+        catSeen.add(key);
+        nextBoardCats.push(mapped);
+      }
+    });
+    currentBoardData = { ...currentBoardData, categories: nextBoardCats, updatedAt: now };
+  }
+
+  if (hasItemsLoadedForBoard) {
+    renderItems(latestItemsList);
+  }
+
+  if (canManageStock() && activeCode) {
+    try {
+      for (let i = 0; i < updatesToPersist.length; i += 350) {
+        const chunk = updatesToPersist.slice(i, i + 350);
+        const batch = writeBatch(db);
+        chunk.forEach(({ id, patch }) => {
+          batch.update(doc(db, "shared_checklists", activeCode, "items", id), patch);
+        });
+        await batch.commit();
+      }
+      if (fieldType === "category" && Array.isArray(currentBoardData?.categories)) {
+        await updateDoc(doc(db, "shared_checklists", activeCode), {
+          categories: currentBoardData.categories,
+          updatedAt: now
+        });
+      }
+    } catch (err) {
+      alert("Could not save renamed option to server: " + (err?.message || "Permission denied"));
+    }
+  }
+}
+
+let activeComboMenuEl = null;
+let activeComboWrapper = null;
+let comboMode = "list"; // "list" | "add" | "edit"
+let comboEditingTarget = "";
+
+function closeActiveComboMenu() {
+  if (activeComboMenuEl) {
+    activeComboMenuEl.remove();
+    activeComboMenuEl = null;
+  }
+  activeComboWrapper = null;
+  comboMode = "list";
+  comboEditingTarget = "";
+}
+
+function positionComboMenu(menuEl, anchorEl) {
+  const rect = anchorEl.getBoundingClientRect();
+  const minWidth = Math.max(rect.width, 230);
+  const maxWidth = Math.min(340, window.innerWidth - 16);
+  const width = Math.min(minWidth, maxWidth);
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+  menuEl.style.width = `${width}px`;
+  menuEl.style.left = `${left}px`;
+  const spaceBelow = window.innerHeight - rect.bottom - 12;
+  if (spaceBelow >= 170 || spaceBelow >= rect.top) {
+    menuEl.style.top = `${rect.bottom + 4}px`;
+    menuEl.style.bottom = "auto";
+  } else {
+    menuEl.style.top = "auto";
+    menuEl.style.bottom = `${window.innerHeight - rect.top + 4}px`;
+  }
+}
+
+function renderActiveComboMenu() {
+  if (!activeComboMenuEl || !activeComboWrapper) return;
+  const fieldType = activeComboWrapper.getAttribute("data-combo-field") || "party";
+  const inputEl = activeComboWrapper.querySelector('input[type="text"]');
+  const label = META_FIELD_LABELS[fieldType] || "Option";
+  const isTags = fieldType === "tags";
+  const menuEl = activeComboMenuEl;
+  menuEl.innerHTML = "";
+
+  if (comboMode === "add") {
+    const editor = document.createElement("div");
+    editor.className = "combo-inline-editor";
+
+    const title = document.createElement("div");
+    title.className = "combo-inline-editor-title";
+    title.textContent = `Add new ${label}`;
+    editor.appendChild(title);
+
+    const newInput = document.createElement("input");
+    newInput.type = "text";
+    newInput.placeholder = `Enter ${label}`;
+    newInput.value = isTags ? "" : (inputEl?.value || "").trim();
+    editor.appendChild(newInput);
+
+    const actions = document.createElement("div");
+    actions.className = "combo-inline-actions";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-mini";
+    cancelBtn.textContent = "Back";
+    cancelBtn.addEventListener("click", () => {
+      comboMode = "list";
+      renderActiveComboMenu();
+    });
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "btn-mini";
+    saveBtn.style.background = "#1a3878";
+    saveBtn.style.color = "#fff";
+    saveBtn.textContent = "Add";
+    const commitAdd = async () => {
+      const val = newInput.value.trim();
+      if (!val) return;
+      await addMetaOption(fieldType, val, inputEl);
+      comboMode = "list";
+      if (isTags) {
+        renderActiveComboMenu();
+      } else {
+        closeActiveComboMenu();
+      }
+    };
+    saveBtn.addEventListener("click", commitAdd);
+    newInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitAdd();
+      } else if (e.key === "Escape") {
+        comboMode = "list";
+        renderActiveComboMenu();
+      }
+    });
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(saveBtn);
+    editor.appendChild(actions);
+    menuEl.appendChild(editor);
+    positionComboMenu(menuEl, activeComboWrapper);
+    window.setTimeout(() => newInput.focus(), 0);
+    return;
+  }
+
+  if (comboMode === "edit" && comboEditingTarget) {
+    const editor = document.createElement("div");
+    editor.className = "combo-inline-editor";
+
+    const title = document.createElement("div");
+    title.className = "combo-inline-editor-title";
+    title.textContent = `Edit ${label}`;
+    editor.appendChild(title);
+
+    const renameInput = document.createElement("input");
+    renameInput.type = "text";
+    renameInput.value = comboEditingTarget;
+    editor.appendChild(renameInput);
+
+    const actions = document.createElement("div");
+    actions.className = "combo-inline-actions";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-mini";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => {
+      comboMode = "list";
+      comboEditingTarget = "";
+      renderActiveComboMenu();
+    });
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "btn-mini";
+    saveBtn.style.background = "#1a3878";
+    saveBtn.style.color = "#fff";
+    saveBtn.textContent = "Save";
+    const commitRename = async () => {
+      const nextVal = renameInput.value.trim();
+      if (!nextVal) return;
+      await renameMetaOption(fieldType, comboEditingTarget, nextVal);
+      comboMode = "list";
+      comboEditingTarget = "";
+      renderActiveComboMenu();
+    };
+    saveBtn.addEventListener("click", commitRename);
+    renameInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitRename();
+      } else if (e.key === "Escape") {
+        comboMode = "list";
+        comboEditingTarget = "";
+        renderActiveComboMenu();
+      }
+    });
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(saveBtn);
+    editor.appendChild(actions);
+    menuEl.appendChild(editor);
+    positionComboMenu(menuEl, activeComboWrapper);
+    window.setTimeout(() => {
+      renameInput.focus();
+      renameInput.select();
+    }, 0);
+    return;
+  }
+
+  const addBtn = document.createElement("button");
+  addBtn.type = "button";
+  addBtn.className = "combo-menu-add-btn";
+  addBtn.textContent = `+ Add new ${label}`;
+  addBtn.addEventListener("click", () => {
+    comboMode = "add";
+    renderActiveComboMenu();
+  });
+  menuEl.appendChild(addBtn);
+
+  const div = document.createElement("div");
+  div.className = "combo-menu-divider";
+  menuEl.appendChild(div);
+
+  const options = getAvailableMetaOptions(fieldType);
+  if (options.length === 0) {
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "combo-menu-empty";
+    emptyEl.textContent = `No saved ${label.toLowerCase()} options yet`;
+    menuEl.appendChild(emptyEl);
+  } else {
+    const currentRaw = inputEl ? inputEl.value : "";
+    const selectedTokens = isTags
+      ? new Set(parseCommaTokens(currentRaw).map((t) => t.toLowerCase()))
+      : new Set([String(currentRaw || "").trim().toLowerCase()].filter(Boolean));
+
+    options.forEach((opt) => {
+      const row = document.createElement("div");
+      row.className = "combo-menu-row";
+
+      const isSelected = selectedTokens.has(opt.toLowerCase());
+      const optBtn = document.createElement("button");
+      optBtn.type = "button";
+      optBtn.className = `combo-menu-option-btn${isSelected ? " selected" : ""}`;
+
+      const lblSpan = document.createElement("span");
+      lblSpan.className = "combo-menu-option-label";
+      lblSpan.textContent = opt;
+      optBtn.appendChild(lblSpan);
+
+      if (isSelected) {
+        const tick = document.createElement("span");
+        tick.textContent = "✓";
+        optBtn.appendChild(tick);
+      }
+
+      optBtn.addEventListener("click", () => {
+        if (inputEl) {
+          inputEl.value = isTags ? toggleCommaToken(inputEl.value, opt) : opt;
+          inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        if (isTags) {
+          renderActiveComboMenu();
+        } else {
+          closeActiveComboMenu();
+        }
+      });
+      row.appendChild(optBtn);
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "combo-menu-edit-btn";
+      editBtn.title = `Edit ${opt}`;
+      editBtn.setAttribute("aria-label", `Edit ${opt}`);
+      editBtn.textContent = "✎";
+      editBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        comboMode = "edit";
+        comboEditingTarget = opt;
+        renderActiveComboMenu();
+      });
+      row.appendChild(editBtn);
+
+      menuEl.appendChild(row);
+    });
+  }
+
+  positionComboMenu(menuEl, activeComboWrapper);
+}
+
+function openComboMenuForWrapper(wrapper) {
+  if (!wrapper) return;
+  if (activeComboWrapper === wrapper && activeComboMenuEl) {
+    closeActiveComboMenu();
+    return;
+  }
+  closeActiveComboMenu();
+  activeComboWrapper = wrapper;
+  comboMode = "list";
+  comboEditingTarget = "";
+
+  const menuEl = document.createElement("div");
+  menuEl.className = "combo-menu";
+  menuEl.setAttribute("role", "listbox");
+  document.body.appendChild(menuEl);
+  activeComboMenuEl = menuEl;
+  renderActiveComboMenu();
+}
+
+function initMetaComboDropdowns() {
+  document.querySelectorAll(".combo-field").forEach((wrapper) => {
+    const toggleBtn = wrapper.querySelector(".combo-toggle-btn");
+    const inputEl = wrapper.querySelector('input[type="text"]');
+    if (toggleBtn) {
+      toggleBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openComboMenuForWrapper(wrapper);
+      });
+    }
+    if (inputEl) {
+      inputEl.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (activeComboWrapper !== wrapper) {
+            openComboMenuForWrapper(wrapper);
+          }
+        } else if (e.key === "Escape") {
+          closeActiveComboMenu();
+        }
+      });
+    }
+  });
+
+  document.addEventListener("mousedown", (e) => {
+    if (!activeComboMenuEl || !activeComboWrapper) return;
+    if (activeComboMenuEl.contains(e.target) || activeComboWrapper.contains(e.target)) return;
+    closeActiveComboMenu();
+  });
+
+  window.addEventListener("resize", () => {
+    if (activeComboMenuEl && activeComboWrapper) {
+      positionComboMenu(activeComboMenuEl, activeComboWrapper);
+    }
+  });
+}
+
+initMetaComboDropdowns();
 
 window.addEventListener("error", (event) => {
   if (isPrivateBillsMode) return;

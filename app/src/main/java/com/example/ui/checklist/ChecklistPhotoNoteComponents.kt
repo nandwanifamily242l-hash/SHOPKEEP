@@ -113,6 +113,8 @@ fun ChecklistPhotoNoteCard(
     partyName: String = "",
     price: String = "",
     purchase: String = "",
+    profitPercentage: String = "",
+    category: String = "",
     tags: String = "",
     piecesLeft: String = "",
     piecesLeftDate: String = ""
@@ -274,78 +276,50 @@ fun ChecklistPhotoNoteCard(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 8.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onEdit() }
-                        .padding(horizontal = 2.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = title.ifBlank { "Photo Note" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        }
-                    )
-                    val subtitle = buildCompactPhotoSubtitle(
-                        partyName = partyName,
-                        price = price,
-                        purchase = purchase,
-                        tags = tags,
-                        quantity = quantity,
-                        notes = notes,
-                        piecesLeft = piecesLeft,
-                        piecesLeftDate = piecesLeftDate
-                    )
-                    if (subtitle.isNotBlank()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+            ImageFooterDetails(
+                title = title.ifBlank { "Photo Note" },
+                category = category,
+                partyName = partyName,
+                price = price,
+                purchase = purchase,
+                profitPercentage = profitPercentage,
+                quantity = quantity,
+                piecesLeft = piecesLeft,
+                piecesLeftDate = piecesLeftDate,
+                tags = tags,
+                notes = notes,
+                isSelected = isSelected,
+                footerTestTag = "photo_note_footer_$itemId",
+                onBodyClick = onEdit,
+                trailingActions = {
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("edit_photo_note_$itemId")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit photo note",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("delete_photo_note_$itemId")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = "Delete photo note",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("edit_photo_note_$itemId")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = "Edit photo note",
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("delete_photo_note_$itemId")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Delete,
-                        contentDescription = "Delete photo note",
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+            )
         }
     }
 }

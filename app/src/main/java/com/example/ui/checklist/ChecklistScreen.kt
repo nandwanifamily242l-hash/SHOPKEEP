@@ -200,6 +200,30 @@ fun ChecklistScreen(
         viewModel.visibleChecklistCategories()
     }
 
+    val partyOptions = remember(
+        uiState.customPartyNames,
+        uiState.checklistItems,
+        uiState.activeSharedItems,
+        uiState.sharedBoardItemsCache,
+        uiState.photos,
+        uiState.bills,
+        uiState.billArticlesByBillId
+    ) {
+        viewModel.distinctPartyNameOptions(uiState)
+    }
+
+    val tagOptions = remember(
+        uiState.customTags,
+        uiState.checklistItems,
+        uiState.activeSharedItems,
+        uiState.sharedBoardItemsCache,
+        uiState.photos,
+        uiState.bills,
+        uiState.billArticlesByBillId
+    ) {
+        viewModel.distinctTagOptions(uiState)
+    }
+
     var pickForSharedBoard by rememberSaveable { mutableStateOf(false) }
 
     fun resetPersonalItemDialog() {
@@ -615,7 +639,7 @@ fun ChecklistScreen(
                                 )
                                 Box {
                                     FilterChip(
-                                        selected = uiState.checklistItemSortOption != ChecklistItemSortOption.SAVED_ORDER,
+                                        selected = uiState.checklistItemSortOption != ChecklistItemSortOption.NAME_ASC,
                                         onClick = { showItemSortMenu = true },
                                         leadingIcon = {
                                             Icon(Icons.Rounded.SwapVert, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -818,6 +842,7 @@ fun ChecklistScreen(
                                                     partyName = photoItem.partyName,
                                                     price = photoItem.price,
                                                     purchase = photoItem.purchase,
+                                                    category = photoItem.category,
                                                     tags = photoItem.tags,
                                                     piecesLeft = photoItem.piecesLeft,
                                                     piecesLeftDate = photoItem.piecesLeftDate
@@ -903,6 +928,7 @@ fun ChecklistScreen(
                                                 partyName = photoItem.partyName,
                                                 price = photoItem.price,
                                                 purchase = photoItem.purchase,
+                                                category = photoItem.category,
                                                 tags = photoItem.tags,
                                                 piecesLeft = photoItem.piecesLeft,
                                                 piecesLeftDate = photoItem.piecesLeftDate
@@ -1016,7 +1042,7 @@ fun ChecklistScreen(
                                     }
                                     Box {
                                         FilterChip(
-                                            selected = uiState.sharedItemSortOption != ChecklistItemSortOption.SAVED_ORDER,
+                                            selected = uiState.sharedItemSortOption != ChecklistItemSortOption.NAME_ASC,
                                             onClick = { showSharedItemSortMenu = true },
                                             leadingIcon = { Icon(Icons.Rounded.SwapVert, contentDescription = null, modifier = Modifier.size(15.dp)) },
                                             label = { Text("Items: ${uiState.sharedItemSortOption.label}") },
@@ -1250,6 +1276,7 @@ fun ChecklistScreen(
                                                     partyName = photoItem.partyName,
                                                     price = photoItem.price,
                                                     purchase = photoItem.purchase,
+                                                    category = photoItem.category,
                                                     tags = photoItem.tags,
                                                     piecesLeft = photoItem.piecesLeft,
                                                     piecesLeftDate = photoItem.piecesLeftDate
@@ -1322,6 +1349,7 @@ fun ChecklistScreen(
                                                     partyName = photoItem.partyName,
                                                     price = photoItem.price,
                                                     purchase = photoItem.purchase,
+                                                    category = photoItem.category,
                                                     tags = photoItem.tags,
                                                     piecesLeft = photoItem.piecesLeft,
                                                     piecesLeftDate = photoItem.piecesLeftDate
@@ -1421,6 +1449,16 @@ fun ChecklistScreen(
                         notes = notes,
                         onNotesChange = { notes = it },
                         availableCategories = sortedCategories,
+                        availableParties = partyOptions,
+                        onAddParty = { viewModel.addCustomPartyName(it) },
+                        onEditParty = { oldV, newV -> viewModel.renamePartyName(oldV, newV) },
+                        availableTags = tagOptions,
+                        onAddTag = { viewModel.addCustomTag(it) },
+                        onEditTag = { oldV, newV -> viewModel.renameTag(oldV, newV) },
+                        onAddCategory = { viewModel.addChecklistCategory(it) },
+                        onEditCategory = { oldCat, newCat ->
+                            viewModel.renameChecklistCategory(oldCat, newCat)
+                        },
                         nameLabel = if (hasDraftPhotos) "1. Name (optional)" else "1. Name",
                         quantity = qty,
                         onQuantityChange = { qty = it },
@@ -1720,6 +1758,16 @@ fun ChecklistScreen(
                         notes = notes,
                         onNotesChange = { notes = it },
                         availableCategories = sharedCatChoices,
+                        availableParties = partyOptions,
+                        onAddParty = { viewModel.addCustomPartyName(it) },
+                        onEditParty = { oldV, newV -> viewModel.renamePartyName(oldV, newV) },
+                        availableTags = tagOptions,
+                        onAddTag = { viewModel.addCustomTag(it) },
+                        onEditTag = { oldV, newV -> viewModel.renameTag(oldV, newV) },
+                        onAddCategory = { viewModel.addSharedCategory(it) },
+                        onEditCategory = { oldCat, newCat ->
+                            viewModel.renameSharedCategory(oldCat, newCat)
+                        },
                         nameLabel = if (hasSharedDraftPhotos) "1. Name (optional)" else "1. Name",
                         quantity = qty,
                         onQuantityChange = { qty = it },
@@ -2033,6 +2081,14 @@ fun ChecklistScreen(
             title = "Add Photo Notes",
             photos = draftMultiPersonalPhotos,
             availableCategories = sortedCategories,
+            availableParties = partyOptions,
+            onAddParty = { viewModel.addCustomPartyName(it) },
+            onEditParty = { oldV, newV -> viewModel.renamePartyName(oldV, newV) },
+            availableTags = tagOptions,
+            onAddTag = { viewModel.addCustomTag(it) },
+            onEditTag = { oldV, newV -> viewModel.renameTag(oldV, newV) },
+            onAddCategory = { viewModel.addChecklistCategory(it) },
+            onEditCategory = { oldCat, newCat -> viewModel.renameChecklistCategory(oldCat, newCat) },
             initialCategory = preselectedCategory.ifBlank { sortedCategories.firstOrNull() ?: "General Stock" },
             showQuantityField = true,
             onAddMoreClick = {
@@ -2080,6 +2136,14 @@ fun ChecklistScreen(
             title = "Add Live Board Photos",
             photos = draftMultiSharedPhotos,
             availableCategories = sharedCats,
+            availableParties = partyOptions,
+            onAddParty = { viewModel.addCustomPartyName(it) },
+            onEditParty = { oldV, newV -> viewModel.renamePartyName(oldV, newV) },
+            availableTags = tagOptions,
+            onAddTag = { viewModel.addCustomTag(it) },
+            onEditTag = { oldV, newV -> viewModel.renameTag(oldV, newV) },
+            onAddCategory = { viewModel.addSharedCategory(it) },
+            onEditCategory = { oldCat, newCat -> viewModel.renameSharedCategory(oldCat, newCat) },
             initialCategory = sharedCats.firstOrNull() ?: "Supplies",
             showQuantityField = true,
             onAddMoreClick = {
@@ -2159,7 +2223,7 @@ fun ChecklistScreen(
         val photoCategories = remember(uiState.photos) {
             (viewModel.defaultPhotoCategories + uiState.photos.map { it.category })
                 .distinct()
-                .sortedBy { it.lowercase() }
+                .sortedWith { a, b -> CategorySortHelper.compareNaturally(a, b) }
         }
         UploadedPhotoLibraryDialog(
             entries = uploadedLibraryEntries,

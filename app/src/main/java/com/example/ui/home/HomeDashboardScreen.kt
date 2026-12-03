@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CategorySortHelper
 import com.example.data.model.HouseArea
 import com.example.data.model.HouseholdTask
 import com.example.viewmodel.ShopKeepUiState
@@ -81,7 +82,20 @@ fun HomeDashboardScreen(
     var editingZone by remember { mutableStateOf<HouseArea?>(null) }
 
     val activeTasks = remember(uiState.tasks) { uiState.tasks.filter { !it.isDeleted } }
-    val pendingTasks = remember(activeTasks) { activeTasks.filter { !it.isCompleted } }
+    val pendingTasks = remember(activeTasks) {
+        activeTasks
+            .filter { !it.isCompleted }
+            .sortedWith { a, b ->
+                val cmp = CategorySortHelper.compareNaturally(a.title, b.title)
+                if (cmp != 0) cmp else b.createdAt.compareTo(a.createdAt)
+            }
+    }
+    val sortedAreas = remember(uiState.areas) {
+        uiState.areas.sortedWith { a, b ->
+            val cmp = CategorySortHelper.compareNaturally(a.name, b.name)
+            if (cmp != 0) cmp else a.createdAt.compareTo(b.createdAt)
+        }
+    }
     val pendingStockCount = remember(uiState.checklistItems) {
         uiState.checklistItems.count { !it.isDeleted && !it.isChecked }
     }
@@ -268,7 +282,7 @@ fun HomeDashboardScreen(
                 }
             } else {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(uiState.areas, key = { it.id }) { zone ->
+                    items(sortedAreas, key = { it.id }) { zone ->
                         Card(
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),

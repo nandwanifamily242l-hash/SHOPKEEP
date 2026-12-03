@@ -3,6 +3,7 @@ package com.example.ui.components
 import com.example.data.model.AreaPhoto
 import com.example.data.model.BillArticlePhoto
 import com.example.data.model.ChecklistItem
+import com.example.data.model.CategorySortHelper
 import com.example.data.model.PiecesLeftEntry
 import com.example.data.model.SharedChecklist
 import com.example.data.model.SharedChecklistItem
@@ -17,9 +18,9 @@ enum class LibraryPhotoSourceType(val shortLabel: String) {
 }
 
 enum class LibrarySortOrder(val label: String) {
-    NEWEST("Newest"),
     NAME_ASC("A → Z"),
-    NAME_DESC("Z → A")
+    NAME_DESC("Z → A"),
+    NEWEST("Newest")
 }
 
 data class LibraryPhotoEntry(
@@ -253,7 +254,12 @@ object UploadedPhotoLibrary {
             }
         }
 
-        return entries.sortedByDescending { it.timestamp }
+        return entries.sortedWith(
+            Comparator { a, b ->
+                val cmp = CategorySortHelper.compareNaturally(a.title, b.title)
+                if (cmp != 0) cmp else b.timestamp.compareTo(a.timestamp)
+            }
+        )
     }
 
     fun deduplicateEntries(entries: List<LibraryPhotoEntry>): List<LibraryPhotoEntry> {
@@ -291,7 +297,7 @@ object UploadedPhotoLibrary {
         entries: List<LibraryPhotoEntry>,
         sourceFilterKey: String = LibraryPhotoEntry.SOURCE_ALL,
         searchQuery: String = "",
-        sortOrder: LibrarySortOrder = LibrarySortOrder.NEWEST,
+        sortOrder: LibrarySortOrder = LibrarySortOrder.NAME_ASC,
         deduplicateInAll: Boolean = true
     ): List<LibraryPhotoEntry> {
         val base = when (sourceFilterKey) {
@@ -326,15 +332,19 @@ object UploadedPhotoLibrary {
         return when (sortOrder) {
             LibrarySortOrder.NEWEST -> searched.sortedWith(
                 compareByDescending<LibraryPhotoEntry> { it.timestamp }
-                    .thenBy { it.title.lowercase() }
+                    .thenComparator { a, b -> CategorySortHelper.compareNaturally(a.title, b.title) }
             )
             LibrarySortOrder.NAME_ASC -> searched.sortedWith(
-                compareBy<LibraryPhotoEntry> { it.title.lowercase() }
-                    .thenByDescending { it.timestamp }
+                Comparator { a, b ->
+                    val cmp = CategorySortHelper.compareNaturally(a.title, b.title)
+                    if (cmp != 0) cmp else b.timestamp.compareTo(a.timestamp)
+                }
             )
             LibrarySortOrder.NAME_DESC -> searched.sortedWith(
-                compareByDescending<LibraryPhotoEntry> { it.title.lowercase() }
-                    .thenByDescending { it.timestamp }
+                Comparator { a, b ->
+                    val cmp = CategorySortHelper.compareNaturally(b.title, a.title)
+                    if (cmp != 0) cmp else b.timestamp.compareTo(a.timestamp)
+                }
             )
         }
     }

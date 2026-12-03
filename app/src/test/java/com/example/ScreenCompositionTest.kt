@@ -1,8 +1,10 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -1021,7 +1023,7 @@ class ScreenCompositionTest {
         composeRule.onNodeWithTag("add_bill_in_cat_Kurtis").assertIsDisplayed()
 
         // Scroll back to Suits header, collapse Suits folder -> bill inside hides, expand -> bill returns
-        composeRule.onNodeWithTag("bills_list").performScrollToIndex(0)
+        composeRule.onNodeWithTag("bills_list").performScrollToNode(hasTestTag("toggle_bill_category_Suits"))
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("toggle_bill_category_Suits").performClick()
         composeRule.waitForIdle()
@@ -2303,8 +2305,383 @@ class ScreenCompositionTest {
         composeRule.onNodeWithTag("photo_dialog_add_more_photos_button").assertIsDisplayed()
         composeRule.onNodeWithTag("photo_dialog_crop_button").assertIsDisplayed()
     }
+
+    @Test
+    fun editableOptionDropdown_supportsSelectAddNewAndInlineEditForPartyCategoryAndTags() {
+        var party by mutableStateOf("")
+        var category by mutableStateOf("Suits")
+        var tags by mutableStateOf("")
+        var parties by mutableStateOf(listOf("Kiran Tex", "Surat Mills"))
+        var categories by mutableStateOf(listOf("Suits", "Sarees"))
+        var tagOptions by mutableStateOf(listOf("bridal", "festive"))
+
+        val addedEvents = mutableListOf<String>()
+        val renamedEvents = mutableListOf<String>()
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp)
+                ) {
+                    com.example.ui.checklist.ImageMetadataFormFields(
+                        name = "Designer Lehenga",
+                        onNameChange = {},
+                        partyName = party,
+                        onPartyNameChange = { party = it },
+                        price = "3500",
+                        onPriceChange = {},
+                        purchase = "2200",
+                        onPurchaseChange = {},
+                        category = category,
+                        onCategoryChange = { category = it },
+                        tags = tags,
+                        onTagsChange = { tags = it },
+                        notes = "",
+                        onNotesChange = {},
+                        availableParties = parties,
+                        onAddParty = { newParty ->
+                            addedEvents.add("party:$newParty")
+                            if (parties.none { it.equals(newParty, ignoreCase = true) }) {
+                                parties = parties + newParty
+                            }
+                        },
+                        onEditParty = { oldP, newP ->
+                            renamedEvents.add("party:$oldP->$newP")
+                            parties = parties.map { if (it.equals(oldP, ignoreCase = true)) newP else it }
+                        },
+                        availableCategories = categories,
+                        onAddCategory = { newCat ->
+                            addedEvents.add("cat:$newCat")
+                            if (categories.none { it.equals(newCat, ignoreCase = true) }) {
+                                categories = categories + newCat
+                            }
+                        },
+                        onEditCategory = { oldC, newC ->
+                            renamedEvents.add("cat:$oldC->$newC")
+                            categories = categories.map { if (it.equals(oldC, ignoreCase = true)) newC else it }
+                        },
+                        availableTags = tagOptions,
+                        onAddTag = { newTag ->
+                            addedEvents.add("tag:$newTag")
+                            if (tagOptions.none { it.equals(newTag, ignoreCase = true) }) {
+                                tagOptions = tagOptions + newTag
+                            }
+                        },
+                        onEditTag = { oldT, newT ->
+                            renamedEvents.add("tag:$oldT->$newT")
+                            tagOptions = tagOptions.map { if (it.equals(oldT, ignoreCase = true)) newT else it }
+                        }
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1) Party Name: open dropdown -> select -> add new -> edit existing
+        composeRule.onNodeWithTag("photo_party_name_input_dropdown_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_party_name_input_add_new").assertExists()
+        composeRule.onNodeWithTag("photo_party_name_input_option_kiran_tex").performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals("Kiran Tex", party)
+
+        composeRule.onNodeWithTag("photo_party_name_input_dropdown_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_party_name_input_add_new").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_party_name_input_add_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("photo_party_name_input_add_dialog_input").performTextReplacement("Apex Loom")
+        composeRule.onNodeWithTag("photo_party_name_input_add_dialog_confirm").performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals("Apex Loom", party)
+        org.junit.Assert.assertTrue(addedEvents.contains("party:Apex Loom"))
+
+        composeRule.onNodeWithTag("photo_party_name_input_dropdown_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_party_name_input_edit_apex_loom").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_party_name_input_edit_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("photo_party_name_input_edit_dialog_input").performTextReplacement("Apex Silks")
+        composeRule.onNodeWithTag("photo_party_name_input_edit_dialog_confirm").performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals("Apex Silks", party)
+        org.junit.Assert.assertTrue(renamedEvents.contains("party:Apex Loom->Apex Silks"))
+
+        // 2) Category Name: open dropdown -> add new -> edit existing
+        composeRule.onNodeWithTag("photo_category_input_dropdown_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_category_input_add_new").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_category_input_add_dialog_input").performTextReplacement("Bridal Sets")
+        composeRule.onNodeWithTag("photo_category_input_add_dialog_confirm").performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals("Bridal Sets", category)
+        org.junit.Assert.assertTrue(addedEvents.contains("cat:Bridal Sets"))
+
+        composeRule.onNodeWithTag("photo_category_input_dropdown_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_category_input_edit_bridal_sets").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_category_input_edit_dialog_input").performTextReplacement("Royal Bridal")
+        composeRule.onNodeWithTag("photo_category_input_edit_dialog_confirm").performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals("Royal Bridal", category)
+        org.junit.Assert.assertTrue(renamedEvents.contains("cat:Bridal Sets->Royal Bridal"))
+
+        // 3) Tags: open dropdown -> toggle multiple comma tags -> edit a tag token
+        composeRule.onNodeWithTag("photo_tags_input_dropdown_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_tags_input_option_festive").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_tags_input_dropdown_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_tags_input_option_bridal").performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals("festive, bridal", tags)
+
+        composeRule.onNodeWithTag("photo_tags_input_dropdown_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_tags_input_edit_festive").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_tags_input_edit_dialog_input").performTextReplacement("diwali")
+        composeRule.onNodeWithTag("photo_tags_input_edit_dialog_confirm").performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals("diwali, bridal", tags)
+        org.junit.Assert.assertTrue(renamedEvents.contains("tag:festive->diwali"))
+    }
+
+    @Test
+    fun billsAddDialog_rendersDropdownsForCategoryPartyAndTags() {
+        val (baseState, vm) = makeStateAndVm()
+        val existingBill = ShopBill(
+            id = "bill_dd_1",
+            title = "Surat Silk Invoice",
+            partyName = "Kiran Textiles",
+            category = "Sarees",
+            tags = "bridal"
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                BillsScreen(
+                    uiState = baseState.copy(bills = listOf(existingBill)),
+                    viewModel = vm
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("add_bill_fab").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("bill_category_input_dropdown_toggle").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("bill_party_input_dropdown_toggle").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("bill_tags_input_dropdown_toggle").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("bill_party_input_dropdown_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bill_party_input_add_new").assertExists()
+        composeRule.onNodeWithTag("bill_party_input_option_kiran_textiles").performClick()
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun checklistPhotoNoteCard_footerDisplaysAllMetadataFields() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    com.example.ui.checklist.ChecklistPhotoNoteCard(
+                        itemId = "photo_footer_1",
+                        title = "Organza Suit",
+                        quantity = "6 sets",
+                        notes = "Front mannequin display",
+                        isSelected = false,
+                        imageBase64 = encoded,
+                        onToggleSelect = {},
+                        onPreviewPhoto = {},
+                        onEdit = {},
+                        onDelete = {},
+                        partyName = "Surat Mills",
+                        price = "1500",
+                        purchase = "1000",
+                        category = "Suits",
+                        tags = "partywear, organza",
+                        piecesLeft = "4 sets",
+                        piecesLeftDate = "02 Dec 2026"
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("photo_note_footer_photo_footer_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Organza Suit").assertIsDisplayed()
+        composeRule.onNodeWithText("Suits").assertIsDisplayed()
+        composeRule.onNodeWithText("Party: Surat Mills").assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "Price: 1500 • Qty: 6 sets • Pur: 1000 • Profit: 50% • Left: 4 sets (02 Dec 2026)"
+        ).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("#partywear, organza").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Front mannequin display").performScrollTo().assertIsDisplayed()
+
+        // Collapse footer -> hides metadata details while keeping title header
+        composeRule.onNodeWithTag("photo_note_footer_photo_footer_1_toggle", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Organza Suit").assertIsDisplayed()
+        composeRule.onNodeWithText("#partywear, organza").assertDoesNotExist()
+        composeRule.onNodeWithText("Front mannequin display").assertDoesNotExist()
+
+        // Expand footer -> restores metadata details
+        composeRule.onNodeWithTag("photo_note_footer_photo_footer_1_toggle", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("#partywear, organza").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Front mannequin display").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun billsScreen_footersDisplayAllMetadataFieldsOnBillArticleAndZoomDialog() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+        val (baseState, vm) = makeStateAndVm()
+
+        val bill = ShopBill(
+            id = "bill_footer_1",
+            title = "Festive Stock Invoice",
+            partyName = "Jaipur Looms",
+            category = "Sarees",
+            billNumber = "INV-402",
+            billDate = "01 Dec 2026",
+            totalAmount = "18500",
+            tags = "festive, silk",
+            notes = "Check border finish",
+            billImageBase64 = encoded
+        )
+        val article = BillArticlePhoto(
+            id = "art_footer_1",
+            billId = bill.id,
+            title = "Banarasi Silk Saree",
+            partyName = "Jaipur Looms",
+            price = "1500",
+            quantity = "8 pcs",
+            purchase = "1000",
+            category = "Sarees",
+            tags = "bridal",
+            notes = "Top shelf rack 3",
+            piecesLeft = "5 pcs",
+            piecesLeftDate = "02 Dec 2026",
+            imageBase64 = encoded,
+            sortOrder = 1
+        )
+
+        composeRule.setContent {
+            ShopKeepTheme {
+                BillsScreen(
+                    uiState = baseState.copy(
+                        bills = listOf(bill),
+                        billArticlesByBillId = mapOf(bill.id to listOf(article))
+                    ),
+                    viewModel = vm
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("bill_photo_footer_bill_footer_1", useUnmergedTree = true).performScrollTo().assertExists()
+        composeRule.onNodeWithText("#festive, silk", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithText("Check border finish", useUnmergedTree = true).assertExists()
+
+        // Collapse and expand bill photo footer
+        composeRule.onNodeWithTag("bill_photo_footer_bill_footer_1_toggle", useUnmergedTree = true).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("#festive, silk", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Check border finish", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("bill_photo_footer_bill_footer_1_toggle", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("#festive, silk", useUnmergedTree = true).assertExists()
+
+        composeRule.onNodeWithTag("bill_article_footer_art_footer_1", useUnmergedTree = true).performScrollTo().assertExists()
+        composeRule.onNodeWithText("Sarees • Party: Jaipur Looms", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithText("#bridal", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithText("Top shelf rack 3", useUnmergedTree = true).assertExists()
+
+        // Collapse and expand article thumbnail footer without opening article dialog
+        composeRule.onNodeWithTag("bill_article_footer_art_footer_1_toggle", useUnmergedTree = true).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("#bridal", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("bill_article_footer_art_footer_1_toggle", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("#bridal", useUnmergedTree = true).assertExists()
+
+        // Clicking bill photo opens zoom view with collapsible bottom metadata footer
+        composeRule.onNodeWithTag("bill_photo_thumb_bill_footer_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("zoom_photo_footer").assertIsDisplayed()
+        composeRule.onNode(
+            androidx.compose.ui.test.hasAnyAncestor(hasTestTag("zoom_photo_footer")) and
+                androidx.compose.ui.test.hasText("Party: Jaipur Looms"),
+            useUnmergedTree = true
+        ).assertExists()
+        composeRule.onNode(
+            androidx.compose.ui.test.hasAnyAncestor(hasTestTag("zoom_photo_footer")) and
+                androidx.compose.ui.test.hasText("Amount: 18500"),
+            useUnmergedTree = true
+        ).assertExists()
+
+        // Collapse and expand zoom dialog footer
+        composeRule.onNodeWithTag("zoom_photo_footer_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(
+            androidx.compose.ui.test.hasAnyAncestor(hasTestTag("zoom_photo_footer")) and
+                androidx.compose.ui.test.hasText("Party: Jaipur Looms"),
+            useUnmergedTree = true
+        ).assertDoesNotExist()
+        composeRule.onNodeWithTag("zoom_photo_footer_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(
+            androidx.compose.ui.test.hasAnyAncestor(hasTestTag("zoom_photo_footer")) and
+                androidx.compose.ui.test.hasText("Party: Jaipur Looms"),
+            useUnmergedTree = true
+        ).assertExists()
+    }
+
+    @Test
+    fun htmlExport_rendersCompleteImageFooterDetails() {
+        val tinyBitmap = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val encoded = com.example.ui.components.ImageUtils.encodeToBase64(tinyBitmap)
+
+        val html = com.example.ui.components.ShareUtils.buildChecklistHtml(
+            title = "Catalog Export",
+            sections = listOf(
+                "Sarees" to listOf(
+                    com.example.ui.components.HtmlChecklistItem(
+                        title = "Banarasi Silk",
+                        quantity = "4 pcs",
+                        notes = "Keep boxed",
+                        imageBase64 = encoded,
+                        partyName = "Kashi Looms",
+                        price = "1500",
+                        purchase = "1000",
+                        category = "Sarees",
+                        tags = "wedding",
+                        piecesLeft = "2 pcs",
+                        piecesLeftDate = "02 Dec 2026"
+                    )
+                )
+            )
+        )
+        org.junit.Assert.assertTrue(html.contains("photo-badge-cat"))
+        org.junit.Assert.assertTrue(html.contains("Party: Kashi Looms"))
+        org.junit.Assert.assertTrue(html.contains("Profit: 50%"))
+        org.junit.Assert.assertTrue(html.contains("Left: 2 pcs (02 Dec 2026)"))
+        org.junit.Assert.assertTrue(html.contains("#wedding"))
+        org.junit.Assert.assertTrue(html.contains("Keep boxed"))
+        org.junit.Assert.assertTrue(html.contains("photo-footer-toggle"))
+        org.junit.Assert.assertTrue(html.contains("photo-footer-body"))
+    }
 }
-
-
-
-

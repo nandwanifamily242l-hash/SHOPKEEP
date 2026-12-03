@@ -36,6 +36,8 @@ import com.example.ui.components.LibraryPhotoEntry
 import com.example.ui.components.LibrarySortOrder
 import com.example.ui.components.PhotoPickerSortOrder
 import com.example.ui.components.UploadedPhotoLibrary
+import com.example.ui.components.parseCommaSeparatedTokens
+import com.example.ui.components.replaceCommaToken
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,8 +62,8 @@ data class ShopKeepUiState(
     val customCategories: List<ChecklistCategory> = emptyList(),
     val checklistSortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
     val sharedChecklistSortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
-    val checklistItemSortOption: ChecklistItemSortOption = ChecklistItemSortOption.SAVED_ORDER,
-    val sharedItemSortOption: ChecklistItemSortOption = ChecklistItemSortOption.SAVED_ORDER,
+    val checklistItemSortOption: ChecklistItemSortOption = ChecklistItemSortOption.NAME_ASC,
+    val sharedItemSortOption: ChecklistItemSortOption = ChecklistItemSortOption.NAME_ASC,
     val sharedChecklists: List<SharedChecklist> = emptyList(),
     val activeSharedCode: String? = null,
     val activeSharedBoard: SharedChecklist? = null,
@@ -71,10 +73,13 @@ data class ShopKeepUiState(
     val bills: List<ShopBill> = emptyList(),
     val billArticlesByBillId: Map<String, List<BillArticlePhoto>> = emptyMap(),
     val customBillCategories: List<BillCategory> = emptyList(),
-    val billCategorySortOption: ChecklistSortOption = ChecklistSortOption.CUSTOM_ORDER,
+    val billCategorySortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
     val photoCategorySortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
-    val librarySortOrder: LibrarySortOrder = LibrarySortOrder.NEWEST,
+    val librarySortOrder: LibrarySortOrder = LibrarySortOrder.NAME_ASC,
     val photoPickerSortOrder: PhotoPickerSortOrder = PhotoPickerSortOrder.NAME_ASC,
+    val customPartyNames: List<String> = emptyList(),
+    val customTags: List<String> = emptyList(),
+    val customPhotoCategories: List<String> = emptyList(),
     val isLoadingBills: Boolean = false,
     val mySharedBillLinks: List<SharedBillLink> = emptyList(),
     val sharedWithMeBillLinks: List<SharedBillLink> = emptyList(),
@@ -96,7 +101,10 @@ private enum class SortFieldKey {
     BILL_CATEGORY,
     PHOTO_CATEGORY,
     LIBRARY_SORT,
-    PICKER_SORT
+    PICKER_SORT,
+    CUSTOM_PARTIES,
+    CUSTOM_TAGS,
+    CUSTOM_PHOTO_CATEGORIES
 }
 
 class TaskViewModel(
@@ -158,6 +166,21 @@ class TaskViewModel(
                         persistedSortPrefs.photoPickerSortOrder
                     } else {
                         loaded.photoPickerSortOrder
+                    },
+                    customParties = if (SortFieldKey.CUSTOM_PARTIES in touchedSortFields) {
+                        persistedSortPrefs.customParties
+                    } else {
+                        loaded.customParties
+                    },
+                    customTags = if (SortFieldKey.CUSTOM_TAGS in touchedSortFields) {
+                        persistedSortPrefs.customTags
+                    } else {
+                        loaded.customTags
+                    },
+                    customPhotoCategories = if (SortFieldKey.CUSTOM_PHOTO_CATEGORIES in touchedSortFields) {
+                        persistedSortPrefs.customPhotoCategories
+                    } else {
+                        loaded.customPhotoCategories
                     }
                 )
                 persistedSortPrefs = merged
@@ -175,7 +198,10 @@ class TaskViewModel(
             billCategorySortOption = prefs.billCategorySortOption,
             photoCategorySortOption = prefs.photoCategorySortOption,
             librarySortOrder = prefs.librarySortOrder,
-            photoPickerSortOrder = prefs.photoPickerSortOrder
+            photoPickerSortOrder = prefs.photoPickerSortOrder,
+            customPartyNames = prefs.customParties,
+            customTags = prefs.customTags,
+            customPhotoCategories = prefs.customPhotoCategories
         )
 
     private fun updateSortPreference(
@@ -672,14 +698,44 @@ class TaskViewModel(
         }
     }
 
+    fun addPhotoCategory(name: String) {
+        val trimmed = name.trim().take(100)
+        if (trimmed.isEmpty()) return
+        updateSortPreference(SortFieldKey.CUSTOM_PHOTO_CATEGORIES) { prefs ->
+            prefs.copy(
+                customPhotoCategories = cleanDistinctOptions(prefs.customPhotoCategories + trimmed)
+            )
+        }
+        _uiState.update { it.copy(statusBanner = "Category \"$trimmed\" added") }
+    }
+
     fun renamePhotoCategory(oldName: String, newName: String) {
-        if (newName.isBlank() || oldName == newName.trim()) return
-        viewModelScope.launch {
-            repository.renamePhotoCategory(oldName, newName)
-                .onSuccess { _uiState.update { it.copy(statusBanner = "Category renamed to ${newName.trim()}") } }
-                .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
-                }
+        val trimmedOld = oldName.trim()
+        val trimmedNew = newName.trim().take(100)
+        if (trimmedNew.isEmpty() || trimmedOld == trimmedNew) return
+        updateSortPreference(SortFieldKey.CUSTOM_PHOTO_CATEGORIES) { prefs ->
+            val updatedCustom = prefs.customPhotoCategories
+                .map { if (it.equals(trimmedOld, ignoreCase = true)) trimmedNew else it }
+                .plus(trimmedNew)
+            prefs.copy(customPhotoCategories = cleanDistinctOptions(updatedCustom))
+        }
+        _uiState.update { state ->
+            state.copy(
+                photos = state.photos.map { photo ->
+                    if (photo.category.trim().equals(trimmedOld, ignoreCase = true)) {
+                        photo.copy(category = trimmedNew)
+                    } else photo
+                },
+                statusBanner = "Category renamed to \"$trimmedNew\""
+            )
+        }
+        if (FirebaseAuth.getInstance().currentUser != null) {
+            viewModelScope.launch {
+                repository.renamePhotoCategory(trimmedOld, trimmedNew)
+                    .onFailure { t ->
+                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    }
+            }
         }
     }
 
@@ -809,27 +865,71 @@ class TaskViewModel(
     }
 
     fun addChecklistCategory(name: String) {
-        val trimmed = name.trim()
+        val trimmed = name.trim().take(100)
         if (trimmed.isEmpty()) return
-        viewModelScope.launch {
-            repository.upsertChecklistCategory(ChecklistCategory(name = trimmed, isHidden = false))
-                .onSuccess { _uiState.update { it.copy(statusBanner = "Category \"$trimmed\" added") } }
-                .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
-                }
+        _uiState.update { state ->
+            val exists = state.customCategories.any {
+                !it.isHidden && it.name.equals(trimmed, ignoreCase = true)
+            }
+            if (exists) state else state.copy(
+                customCategories = state.customCategories.filterNot {
+                    it.isHidden && it.name.equals(trimmed, ignoreCase = true)
+                } + ChecklistCategory(name = trimmed, isHidden = false),
+                statusBanner = "Category \"$trimmed\" added"
+            )
+        }
+        if (FirebaseAuth.getInstance().currentUser != null) {
+            viewModelScope.launch {
+                repository.upsertChecklistCategory(ChecklistCategory(name = trimmed, isHidden = false))
+                    .onFailure { t ->
+                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    }
+            }
         }
     }
 
     fun renameChecklistCategory(oldName: String, newName: String) {
-        val trimmed = newName.trim()
-        if (trimmed.isEmpty() || trimmed == oldName.trim()) return
-        val isDefault = defaultChecklistCategories.any { it.equals(oldName.trim(), ignoreCase = true) }
-        viewModelScope.launch {
-            repository.renameChecklistCategory(oldName, trimmed, isDefault)
-                .onSuccess { _uiState.update { it.copy(statusBanner = "Category renamed to \"$trimmed\"") } }
-                .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+        val trimmedOld = oldName.trim()
+        val trimmed = newName.trim().take(100)
+        if (trimmed.isEmpty() || trimmed == trimmedOld) return
+        val isDefault = defaultChecklistCategories.any { it.equals(trimmedOld, ignoreCase = true) }
+        _uiState.update { state ->
+            val updatedCats = state.customCategories
+                .filterNot { it.isHidden && it.name.equals(trimmed, ignoreCase = true) }
+                .map { cat ->
+                    if (!cat.isHidden && cat.name.trim().equals(trimmedOld, ignoreCase = true)) {
+                        cat.copy(name = trimmed)
+                    } else cat
                 }
+                .let { list ->
+                    if (list.none { !it.isHidden && it.name.equals(trimmed, ignoreCase = true) }) {
+                        list + ChecklistCategory(name = trimmed, isHidden = false)
+                    } else list
+                }
+                .let { list ->
+                    if (isDefault && !trimmedOld.equals(trimmed, ignoreCase = true) &&
+                        list.none { it.isHidden && it.name.equals(trimmedOld, ignoreCase = true) }
+                    ) {
+                        list + ChecklistCategory(name = trimmedOld, isHidden = true)
+                    } else list
+                }
+            state.copy(
+                customCategories = updatedCats,
+                checklistItems = state.checklistItems.map { item ->
+                    if (item.category.trim().equals(trimmedOld, ignoreCase = true)) {
+                        item.copy(category = trimmed)
+                    } else item
+                },
+                statusBanner = "Category renamed to \"$trimmed\""
+            )
+        }
+        if (FirebaseAuth.getInstance().currentUser != null) {
+            viewModelScope.launch {
+                repository.renameChecklistCategory(trimmedOld, trimmed, isDefault)
+                    .onFailure { t ->
+                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    }
+            }
         }
     }
 
@@ -1479,27 +1579,59 @@ class TaskViewModel(
 
     fun renameSharedCategory(oldName: String, newName: String) {
         val code = _uiState.value.activeSharedCode ?: return
-        if (newName.isBlank() || oldName == newName.trim()) return
-        viewModelScope.launch {
-            repository.renameSharedCategory(code, oldName, newName)
-                .onSuccess { _uiState.update { it.copy(statusBanner = "Shared category renamed to ${newName.trim()}") } }
-                .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
-                }
+        val trimmedOld = oldName.trim()
+        val trimmedNew = newName.trim().take(100)
+        if (trimmedNew.isEmpty() || trimmedOld == trimmedNew) return
+        _uiState.update { state ->
+            val currentBoard = state.activeSharedBoard
+            val updatedBoard = currentBoard?.copy(
+                categories = currentBoard.categories
+                    .map { if (it.trim().equals(trimmedOld, ignoreCase = true)) trimmedNew else it.trim() }
+                    .let { if (it.none { c -> c.equals(trimmedNew, ignoreCase = true) }) it + trimmedNew else it }
+                    .distinctBy { it.lowercase() }
+            )
+            state.copy(
+                activeSharedBoard = updatedBoard,
+                activeSharedItems = state.activeSharedItems.map { item ->
+                    if (item.category.trim().equals(trimmedOld, ignoreCase = true)) {
+                        item.copy(category = trimmedNew)
+                    } else item
+                },
+                statusBanner = "Shared category renamed to \"$trimmedNew\""
+            )
+        }
+        if (FirebaseAuth.getInstance().currentUser != null) {
+            viewModelScope.launch {
+                repository.renameSharedCategory(code, trimmedOld, trimmedNew)
+                    .onFailure { t ->
+                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    }
+            }
         }
     }
 
     fun addSharedCategory(name: String) {
         val code = _uiState.value.activeSharedCode ?: return
         val board = _uiState.value.activeSharedBoard ?: return
-        val trimmed = name.trim()
+        val trimmed = name.trim().take(100)
         if (trimmed.isEmpty()) return
-        viewModelScope.launch {
-            repository.updateSharedCategories(code, board.categories + trimmed)
-                .onSuccess { _uiState.update { it.copy(statusBanner = "Shared category \"$trimmed\" added") } }
-                .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
-                }
+        val nextCats = (board.categories + trimmed)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+        _uiState.update { state ->
+            state.copy(
+                activeSharedBoard = state.activeSharedBoard?.copy(categories = nextCats),
+                statusBanner = "Shared category \"$trimmed\" added"
+            )
+        }
+        if (FirebaseAuth.getInstance().currentUser != null) {
+            viewModelScope.launch {
+                repository.updateSharedCategories(code, nextCats)
+                    .onFailure { t ->
+                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    }
+            }
         }
     }
 
@@ -2384,6 +2516,192 @@ class TaskViewModel(
 
     fun closeSharedBillViewer() {
         _uiState.update { it.copy(activeSharedBillBundle = null) }
+    }
+
+    // --- GLOBAL METADATA DROPDOWN OPTIONS (PARTY NAME, TAGS, PHOTO CATEGORIES) ---
+    private fun cleanDistinctOptions(raw: List<String>): List<String> =
+        raw.map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.getDefault()) }
+            .sortedWith { a, b -> CategorySortHelper.compareNaturally(a, b) }
+
+    fun distinctPartyNameOptions(state: ShopKeepUiState = _uiState.value): List<String> {
+        val collected = buildList {
+            addAll(state.customPartyNames)
+            state.checklistItems.forEach { add(it.partyName) }
+            state.activeSharedItems.forEach { add(it.partyName) }
+            state.sharedBoardItemsCache.values.flatten().forEach { add(it.partyName) }
+            state.photos.forEach { add(it.partyName) }
+            state.bills.forEach { add(it.partyName) }
+            state.billArticlesByBillId.values.flatten().forEach { add(it.partyName) }
+        }
+        return cleanDistinctOptions(collected)
+    }
+
+    fun distinctTagOptions(state: ShopKeepUiState = _uiState.value): List<String> {
+        val collected = buildList {
+            addAll(state.customTags)
+            state.checklistItems.forEach { addAll(parseCommaSeparatedTokens(it.tags)) }
+            state.activeSharedItems.forEach { addAll(parseCommaSeparatedTokens(it.tags)) }
+            state.sharedBoardItemsCache.values.flatten().forEach { addAll(parseCommaSeparatedTokens(it.tags)) }
+            state.photos.forEach { addAll(parseCommaSeparatedTokens(it.tags)) }
+            state.bills.forEach { addAll(parseCommaSeparatedTokens(it.tags)) }
+            state.billArticlesByBillId.values.flatten().forEach { addAll(parseCommaSeparatedTokens(it.tags)) }
+        }
+        return cleanDistinctOptions(collected)
+    }
+
+    fun distinctPhotoCategories(state: ShopKeepUiState = _uiState.value): List<String> {
+        val rawCats = (defaultPhotoCategories + state.customPhotoCategories + state.photos.map { it.category })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.getDefault()) }
+        return CategorySortHelper.sortCategories(
+            categories = rawCats,
+            sortOption = state.photoCategorySortOption,
+            totalCountOf = { cat -> state.photos.count { it.category.equals(cat, ignoreCase = true) } },
+            pendingCountOf = { cat -> state.photos.count { it.category.equals(cat, ignoreCase = true) } }
+        )
+    }
+
+    fun addCustomPartyName(name: String) {
+        val trimmed = name.trim().take(150)
+        if (trimmed.isEmpty()) return
+        updateSortPreference(SortFieldKey.CUSTOM_PARTIES) { prefs ->
+            prefs.copy(customParties = cleanDistinctOptions(prefs.customParties + trimmed))
+        }
+        _uiState.update { it.copy(statusBanner = "Party \"$trimmed\" added") }
+    }
+
+    fun renamePartyName(oldName: String, newName: String) {
+        val trimmedOld = oldName.trim()
+        val trimmedNew = newName.trim().take(150)
+        if (trimmedOld.isEmpty() || trimmedNew.isEmpty() || trimmedOld == trimmedNew) return
+
+        updateSortPreference(SortFieldKey.CUSTOM_PARTIES) { prefs ->
+            val updated = prefs.customParties
+                .map { if (it.equals(trimmedOld, ignoreCase = true)) trimmedNew else it }
+                .plus(trimmedNew)
+            prefs.copy(customParties = cleanDistinctOptions(updated))
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                checklistItems = state.checklistItems.map { item ->
+                    if (item.partyName.trim().equals(trimmedOld, ignoreCase = true)) {
+                        item.copy(partyName = trimmedNew)
+                    } else item
+                },
+                activeSharedItems = state.activeSharedItems.map { item ->
+                    if (item.partyName.trim().equals(trimmedOld, ignoreCase = true)) {
+                        item.copy(partyName = trimmedNew)
+                    } else item
+                },
+                sharedBoardItemsCache = state.sharedBoardItemsCache.mapValues { (_, list) ->
+                    list.map { item ->
+                        if (item.partyName.trim().equals(trimmedOld, ignoreCase = true)) {
+                            item.copy(partyName = trimmedNew)
+                        } else item
+                    }
+                },
+                photos = state.photos.map { photo ->
+                    if (photo.partyName.trim().equals(trimmedOld, ignoreCase = true)) {
+                        photo.copy(partyName = trimmedNew)
+                    } else photo
+                },
+                bills = state.bills.map { bill ->
+                    if (bill.partyName.trim().equals(trimmedOld, ignoreCase = true)) {
+                        bill.copy(partyName = trimmedNew)
+                    } else bill
+                },
+                billArticlesByBillId = state.billArticlesByBillId.mapValues { (_, list) ->
+                    list.map { art ->
+                        if (art.partyName.trim().equals(trimmedOld, ignoreCase = true)) {
+                            art.copy(partyName = trimmedNew)
+                        } else art
+                    }
+                },
+                statusBanner = "Party renamed to \"$trimmedNew\""
+            )
+        }
+
+        if (FirebaseAuth.getInstance().currentUser != null) {
+            val sharedCodes = (_uiState.value.sharedChecklists.map { it.shareCode } +
+                listOfNotNull(_uiState.value.activeSharedCode)).distinct()
+            viewModelScope.launch {
+                repository.renamePartyNameAcrossRecords(trimmedOld, trimmedNew, sharedCodes)
+                    .onFailure { t ->
+                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    }
+            }
+        }
+    }
+
+    fun addCustomTag(tag: String) {
+        val trimmed = tag.trim().take(100)
+        if (trimmed.isEmpty()) return
+        updateSortPreference(SortFieldKey.CUSTOM_TAGS) { prefs ->
+            prefs.copy(customTags = cleanDistinctOptions(prefs.customTags + trimmed))
+        }
+        _uiState.update { it.copy(statusBanner = "Tag \"$trimmed\" added") }
+    }
+
+    fun renameTag(oldTag: String, newTag: String) {
+        val trimmedOld = oldTag.trim()
+        val trimmedNew = newTag.trim().take(100)
+        if (trimmedOld.isEmpty() || trimmedNew.isEmpty() || trimmedOld == trimmedNew) return
+
+        updateSortPreference(SortFieldKey.CUSTOM_TAGS) { prefs ->
+            val updated = prefs.customTags
+                .map { if (it.equals(trimmedOld, ignoreCase = true)) trimmedNew else it }
+                .plus(trimmedNew)
+            prefs.copy(customTags = cleanDistinctOptions(updated))
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                checklistItems = state.checklistItems.map { item ->
+                    val nextTags = replaceCommaToken(item.tags, trimmedOld, trimmedNew)
+                    if (nextTags != item.tags) item.copy(tags = nextTags) else item
+                },
+                activeSharedItems = state.activeSharedItems.map { item ->
+                    val nextTags = replaceCommaToken(item.tags, trimmedOld, trimmedNew)
+                    if (nextTags != item.tags) item.copy(tags = nextTags) else item
+                },
+                sharedBoardItemsCache = state.sharedBoardItemsCache.mapValues { (_, list) ->
+                    list.map { item ->
+                        val nextTags = replaceCommaToken(item.tags, trimmedOld, trimmedNew)
+                        if (nextTags != item.tags) item.copy(tags = nextTags) else item
+                    }
+                },
+                photos = state.photos.map { photo ->
+                    val nextTags = replaceCommaToken(photo.tags, trimmedOld, trimmedNew)
+                    if (nextTags != photo.tags) photo.copy(tags = nextTags) else photo
+                },
+                bills = state.bills.map { bill ->
+                    val nextTags = replaceCommaToken(bill.tags, trimmedOld, trimmedNew)
+                    if (nextTags != bill.tags) bill.copy(tags = nextTags) else bill
+                },
+                billArticlesByBillId = state.billArticlesByBillId.mapValues { (_, list) ->
+                    list.map { art ->
+                        val nextTags = replaceCommaToken(art.tags, trimmedOld, trimmedNew)
+                        if (nextTags != art.tags) art.copy(tags = nextTags) else art
+                    }
+                },
+                statusBanner = "Tag renamed to \"$trimmedNew\""
+            )
+        }
+
+        if (FirebaseAuth.getInstance().currentUser != null) {
+            val sharedCodes = (_uiState.value.sharedChecklists.map { it.shareCode } +
+                listOfNotNull(_uiState.value.activeSharedCode)).distinct()
+            viewModelScope.launch {
+                repository.renameTagAcrossRecords(trimmedOld, trimmedNew, sharedCodes)
+                    .onFailure { t ->
+                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    }
+            }
+        }
     }
 
     class Factory(

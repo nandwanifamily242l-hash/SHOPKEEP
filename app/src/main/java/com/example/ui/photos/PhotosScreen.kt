@@ -81,12 +81,12 @@ import com.example.data.model.resolvePiecesLeftHistory
 import com.example.ui.ai.ShopAiAssistantDialog
 import com.example.ui.checklist.ChecklistPhotoNotePreviewDialog
 import com.example.ui.checklist.DraftMultiPhoto
+import com.example.ui.checklist.ImageFooterDetails
 import com.example.ui.checklist.ImageMetadataFormFields
 import com.example.ui.checklist.MultiPhotoUploadDialog
 import com.example.ui.checklist.ProductPhotosEditorSection
 import com.example.ui.checklist.SmartPhotoSourceDialog
 import com.example.ui.checklist.UploadedPhotoLibraryBrowser
-import com.example.ui.checklist.buildCompactPhotoSubtitle
 import com.example.ui.components.DeviceAlbumBrowser
 import com.example.ui.components.ImageEditorDialog
 import com.example.ui.components.ImageUtils
@@ -269,25 +269,50 @@ fun PhotosScreen(
         }
     }
 
-    val availableCategories = remember(uiState.photos, photoCategorySortOption) {
-        val rawCats = (viewModel.defaultPhotoCategories + uiState.photos.map { it.category })
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase() }
-        CategorySortHelper.sortCategories(
-            categories = rawCats,
-            sortOption = photoCategorySortOption,
-            totalCountOf = { cat -> uiState.photos.count { it.category.equals(cat, ignoreCase = true) } },
-            pendingCountOf = { cat -> uiState.photos.count { it.category.equals(cat, ignoreCase = true) } }
-        )
+    val availableCategories = remember(
+        uiState.photos,
+        uiState.customPhotoCategories,
+        photoCategorySortOption
+    ) {
+        viewModel.distinctPhotoCategories(uiState)
+    }
+
+    val partyOptions = remember(
+        uiState.customPartyNames,
+        uiState.checklistItems,
+        uiState.activeSharedItems,
+        uiState.sharedBoardItemsCache,
+        uiState.photos,
+        uiState.bills,
+        uiState.billArticlesByBillId
+    ) {
+        viewModel.distinctPartyNameOptions(uiState)
+    }
+
+    val tagOptions = remember(
+        uiState.customTags,
+        uiState.checklistItems,
+        uiState.activeSharedItems,
+        uiState.sharedBoardItemsCache,
+        uiState.photos,
+        uiState.bills,
+        uiState.billArticlesByBillId
+    ) {
+        viewModel.distinctTagOptions(uiState)
     }
 
     val filteredPhotos = remember(uiState.photos, selectedCategoryFilter) {
-        if (selectedCategoryFilter == "All") {
+        val matching = if (selectedCategoryFilter == "All") {
             uiState.photos
         } else {
             uiState.photos.filter { it.category.equals(selectedCategoryFilter, ignoreCase = true) }
         }
+        matching.sortedWith(
+            Comparator { a, b ->
+                val cmp = CategorySortHelper.compareNaturally(a.title, b.title)
+                if (cmp != 0) cmp else b.createdAt.compareTo(a.createdAt)
+            }
+        )
     }
 
     Scaffold(
@@ -533,46 +558,18 @@ fun PhotosScreen(
                                         }
                                     }
                                 }
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = photo.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = photo.category,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val metaLine = buildCompactPhotoSubtitle(
-                                        partyName = photo.partyName,
-                                        price = photo.price,
-                                        purchase = photo.purchase,
-                                        tags = photo.tags,
-                                        notes = photo.notes,
-                                        piecesLeft = photo.piecesLeft,
-                                        piecesLeftDate = photo.piecesLeftDate
-                                    )
-                                    if (metaLine.isNotBlank()) {
-                                        Text(
-                                            text = metaLine,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End
-                                    ) {
+                                ImageFooterDetails(
+                                    title = photo.title,
+                                    category = photo.category,
+                                    partyName = photo.partyName,
+                                    price = photo.price,
+                                    purchase = photo.purchase,
+                                    piecesLeft = photo.piecesLeft,
+                                    piecesLeftDate = photo.piecesLeftDate,
+                                    tags = photo.tags,
+                                    notes = photo.notes,
+                                    footerTestTag = "area_photo_footer_${photo.id}",
+                                    trailingActions = {
                                         IconButton(
                                             onClick = {
                                                 appendingToAreaPhoto = photo
@@ -640,7 +637,7 @@ fun PhotosScreen(
                                             )
                                         }
                                     }
-                                }
+                                )
                             }
                         }
                     }
@@ -830,6 +827,19 @@ fun PhotosScreen(
                         notes = notes,
                         onNotesChange = { notes = it },
                         availableCategories = availableCategories,
+                        availableParties = partyOptions,
+                        onAddParty = { viewModel.addCustomPartyName(it) },
+                        onEditParty = { oldV, newV -> viewModel.renamePartyName(oldV, newV) },
+                        availableTags = tagOptions,
+                        onAddTag = { viewModel.addCustomTag(it) },
+                        onEditTag = { oldV, newV -> viewModel.renameTag(oldV, newV) },
+                        onAddCategory = { viewModel.addPhotoCategory(it) },
+                        onEditCategory = { oldCat, newCat ->
+                            viewModel.renamePhotoCategory(oldCat, newCat)
+                            if (selectedCategoryFilter.equals(oldCat, ignoreCase = true)) {
+                                selectedCategoryFilter = newCat.trim()
+                            }
+                        },
                         nameLabel = "1. Name (e.g. Beverage Shelf)",
                         piecesLeft = piecesLeft,
                         onPiecesLeftChange = { piecesLeft = it },
@@ -942,6 +952,19 @@ fun PhotosScreen(
             title = "Add Shop Photos",
             photos = draftMultiPhotos,
             availableCategories = availableCategories,
+            availableParties = partyOptions,
+            onAddParty = { viewModel.addCustomPartyName(it) },
+            onEditParty = { oldV, newV -> viewModel.renamePartyName(oldV, newV) },
+            availableTags = tagOptions,
+            onAddTag = { viewModel.addCustomTag(it) },
+            onEditTag = { oldV, newV -> viewModel.renameTag(oldV, newV) },
+            onAddCategory = { viewModel.addPhotoCategory(it) },
+            onEditCategory = { oldCat, newCat ->
+                viewModel.renamePhotoCategory(oldCat, newCat)
+                if (selectedCategoryFilter.equals(oldCat, ignoreCase = true)) {
+                    selectedCategoryFilter = newCat.trim()
+                }
+            },
             initialCategory = if (selectedCategoryFilter != "All") {
                 selectedCategoryFilter
             } else {

@@ -1,5 +1,10 @@
 package com.example.ui.checklist
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,6 +30,8 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +70,7 @@ import com.example.data.model.latestPiecesSnapshot
 import com.example.data.model.resolveDisplayProfitPercentage
 import com.example.data.model.resolvePiecesLeftHistory
 import com.example.data.model.upsertPiecesLeftHistoryEntry
+import com.example.ui.components.EditableOptionDropdownField
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -131,6 +140,298 @@ fun buildCompactPhotoSubtitle(
     return parts.joinToString(" • ")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ImageFooterDetails(
+    title: String,
+    modifier: Modifier = Modifier,
+    category: String = "",
+    partyName: String = "",
+    price: String = "",
+    purchase: String = "",
+    profitPercentage: String = "",
+    quantity: String = "",
+    piecesLeft: String = "",
+    piecesLeftDate: String = "",
+    tags: String = "",
+    notes: String = "",
+    extraBadge: String = "",
+    isSelected: Boolean = false,
+    compact: Boolean = false,
+    separateMetricLines: Boolean = false,
+    collapsible: Boolean = true,
+    initiallyExpanded: Boolean = true,
+    footerTestTag: String = "",
+    onBodyClick: (() -> Unit)? = null,
+    trailingActions: (@Composable () -> Unit)? = null
+) {
+    val resolvedProfit = resolveDisplayProfitPercentage(profitPercentage, price, purchase)
+    val piecesSummary = formatPiecesLeftSummary(piecesLeft, piecesLeftDate)
+    val metricsLine = if (separateMetricLines) {
+        ""
+    } else {
+        buildCompactPhotoSubtitle(
+            price = price,
+            quantity = quantity,
+            purchase = purchase,
+            profitPercentage = resolvedProfit,
+            piecesLeft = piecesLeft,
+            piecesLeftDate = piecesLeftDate
+        )
+    }
+    val hasMetricDetails = if (separateMetricLines) {
+        quantity.isNotBlank() ||
+            price.isNotBlank() ||
+            purchase.isNotBlank() ||
+            resolvedProfit.isNotBlank() ||
+            piecesSummary.isNotBlank()
+    } else {
+        metricsLine.isNotBlank()
+    }
+    val hasCollapsibleDetails = category.isNotBlank() ||
+        partyName.isNotBlank() ||
+        extraBadge.isNotBlank() ||
+        hasMetricDetails ||
+        tags.isNotBlank() ||
+        notes.isNotBlank() ||
+        trailingActions != null
+
+    var isExpanded by rememberSaveable(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
+    val showExpandedBody = !collapsible || !hasCollapsibleDetails || isExpanded
+
+    val containerModifier = modifier
+        .fillMaxWidth()
+        .then(if (footerTestTag.isNotBlank()) Modifier.testTag(footerTestTag) else Modifier)
+
+    val bodyStyle = if (compact) {
+        MaterialTheme.typography.labelSmall.copy(
+            fontSize = androidx.compose.ui.unit.TextUnit(10f, androidx.compose.ui.unit.TextUnitType.Sp),
+            lineHeight = androidx.compose.ui.unit.TextUnit(13f, androidx.compose.ui.unit.TextUnitType.Sp)
+        )
+    } else {
+        MaterialTheme.typography.labelSmall
+    }
+
+    Column(
+        modifier = containerModifier
+            .background(
+                if (isSelected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLowest
+                }
+            )
+    ) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = if (compact) 5.dp else 9.dp,
+                    vertical = if (compact) 4.dp else 7.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 4.dp)
+        ) {
+            val headerToggleModifier = if (collapsible && hasCollapsibleDetails) {
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { isExpanded = !isExpanded }
+                    .then(
+                        if (footerTestTag.isNotBlank()) Modifier.testTag("${footerTestTag}_toggle")
+                        else Modifier
+                    )
+            } else {
+                Modifier.fillMaxWidth()
+            }
+            Row(
+                modifier = headerToggleModifier,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title.ifBlank { "Photo Note" },
+                    style = if (compact) bodyStyle else MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = if (showExpandedBody) 2 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                if (collapsible && hasCollapsibleDetails) {
+                    Icon(
+                        imageVector = if (isExpanded) {
+                            Icons.Rounded.KeyboardArrowUp
+                        } else {
+                            Icons.Rounded.KeyboardArrowDown
+                        },
+                        contentDescription = if (isExpanded) "Collapse footer" else "Expand footer",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(if (compact) 16.dp else 20.dp)
+                    )
+                }
+            }
+
+            if (hasCollapsibleDetails) {
+                AnimatedVisibility(
+                    visible = showExpandedBody,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (onBodyClick != null) Modifier.clickable { onBodyClick() }
+                                else Modifier
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 4.dp)
+                    ) {
+                        if (category.isNotBlank() || partyName.isNotBlank() || extraBadge.isNotBlank()) {
+                            if (compact) {
+                                val badgeSummary = listOfNotNull(
+                                    category.trim().takeIf { it.isNotEmpty() },
+                                    partyName.trim().takeIf { it.isNotEmpty() }?.let { "Party: $it" },
+                                    extraBadge.trim().takeIf { it.isNotEmpty() }
+                                ).joinToString(" • ")
+                                if (badgeSummary.isNotBlank()) {
+                                    Text(
+                                        text = badgeSummary,
+                                        style = bodyStyle,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            } else {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (category.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                        ) {
+                                            Text(
+                                                text = category.trim(),
+                                                style = bodyStyle,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (partyName.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
+                                        ) {
+                                            Text(
+                                                text = "Party: ${partyName.trim()}",
+                                                style = bodyStyle,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (extraBadge.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                                        ) {
+                                            Text(
+                                                text = extraBadge.trim(),
+                                                style = bodyStyle,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (separateMetricLines) {
+                            if (quantity.isNotBlank()) {
+                                Text(
+                                    text = "Qty: ${quantity.trim()}",
+                                    style = bodyStyle,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
+                            val pricePurLine = listOfNotNull(
+                                price.trim().takeIf { it.isNotEmpty() }?.let { "Price: $it" },
+                                purchase.trim().takeIf { it.isNotEmpty() }?.let { "Pur: $it" }
+                            ).joinToString(" • ")
+                            if (pricePurLine.isNotBlank()) {
+                                Text(
+                                    text = pricePurLine,
+                                    style = bodyStyle,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (resolvedProfit.isNotBlank()) {
+                                Text(
+                                    text = "Profit: $resolvedProfit",
+                                    style = bodyStyle,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                            if (piecesSummary.isNotBlank()) {
+                                Text(
+                                    text = piecesSummary,
+                                    style = bodyStyle,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
+                        } else if (metricsLine.isNotBlank()) {
+                            Text(
+                                text = metricsLine,
+                                style = bodyStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (tags.isNotBlank()) {
+                            Text(
+                                text = "#${tags.trim()}",
+                                style = bodyStyle,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+
+                        if (notes.isNotBlank()) {
+                            Text(
+                                text = notes.trim(),
+                                style = bodyStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (trailingActions != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                trailingActions()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ImageMetadataFormFields(
@@ -149,6 +450,14 @@ fun ImageMetadataFormFields(
     notes: String,
     onNotesChange: (String) -> Unit,
     availableCategories: List<String> = emptyList(),
+    availableParties: List<String> = emptyList(),
+    onAddParty: ((String) -> Unit)? = null,
+    onEditParty: ((oldValue: String, newValue: String) -> Unit)? = null,
+    availableTags: List<String> = emptyList(),
+    onAddTag: ((String) -> Unit)? = null,
+    onEditTag: ((oldValue: String, newValue: String) -> Unit)? = null,
+    onAddCategory: ((String) -> Unit)? = null,
+    onEditCategory: ((oldValue: String, newValue: String) -> Unit)? = null,
     nameLabel: String = "1. Name",
     quantity: String = "",
     onQuantityChange: ((String) -> Unit)? = null,
@@ -174,12 +483,16 @@ fun ImageMetadataFormFields(
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag(nameTestTag)
         )
-        OutlinedTextField(
+        EditableOptionDropdownField(
             value = partyName,
             onValueChange = onPartyNameChange,
-            label = { Text("2. Party Name") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("photo_party_name_input")
+            label = "2. Party Name",
+            entityLabel = "Party Name",
+            options = availableParties,
+            testTag = "photo_party_name_input",
+            isMultiToken = false,
+            onAddOption = onAddParty,
+            onEditOption = onEditParty
         )
         OutlinedTextField(
             value = price,
@@ -242,19 +555,28 @@ fun ImageMetadataFormFields(
                 }
             }
         }
-        OutlinedTextField(
+        EditableOptionDropdownField(
             value = category,
             onValueChange = onCategoryChange,
-            label = { Text("5. Category") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag(categoryTestTag)
+            label = "5. Category",
+            entityLabel = "Category",
+            options = availableCategories,
+            testTag = categoryTestTag,
+            isMultiToken = false,
+            onAddOption = onAddCategory,
+            onEditOption = onEditCategory
         )
-        OutlinedTextField(
+        EditableOptionDropdownField(
             value = tags,
             onValueChange = onTagsChange,
-            label = { Text("6. Tags") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("photo_tags_input")
+            label = "6. Tags",
+            entityLabel = "Tag",
+            placeholder = "Select or type comma-separated tags",
+            options = availableTags,
+            testTag = "photo_tags_input",
+            isMultiToken = true,
+            onAddOption = onAddTag,
+            onEditOption = onEditTag
         )
         OutlinedTextField(
             value = notes,

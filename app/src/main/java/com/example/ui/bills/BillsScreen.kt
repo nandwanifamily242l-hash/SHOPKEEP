@@ -6,6 +6,11 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -76,6 +81,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,6 +103,7 @@ import com.example.data.model.latestPiecesSnapshot
 import com.example.data.model.resolveDisplayProfitPercentage
 import com.example.ui.checklist.DraftMultiPhoto
 import com.example.ui.checklist.EditableCategoryEntry
+import com.example.ui.checklist.ImageFooterDetails
 import com.example.ui.checklist.ManageCategoriesDialog
 import com.example.ui.checklist.MultiPhotoUploadDialog
 import com.example.ui.checklist.SmartPhotoSourceDialog
@@ -132,6 +139,7 @@ private data class ZoomPhotoRequest(
     val title: String,
     val subtitle: String,
     val bitmap: Bitmap,
+    val footerDetails: List<Pair<String, String>> = emptyList(),
     val onCrop: (() -> Unit)? = null
 )
 
@@ -269,6 +277,32 @@ fun BillsScreen(
         }
     }
 
+    val dropdownParties = remember(
+        activeSharedBundle,
+        activeBills,
+        uiState.customPartyNames,
+        uiState.checklistItems,
+        uiState.activeSharedItems,
+        uiState.sharedBoardItemsCache,
+        uiState.photos,
+        uiState.bills,
+        uiState.billArticlesByBillId
+    ) {
+        if (activeSharedBundle != null) allParties else viewModel.distinctPartyNameOptions(uiState)
+    }
+
+    val tagOptions = remember(
+        uiState.customTags,
+        uiState.checklistItems,
+        uiState.activeSharedItems,
+        uiState.sharedBoardItemsCache,
+        uiState.photos,
+        uiState.bills,
+        uiState.billArticlesByBillId
+    ) {
+        viewModel.distinctTagOptions(uiState)
+    }
+
     val scopedBillsByCategory = remember(activeBills, selectedCategory) {
         if (selectedCategory == "All") {
             activeBills
@@ -359,6 +393,12 @@ fun BillsScreen(
                             art.notes.contains(q, ignoreCase = true)
                     }
             }
+            .sortedWith(
+                Comparator { a, b ->
+                    val cmp = CategorySortHelper.compareNaturally(a.title, b.title)
+                    if (cmp != 0) cmp else b.createdAt.compareTo(a.createdAt)
+                }
+            )
     }
 
     fun applyPickedEncoded(items: List<Pair<String, String>>) {
@@ -554,6 +594,15 @@ fun BillsScreen(
                         bill.billDate.takeIf { it.isNotBlank() }
                     ).joinToString(" • "),
                     bitmap = bmp,
+                    footerDetails = listOf(
+                        "Category" to bill.category,
+                        "Party" to bill.partyName,
+                        "Bill No." to bill.billNumber,
+                        "Date" to bill.billDate,
+                        "Amount" to bill.totalAmount,
+                        "Tags" to bill.tags,
+                        "Notes" to bill.notes
+                    ),
                     onCrop = if (isViewingShared) {
                         null
                     } else {
@@ -1228,8 +1277,25 @@ fun BillsScreen(
             draftArticles = draftBillArticles,
             availableCategories = availableCategories,
             initialCategory = draftInitialCategory,
-            availableParties = allParties,
+            availableParties = dropdownParties,
             initialPartyName = draftInitialParty,
+            availableTags = tagOptions,
+            onAddCategory = { viewModel.addBillCategory(it) },
+            onEditCategory = { oldCat, newCat ->
+                viewModel.renameBillCategory(oldCat, newCat)
+                if (selectedCategory.equals(oldCat, ignoreCase = true)) {
+                    selectedCategory = newCat.trim()
+                }
+            },
+            onAddParty = { viewModel.addCustomPartyName(it) },
+            onEditParty = { oldParty, newParty ->
+                viewModel.renamePartyName(oldParty, newParty)
+                if (selectedParty.equals(oldParty, ignoreCase = true)) {
+                    selectedParty = newParty.trim()
+                }
+            },
+            onAddTag = { viewModel.addCustomTag(it) },
+            onEditTag = { oldTag, newTag -> viewModel.renameTag(oldTag, newTag) },
             existingArticlesCount = currentEditing?.let { uiState.billArticlesByBillId[it.id]?.size ?: 0 } ?: 0,
             onPickBillPhotoClick = { launchPhotoPickerFor(BillPickTarget.DRAFT_BILL_PHOTO) },
             onCropBillPhotoClick = { bmp ->
@@ -1359,6 +1425,15 @@ fun BillsScreen(
                             latestBill.billNumber.takeIf { it.isNotBlank() }?.let { "#$it" }
                         ).joinToString(" • "),
                         bitmap = bmp,
+                        footerDetails = listOf(
+                            "Category" to latestBill.category,
+                            "Party" to latestBill.partyName,
+                            "Bill No." to latestBill.billNumber,
+                            "Date" to latestBill.billDate,
+                            "Amount" to latestBill.totalAmount,
+                            "Tags" to latestBill.tags,
+                            "Notes" to latestBill.notes
+                        ),
                         onCrop = if (isViewingShared) {
                             null
                         } else {
@@ -1401,11 +1476,35 @@ fun BillsScreen(
         ArticlePreviewDialog(
             article = latestArticle,
             availableCategories = availableCategories,
+            availableParties = dropdownParties,
+            onAddParty = { viewModel.addCustomPartyName(it) },
+            onEditParty = { oldParty, newParty -> viewModel.renamePartyName(oldParty, newParty) },
+            availableTags = tagOptions,
+            onAddTag = { viewModel.addCustomTag(it) },
+            onEditTag = { oldTag, newTag -> viewModel.renameTag(oldTag, newTag) },
+            onAddCategory = { viewModel.addBillCategory(it) },
+            onEditCategory = { oldCat, newCat -> viewModel.renameBillCategory(oldCat, newCat) },
             onZoomPhoto = { bmp ->
+                val resolvedProfit = resolveDisplayProfitPercentage(
+                    latestArticle.profitPercentage,
+                    latestArticle.price,
+                    latestArticle.purchase
+                )
                 zoomRequest = ZoomPhotoRequest(
                     title = latestArticle.title.ifBlank { "Article Photo" },
                     subtitle = latestArticle.price.ifBlank { latestArticle.category },
                     bitmap = bmp,
+                    footerDetails = listOf(
+                        "Category" to latestArticle.category,
+                        "Party" to latestArticle.partyName,
+                        "Price" to latestArticle.price,
+                        "Quantity" to latestArticle.quantity,
+                        "Purchase" to latestArticle.purchase,
+                        "Profit %" to resolvedProfit,
+                        "Stock" to formatPiecesLeftSummary(latestArticle.piecesLeft, latestArticle.piecesLeftDate),
+                        "Tags" to latestArticle.tags,
+                        "Notes" to latestArticle.notes
+                    ),
                     onCrop = if (isViewingShared) {
                         null
                     } else {
@@ -1455,6 +1554,7 @@ fun BillsScreen(
             title = req.title,
             subtitle = req.subtitle,
             bitmap = req.bitmap,
+            footerDetails = req.footerDetails,
             onCropClick = req.onCrop,
             onDismiss = { zoomRequest = null }
         )
@@ -1488,6 +1588,14 @@ fun BillsScreen(
             title = "Add Article to ${targetBill.title.ifBlank { targetBill.category }}",
             photos = pendingExistingBillArticleDrafts,
             availableCategories = availableCategories,
+            availableParties = dropdownParties,
+            onAddParty = { viewModel.addCustomPartyName(it) },
+            onEditParty = { oldParty, newParty -> viewModel.renamePartyName(oldParty, newParty) },
+            availableTags = tagOptions,
+            onAddTag = { viewModel.addCustomTag(it) },
+            onEditTag = { oldTag, newTag -> viewModel.renameTag(oldTag, newTag) },
+            onAddCategory = { viewModel.addBillCategory(it) },
+            onEditCategory = { oldCat, newCat -> viewModel.renameBillCategory(oldCat, newCat) },
             initialCategory = targetBill.category.ifBlank { "Suits" },
             showQuantityField = true,
             showProfitPercentageField = true,
@@ -2096,6 +2204,7 @@ private fun BillSummaryCard(
     }
     var showMoveCategoryMenu by remember { mutableStateOf(false) }
     var showPartyMenu by remember { mutableStateOf(false) }
+    var isBillFooterExpanded by rememberSaveable(bill.id) { mutableStateOf(true) }
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -2326,130 +2435,200 @@ private fun BillSummaryCard(
                     }
                 }
 
-                // Bill Photo box (tap to zoom directly!)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(142.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
-                        .clickable {
+                // Bill Photo + attached Bottom Footer card
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(142.dp)
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+                                .clickable {
+                                    if (billBitmap != null) {
+                                        onZoomBillPhoto(billBitmap)
+                                    } else if (!isReadOnly) {
+                                        onEditBill()
+                                    } else {
+                                        onClickBill()
+                                    }
+                                }
+                                .testTag("bill_photo_thumb_${bill.id}"),
+                            contentAlignment = Alignment.Center
+                        ) {
                             if (billBitmap != null) {
-                                onZoomBillPhoto(billBitmap)
-                            } else if (!isReadOnly) {
-                                onEditBill()
+                                Image(
+                                    bitmap = billBitmap.asImageBitmap(),
+                                    contentDescription = bill.title.ifBlank { "Bill scan" },
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color.Black.copy(alpha = 0.65f),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.ZoomIn,
+                                            contentDescription = "Tap to zoom bill photo",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = "Zoom",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
                             } else {
-                                onClickBill()
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.ReceiptLong,
+                                        contentDescription = "Add bill photo",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                    Text(
+                                        text = "Tap to add bill pic",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
-                        .testTag("bill_photo_thumb_${bill.id}"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (billBitmap != null) {
-                        Image(
-                            bitmap = billBitmap.asImageBitmap(),
-                            contentDescription = bill.title.ifBlank { "Bill scan" },
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color.Black.copy(alpha = 0.65f),
+
+                        val subLine = listOfNotNull(
+                            bill.partyName.takeIf { it.isNotBlank() },
+                            bill.billNumber.takeIf { it.isNotBlank() }?.let { "#$it" },
+                            bill.billDate.takeIf { it.isNotBlank() }
+                        ).joinToString(" • ")
+                        val hasBillFooterDetails = subLine.isNotBlank() ||
+                            bill.totalAmount.isNotBlank() ||
+                            bill.tags.isNotBlank() ||
+                            bill.notes.isNotBlank()
+                        val showBillFooterBody = !hasBillFooterDetails || isBillFooterExpanded
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                        Column(
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(6.dp)
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("bill_photo_footer_${bill.id}"),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (hasBillFooterDetails) {
+                                            Modifier
+                                                .clickable { isBillFooterExpanded = !isBillFooterExpanded }
+                                                .testTag("bill_photo_footer_${bill.id}_toggle")
+                                        } else {
+                                            Modifier
+                                        }
+                                    ),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.Rounded.ZoomIn,
-                                    contentDescription = "Tap to zoom bill photo",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(13.dp)
-                                )
                                 Text(
-                                    text = "Zoom",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelSmall
+                                    text = bill.title.ifBlank {
+                                        if (bill.billNumber.isNotBlank()) "Bill #${bill.billNumber}" else "Shop Bill"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = if (showBillFooterBody) 2 else 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                if (hasBillFooterDetails) {
+                                    Icon(
+                                        imageVector = if (isBillFooterExpanded) {
+                                            Icons.Rounded.KeyboardArrowUp
+                                        } else {
+                                            Icons.Rounded.KeyboardArrowDown
+                                        },
+                                        contentDescription = if (isBillFooterExpanded) {
+                                            "Collapse bill footer"
+                                        } else {
+                                            "Expand bill footer"
+                                        },
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+
+                            if (hasBillFooterDetails) {
+                                AnimatedVisibility(
+                                    visible = isBillFooterExpanded,
+                                    enter = expandVertically() + fadeIn(),
+                                    exit = shrinkVertically() + fadeOut()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        if (subLine.isNotBlank()) {
+                                            Text(
+                                                text = subLine,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        if (bill.totalAmount.isNotBlank()) {
+                                            Text(
+                                                text = "Amount: ${bill.totalAmount}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+
+                                        if (bill.tags.isNotBlank()) {
+                                            Text(
+                                                text = "#${bill.tags.trim()}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.secondary
+                                            )
+                                        }
+
+                                        if (bill.notes.isNotBlank()) {
+                                            Text(
+                                                text = bill.notes.trim(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
-                    } else {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.ReceiptLong,
-                                contentDescription = "Add bill photo",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(34.dp)
-                            )
-                            Text(
-                                text = "Tap to add bill pic",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
                     }
-                }
-
-                Text(
-                    text = bill.title.ifBlank {
-                        if (bill.billNumber.isNotBlank()) "Bill #${bill.billNumber}" else "Shop Bill"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                val subLine = listOfNotNull(
-                    bill.partyName.takeIf { it.isNotBlank() },
-                    bill.billNumber.takeIf { it.isNotBlank() }?.let { "#$it" },
-                    bill.billDate.takeIf { it.isNotBlank() }
-                ).joinToString(" • ")
-                if (subLine.isNotBlank()) {
-                    Text(
-                        text = subLine,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (bill.totalAmount.isNotBlank()) {
-                    Text(
-                        text = "Amount: ${bill.totalAmount}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                val tailLine = listOfNotNull(
-                    bill.tags.takeIf { it.isNotBlank() }?.let { "#$it" },
-                    bill.notes.takeIf { it.isNotBlank() }
-                ).joinToString(" • ")
-                if (tailLine.isNotBlank()) {
-                    Text(
-                        text = tailLine,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
 
             // RIGHT SIDE: Vertical single-line column of attached Article Pics + "+ Add Pics" button
             Column(
                 modifier = Modifier
-                    .width(86.dp)
+                    .width(98.dp)
                     .testTag("bill_articles_right_column_${bill.id}"),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -2655,55 +2834,22 @@ private fun BillCardArticleThumbnail(
                     }
                 }
             }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = article.title.ifBlank { "Article" },
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (article.quantity.isNotBlank()) {
-                Text(
-                    text = "Qty: ${article.quantity}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.tertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (article.price.isNotBlank()) {
-                Text(
-                    text = article.price,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            val resolvedProfit = resolveDisplayProfitPercentage(
-                explicitProfit = article.profitPercentage,
+            ImageFooterDetails(
+                title = article.title.ifBlank { "Article" },
+                category = article.category,
+                partyName = article.partyName,
                 price = article.price,
-                purchase = article.purchase
+                purchase = article.purchase,
+                profitPercentage = article.profitPercentage,
+                quantity = article.quantity,
+                piecesLeft = article.piecesLeft,
+                piecesLeftDate = article.piecesLeftDate,
+                tags = article.tags,
+                notes = article.notes,
+                compact = true,
+                separateMetricLines = true,
+                footerTestTag = "bill_article_footer_${article.id}"
             )
-            if (resolvedProfit.isNotBlank()) {
-                Text(
-                    text = "Profit: $resolvedProfit",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            val piecesSummary = formatPiecesLeftSummary(article.piecesLeft, article.piecesLeftDate)
-            if (piecesSummary.isNotBlank()) {
-                Text(
-                    text = piecesSummary,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.tertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
         }
     }
 }

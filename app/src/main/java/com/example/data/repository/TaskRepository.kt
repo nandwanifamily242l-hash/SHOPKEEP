@@ -6,6 +6,7 @@ import com.example.R
 import com.example.data.model.AreaPhoto
 import com.example.data.model.BillArticlePhoto
 import com.example.data.model.BillCategory
+import com.example.data.model.CategorySortHelper
 import com.example.data.model.ChecklistCategory
 import com.example.data.model.ChecklistItem
 import com.example.data.model.HouseArea
@@ -370,15 +371,21 @@ class TaskRepository(
 
     suspend fun renamePhotoCategory(oldName: String, newName: String): Result<Unit> = runCatching {
         val uid = requireUid()
+        val trimmedOld = oldName.trim()
         val trimmedNew = newName.trim().take(100)
         require(trimmedNew.isNotEmpty()) { "Category name cannot be empty" }
-        val matching = photosCol(uid).whereEqualTo("category", oldName).get().await()
-        val batch = firestore.batch()
-        val now = System.currentTimeMillis()
-        matching.documents.forEach { doc ->
-            batch.update(doc.reference, mapOf("category" to trimmedNew, "updatedAt" to now))
+        val allPhotos = photosCol(uid).get().await()
+        val matching = allPhotos.documents.filter { doc ->
+            doc.getString("category")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
         }
-        batch.commit().await()
+        val now = System.currentTimeMillis()
+        matching.chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { doc ->
+                batch.update(doc.reference, mapOf("category" to trimmedNew, "updatedAt" to now))
+            }
+            batch.commit().await()
+        }
     }
 
     // --- PERSONAL CHECKLIST ITEMS & CATEGORIES ---
@@ -725,7 +732,9 @@ class TaskRepository(
                 }?.filter {
                     it.id != PUBLIC_DEFAULT_BOARD_ID && it.shareCode != PUBLIC_DEFAULT_BOARD_ID
                 }?.sortedWith(
-                    compareBy<SharedChecklist>({ it.sortOrder }, { -it.updatedAt })
+                    compareBy<SharedChecklist> { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE }
+                        .thenComparator { a, b -> CategorySortHelper.compareNaturally(a.title, b.title) }
+                        .thenByDescending { it.updatedAt }
                 ) ?: emptyList()
                 trySend(list)
             }
@@ -2039,7 +2048,9 @@ class TaskRepository(
                 val list = snapshot?.documents?.mapNotNull { doc ->
                     doc.toObjectSafe<SharedBillLink>()?.copy(id = doc.id)
                 }?.sortedWith(
-                    compareBy<SharedBillLink>({ it.sortOrder }, { -it.updatedAt })
+                    compareBy<SharedBillLink> { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE }
+                        .thenComparator { a, b -> CategorySortHelper.compareNaturally(a.title, b.title) }
+                        .thenByDescending { it.updatedAt }
                 ) ?: emptyList()
                 trySend(list)
             }
@@ -2062,7 +2073,12 @@ class TaskRepository(
                 }
                 val list = snapshot?.documents?.mapNotNull { doc ->
                     doc.toObjectSafe<SharedBillLink>()?.copy(id = doc.id)
-                }?.sortedByDescending { it.updatedAt } ?: emptyList()
+                }?.sortedWith(
+                    Comparator<SharedBillLink> { a, b ->
+                        val cmp = CategorySortHelper.compareNaturally(a.title, b.title)
+                        if (cmp != 0) cmp else b.updatedAt.compareTo(a.updatedAt)
+                    }
+                ) ?: emptyList()
                 trySend(list)
             }
         awaitClose { listener.remove() }
@@ -2382,5 +2398,106 @@ class TaskRepository(
                 throw e
             }
         }
+    }
+
+    // --- GLOBAL METADATA OPTION RENAMES (PARTY NAME & TAGS) ---
+    suspend fun renamePartyNameAcrossRecords(
+        oldParty: String,
+        newParty: String,
+        sharedCodes: List<String> = emptyList()
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val trimmedOld = oldParty.trim()
+        val trimmedNew = newParty.trim().take(150)
+        require(trimmedOld.isNotEmpty() && trimmedNew.isNotEmpty()) { "Party name cannot be empty" }
+        val now = System.currentTimeMillis()
+
+        suspend fun updateMatchingDocs(docs: List<DocumentSnapshot>) {
+            val matching = docs.filter { doc ->
+                doc.getString("partyName")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
+            }
+            matching.chunked(350).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { doc ->
+                    batch.update(doc.reference, mapOf("partyName" to trimmedNew, "updatedAt" to now))
+                }
+                batch.commit().await()
+            }
+        }
+
+        updateMatchingDocs(checklistItemsCol(uid).get().await().documents)
+        updateMatchingDocs(photosCol(uid).get().await().documents)
+
+        val billDocs = billsCol(uid).get().await().documents
+        updateMatchingDocs(billDocs)
+        billDocs.forEach { billDoc ->
+            updateMatchingDocs(billArticlesCol(uid, billDoc.id).get().await().documents)
+        }
+
+        sharedCodes
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() && it != PUBLIC_DEFAULT_BOARD_ID }
+            .distinct()
+            .forEach { code ->
+                runCatching {
+                    updateMatchingDocs(sharedChecklistsCol().document(code).collection("items").get().await().documents)
+                }
+            }
+    }
+
+    suspend fun renameTagAcrossRecords(
+        oldTag: String,
+        newTag: String,
+        sharedCodes: List<String> = emptyList()
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val trimmedOld = oldTag.trim()
+        val trimmedNew = newTag.trim().take(100)
+        require(trimmedOld.isNotEmpty() && trimmedNew.isNotEmpty()) { "Tag cannot be empty" }
+        val now = System.currentTimeMillis()
+
+        fun replaceTagInCsv(rawTags: String?): String? {
+            val tokens = (rawTags ?: "")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (tokens.none { it.equals(trimmedOld, ignoreCase = true) }) return null
+            return tokens
+                .map { if (it.equals(trimmedOld, ignoreCase = true)) trimmedNew else it }
+                .distinctBy { it.lowercase() }
+                .joinToString(", ")
+        }
+
+        suspend fun updateMatchingDocs(docs: List<DocumentSnapshot>) {
+            val updates = docs.mapNotNull { doc ->
+                replaceTagInCsv(doc.getString("tags"))?.let { doc.reference to it }
+            }
+            updates.chunked(350).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { (ref, nextTags) ->
+                    batch.update(ref, mapOf("tags" to nextTags, "updatedAt" to now))
+                }
+                batch.commit().await()
+            }
+        }
+
+        updateMatchingDocs(checklistItemsCol(uid).get().await().documents)
+        updateMatchingDocs(photosCol(uid).get().await().documents)
+
+        val billDocs = billsCol(uid).get().await().documents
+        updateMatchingDocs(billDocs)
+        billDocs.forEach { billDoc ->
+            updateMatchingDocs(billArticlesCol(uid, billDoc.id).get().await().documents)
+        }
+
+        sharedCodes
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() && it != PUBLIC_DEFAULT_BOARD_ID }
+            .distinct()
+            .forEach { code ->
+                runCatching {
+                    updateMatchingDocs(sharedChecklistsCol().document(code).collection("items").get().await().documents)
+                }
+            }
     }
 }

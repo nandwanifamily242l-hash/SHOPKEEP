@@ -78,7 +78,15 @@ fun MultiPhotoUploadDialog(
     onDismiss: () -> Unit,
     onSaveMetadata: ((ImageMetadataDraft) -> Unit)? = null,
     onSaveMetadataWithMode: ((ImageMetadataDraft, saveAsSingleEntry: Boolean) -> Unit)? = null,
-    onUpdatePhoto: ((photoId: String, updatedBase64: String) -> Unit)? = null
+    onUpdatePhoto: ((photoId: String, updatedBase64: String) -> Unit)? = null,
+    availableParties: List<String> = emptyList(),
+    onAddParty: ((String) -> Unit)? = null,
+    onEditParty: ((oldValue: String, newValue: String) -> Unit)? = null,
+    availableTags: List<String> = emptyList(),
+    onAddTag: ((String) -> Unit)? = null,
+    onEditTag: ((oldValue: String, newValue: String) -> Unit)? = null,
+    onAddCategory: ((String) -> Unit)? = null,
+    onEditCategory: ((oldValue: String, newValue: String) -> Unit)? = null
 ) {
     var baseTitle by remember { mutableStateOf("") }
     var partyName by remember { mutableStateOf("") }
@@ -286,6 +294,14 @@ fun MultiPhotoUploadDialog(
                     notes = notes,
                     onNotesChange = { notes = it },
                     availableCategories = availableCategories,
+                    availableParties = availableParties,
+                    onAddParty = onAddParty,
+                    onEditParty = onEditParty,
+                    availableTags = availableTags,
+                    onAddTag = onAddTag,
+                    onEditTag = onEditTag,
+                    onAddCategory = onAddCategory,
+                    onEditCategory = onEditCategory,
                     nameLabel = if (saveAsSingleEntry) {
                         "1. Product Name (optional)"
                     } else {
