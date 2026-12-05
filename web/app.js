@@ -970,7 +970,6 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
             ["1. Name", targetItem.title || ""],
             ["2. Party Name", targetItem.partyName || ""],
             ["3. Price", targetItem.price || ""],
-            ["4. Purchase", targetItem.purchase || ""],
             ["5. Category", targetItem.category || ""],
             ["6. Tags", targetItem.tags || ""],
             ["7. Notes", targetItem.notes || ""],
@@ -1079,12 +1078,9 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
     const infoWrap = document.createElement("div");
     infoWrap.className = "photo-note-info";
 
-    const profitPct = resolveDisplayProfitPercentage("", item.price || "", item.purchase || "");
     const metaParts = [];
     if (item.price) metaParts.push(`Price: ${String(item.price).trim()}`);
     if (item.quantity) metaParts.push(`Qty: ${String(item.quantity).trim()}`);
-    if (item.purchase) metaParts.push(`Pur: ${String(item.purchase).trim()}`);
-    if (profitPct) metaParts.push(`Profit: ${profitPct}`);
     const piecesSummary = formatPiecesLeftSummary(item.piecesLeft, item.piecesLeftDate);
     if (piecesSummary) metaParts.push(piecesSummary);
 
@@ -1549,6 +1545,16 @@ function applyBoardData(code, boardData) {
   refreshAccessUi();
 }
 
+function isPermissionDeniedError(err) {
+  const code = String(err?.code || "").toLowerCase();
+  const msg = String(err?.message || "").toLowerCase();
+  return (
+    code.includes("permission-denied") ||
+    msg.includes("missing or insufficient permissions") ||
+    msg.includes("http 403")
+  );
+}
+
 async function openBoard(rawCode) {
   let code = normalizeShareCode(rawCode);
   if (!code) return;
@@ -1611,16 +1617,6 @@ async function openBoard(rawCode) {
         categoriesContainer.innerHTML = `<p class="subtitle">Loading live stream (${err?.message || "retrying"})...</p>`;
       }
     });
-
-function isPermissionDeniedError(err) {
-  const code = String(err?.code || "").toLowerCase();
-  const msg = String(err?.message || "").toLowerCase();
-  return (
-    code.includes("permission-denied") ||
-    msg.includes("missing or insufficient permissions") ||
-    msg.includes("http 403")
-  );
-}
 
   // Real-time SDK listeners for live mark/unmark & stock updates
   const boardRef = doc(db, "shared_checklists", code);
@@ -1986,7 +1982,6 @@ function openEditItemModal(item) {
   setVal("editItemTitleInput", item.title || "");
   setVal("editItemPartyInput", item.partyName || "");
   setVal("editItemPriceInput", item.price || "");
-  setVal("editItemPurchaseInput", item.purchase || "");
   setVal("editItemCatInput", item.category || "Supplies");
   setVal("editItemTagsInput", item.tags || "");
   setVal("editItemNotesInput", item.notes || "");
@@ -2048,7 +2043,6 @@ if (editItemForm) {
 
     const partyName = (document.getElementById("editItemPartyInput")?.value || "").trim();
     const price = (document.getElementById("editItemPriceInput")?.value || "").trim();
-    const purchase = (document.getElementById("editItemPurchaseInput")?.value || "").trim();
     const category = ((document.getElementById("editItemCatInput")?.value || "").trim() || "Supplies").slice(0, 100);
     const tags = (document.getElementById("editItemTagsInput")?.value || "").trim();
     const notes = (document.getElementById("editItemNotesInput")?.value || "").trim();
@@ -2078,7 +2072,6 @@ if (editItemForm) {
       title,
       partyName,
       price,
-      purchase,
       category,
       tags,
       notes,
@@ -2130,7 +2123,6 @@ addItemForm.addEventListener("submit", async (e) => {
   const rawTitle = document.getElementById("itemTitleInput").value.trim().slice(0, 200);
   const partyName = (document.getElementById("itemPartyInput")?.value || "").trim();
   const price = (document.getElementById("itemPriceInput")?.value || "").trim();
-  const purchase = (document.getElementById("itemPurchaseInput")?.value || "").trim();
   const quantity = document.getElementById("itemQtyInput").value.trim();
   const category = (document.getElementById("itemCatInput").value.trim() || "Supplies").slice(0, 100);
   const tags = (document.getElementById("itemTagsInput")?.value || "").trim();
@@ -2161,7 +2153,6 @@ addItemForm.addEventListener("submit", async (e) => {
         title: resolvedTitle,
         partyName,
         price,
-        purchase,
         quantity,
         category,
         tags,
@@ -2184,7 +2175,6 @@ addItemForm.addEventListener("submit", async (e) => {
         title: rawTitle || "Stock Item",
         partyName,
         price,
-        purchase,
         quantity,
         category,
         tags,
@@ -2203,7 +2193,7 @@ addItemForm.addEventListener("submit", async (e) => {
     }
     rememberSubmittedMetaOptions({ partyName, category, tags });
     closeActiveComboMenu();
-    ["itemTitleInput", "itemPartyInput", "itemPriceInput", "itemPurchaseInput", "itemTagsInput", "itemNotesInput", "itemQtyInput", "itemPiecesLeftInput", "itemPiecesDateInput"].forEach((id) => {
+    ["itemTitleInput", "itemPartyInput", "itemPriceInput", "itemTagsInput", "itemNotesInput", "itemQtyInput", "itemPiecesLeftInput", "itemPiecesDateInput"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.value = "";
     });
@@ -2258,28 +2248,6 @@ function extractInitialBillsCodeFromUrl() {
     if (seg) return seg;
   }
   return "";
-}
-
-function parseAmountNumber(raw) {
-  const cleaned = String(raw || "").replace(/[^0-9.-]/g, "").trim();
-  if (!cleaned) return null;
-  const num = Number(cleaned);
-  return Number.isFinite(num) ? num : null;
-}
-
-function computeProfitPercentage(price, purchase) {
-  const sell = parseAmountNumber(price);
-  const cost = parseAmountNumber(purchase);
-  if (sell === null || cost === null || cost <= 0) return "";
-  const pct = ((sell - cost) / cost) * 100;
-  const rounded = Math.round(pct * 10) / 10;
-  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
-}
-
-function resolveDisplayProfitPercentage(explicitProfit, price, purchase) {
-  const trimmed = String(explicitProfit || "").trim();
-  if (trimmed) return trimmed.endsWith("%") ? trimmed : `${trimmed}%`;
-  return computeProfitPercentage(price, purchase);
 }
 
 function formatTodayIsoDate() {
@@ -2740,7 +2708,6 @@ function buildSharedBillCard(bill) {
         ...(Array.isArray(art.extraImagesBase64) ? art.extraImagesBase64.map(resolveBillPhotoSrc) : [])
       ].filter(Boolean);
       const artSrc = artSrcs[0] || "";
-      const profit = resolveDisplayProfitPercentage(art.profitPercentage, art.price, art.purchase);
       const chip = document.createElement("div");
       chip.className = "bill-article-chip";
       chip.setAttribute("role", "button");
@@ -2762,9 +2729,8 @@ function buildSharedBillCard(bill) {
       const subParts = [];
       if (art.quantity) subParts.push(`Qty: ${art.quantity}`);
       if (art.price) subParts.push(`Price: ${art.price}`);
-      if (art.purchase) subParts.push(`Pur: ${art.purchase}`);
       const piecesSummary = formatPiecesLeftSummary(art.piecesLeft, art.piecesLeftDate);
-      const hasArtBody = Boolean(artCat || artParty || subParts.length > 0 || profit || piecesSummary || art.tags || art.notes);
+      const hasArtBody = Boolean(artCat || artParty || subParts.length > 0 || piecesSummary || art.tags || art.notes);
 
       const artHead = document.createElement("div");
       artHead.className = "footer-head";
@@ -2815,13 +2781,6 @@ function buildSharedBillCard(bill) {
           artBody.appendChild(sub);
         }
 
-        if (profit) {
-          const profEl = document.createElement("span");
-          profEl.className = "bill-article-profit";
-          profEl.textContent = `Profit: ${profit}`;
-          artBody.appendChild(profEl);
-        }
-
         if (piecesSummary) {
           const piecesEl = document.createElement("span");
           piecesEl.className = "bill-article-sub";
@@ -2865,8 +2824,6 @@ function buildSharedBillCard(bill) {
             ["2. Party Name", art.partyName || bill.partyName || ""],
             ["Qty", art.quantity || ""],
             ["3. Price", art.price || ""],
-            ["4. Purchase", art.purchase || ""],
-            ["Profit %", profit],
             ["5. Category", art.category || bill.category || ""],
             ["6. Tags", art.tags || ""],
             ["7. Notes", art.notes || ""],

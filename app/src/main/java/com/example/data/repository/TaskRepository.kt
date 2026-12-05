@@ -949,7 +949,7 @@ class TaskRepository(
                             "title" to item.title.trim().ifBlank { if (primaryImg.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
                             "partyName" to item.partyName.trim(),
                             "price" to item.price.trim(),
-                            "purchase" to item.purchase.trim(),
+                            "purchase" to "",
                             "quantity" to item.quantity.trim(),
                             "category" to item.category.trim().ifBlank { "General Stock" }.take(100),
                             "tags" to item.tags.trim(),
