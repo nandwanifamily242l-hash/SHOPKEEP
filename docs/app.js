@@ -488,6 +488,21 @@ function compareCategoriesNatural(a, b) {
   return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
 }
 
+function isBoardHideName() {
+  return currentBoardData ? currentBoardData.hideItemName !== false : true;
+}
+
+function resolveSharedItemTitle(item) {
+  if (!item) return "Photo Note";
+  const shared = String(item.sharedName || "").trim();
+  if (isBoardHideName()) {
+    if (shared) return shared;
+    return hasPhoto(item) ? "Photo Note" : "Stock Item";
+  }
+  const rawTitle = String(item.title || "").trim();
+  return rawTitle || shared || (hasPhoto(item) ? "Photo Note" : "Stock Item");
+}
+
 function parseNumericPrice(raw) {
   const cleaned = String(raw || "").replace(/,/g, "").trim();
   const match = cleaned.match(/-?\d+(?:\.\d+)?/);
@@ -499,23 +514,23 @@ function sortCategoryItems(list, mode = itemSortMode) {
   switch (mode) {
     case "asc":
       return arr.sort((a, b) => {
-        const cmp = compareCategoriesNatural(a.title || "", b.title || "");
+        const cmp = compareCategoriesNatural(resolveSharedItemTitle(a), resolveSharedItemTitle(b));
         return cmp !== 0 ? cmp : toMillis(b.createdAt) - toMillis(a.createdAt);
       });
     case "desc":
       return arr.sort((a, b) => {
-        const cmp = compareCategoriesNatural(b.title || "", a.title || "");
+        const cmp = compareCategoriesNatural(resolveSharedItemTitle(b), resolveSharedItemTitle(a));
         return cmp !== 0 ? cmp : toMillis(b.createdAt) - toMillis(a.createdAt);
       });
     case "newest":
       return arr.sort((a, b) => {
         const cmp = toMillis(b.createdAt) - toMillis(a.createdAt);
-        return cmp !== 0 ? cmp : compareCategoriesNatural(a.title || "", b.title || "");
+        return cmp !== 0 ? cmp : compareCategoriesNatural(resolveSharedItemTitle(a), resolveSharedItemTitle(b));
       });
     case "oldest":
       return arr.sort((a, b) => {
         const cmp = toMillis(a.createdAt) - toMillis(b.createdAt);
-        return cmp !== 0 ? cmp : compareCategoriesNatural(a.title || "", b.title || "");
+        return cmp !== 0 ? cmp : compareCategoriesNatural(resolveSharedItemTitle(a), resolveSharedItemTitle(b));
       });
     case "priceAsc":
       return arr.sort((a, b) => {
@@ -523,11 +538,11 @@ function sortCategoryItems(list, mode = itemSortMode) {
         const pb = parseNumericPrice(b.price);
         if (pa !== null && pb !== null) {
           const cmp = pa - pb;
-          return cmp !== 0 ? cmp : compareCategoriesNatural(a.title || "", b.title || "");
+          return cmp !== 0 ? cmp : compareCategoriesNatural(resolveSharedItemTitle(a), resolveSharedItemTitle(b));
         }
         if (pa !== null) return -1;
         if (pb !== null) return 1;
-        return compareCategoriesNatural(a.title || "", b.title || "");
+        return compareCategoriesNatural(resolveSharedItemTitle(a), resolveSharedItemTitle(b));
       });
     case "priceDesc":
       return arr.sort((a, b) => {
@@ -535,18 +550,18 @@ function sortCategoryItems(list, mode = itemSortMode) {
         const pb = parseNumericPrice(b.price);
         if (pa !== null && pb !== null) {
           const cmp = pb - pa;
-          return cmp !== 0 ? cmp : compareCategoriesNatural(a.title || "", b.title || "");
+          return cmp !== 0 ? cmp : compareCategoriesNatural(resolveSharedItemTitle(a), resolveSharedItemTitle(b));
         }
         if (pa !== null) return -1;
         if (pb !== null) return 1;
-        return compareCategoriesNatural(a.title || "", b.title || "");
+        return compareCategoriesNatural(resolveSharedItemTitle(a), resolveSharedItemTitle(b));
       });
     case "photosFirst":
       return arr.sort((a, b) => {
         const ha = hasPhoto(a) ? 1 : 0;
         const hb = hasPhoto(b) ? 1 : 0;
         if (ha !== hb) return hb - ha;
-        return compareCategoriesNatural(a.title || "", b.title || "");
+        return compareCategoriesNatural(resolveSharedItemTitle(a), resolveSharedItemTitle(b));
       });
     case "saved":
     default:
@@ -562,7 +577,7 @@ function sortCategoryItems(list, mode = itemSortMode) {
         if (hasA) return -1;
         if (hasB) return 1;
         const cmp = toMillis(b.createdAt) - toMillis(a.createdAt);
-        return cmp !== 0 ? cmp : compareCategoriesNatural(a.title || "", b.title || "");
+        return cmp !== 0 ? cmp : compareCategoriesNatural(resolveSharedItemTitle(a), resolveSharedItemTitle(b));
       });
   }
 }
@@ -766,6 +781,14 @@ function refreshAccessUi() {
     addItemForm.classList.add("hidden");
   }
 
+  const hideName = isBoardHideName();
+  const addTitleEl = document.getElementById("itemTitleInput");
+  const addSharedEl = document.getElementById("itemSharedNameInput");
+  if (addTitleEl) addTitleEl.classList.toggle("hidden", hideName);
+  if (addSharedEl) {
+    addSharedEl.placeholder = hideName ? "1. Shared Name" : "Shared Name (for Shared Board)";
+  }
+
   if (hasItemsLoadedForBoard) {
     renderItems(latestItemsList);
   }
@@ -946,6 +969,7 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
 
   list.forEach((item) => {
     const checked = isItemChecked(item);
+    const displayTitle = resolveSharedItemTitle(item);
     const pCard = document.createElement("div");
     pCard.className = `photo-note-card ${checked ? "checked" : ""}`;
 
@@ -954,7 +978,7 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
     const allSrcs = resolveAllPhotoSrcs(item);
     const img = document.createElement("img");
     img.src = allSrcs[0] || resolvePhotoSrc(item);
-    img.alt = item.title || "Photo Note";
+    img.alt = displayTitle;
     img.loading = "lazy";
     img.style.cursor = "pointer";
     img.addEventListener("click", () => {
@@ -962,12 +986,14 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
         setLightboxScale(1);
         lightboxImg.src = img.src;
         renderLightboxThumbs(allSrcs);
-        lightboxTitle.textContent = item.title || "Photo Note";
+        lightboxTitle.textContent = resolveSharedItemTitle(item);
         const renderItemLightboxFields = (targetItem) => {
           if (!lightboxFields) return;
           lightboxFields.innerHTML = "";
+          const hideName = isBoardHideName();
           const fields = [
-            ["1. Name", targetItem.title || ""],
+            ...(hideName ? [] : [["1. Name", targetItem.title || ""]]),
+            ["Shared Name", targetItem.sharedName || ""],
             ["2. Party Name", targetItem.partyName || ""],
             ["3. Price", targetItem.price || ""],
             ["5. Category", targetItem.category || ""],
@@ -1092,7 +1118,7 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
     footerHead.className = "footer-head";
     const titleSpan = document.createElement("span");
     titleSpan.className = "photo-note-title footer-head-label";
-    titleSpan.textContent = item.title || "Photo Note";
+    titleSpan.textContent = displayTitle;
     footerHead.appendChild(titleSpan);
 
     let footerToggleBtn = null;
@@ -1231,11 +1257,12 @@ function buildTextItemRow(item, { canToggle, canManage, showCategoryTag = false 
     }
   });
 
+  const displayTitle = resolveSharedItemTitle(item);
   const span = document.createElement("span");
   span.className = "item-label";
   span.textContent = showCategoryTag && item.category
-    ? `${item.title} (${item.category})`
-    : item.title;
+    ? `${displayTitle} (${item.category})`
+    : displayTitle;
   span.addEventListener("click", () => {
     if (!cb.disabled) cb.click();
   });
@@ -1979,7 +2006,15 @@ function openEditItemModal(item) {
     const el = document.getElementById(id);
     if (el) el.value = String(val || "");
   };
+  const hideName = isBoardHideName();
+  const editTitleEl = document.getElementById("editItemTitleInput");
+  const editSharedEl = document.getElementById("editItemSharedNameInput");
+  if (editTitleEl) editTitleEl.classList.toggle("hidden", hideName);
+  if (editSharedEl) {
+    editSharedEl.placeholder = hideName ? "1. Shared Name" : "Shared Name (for Shared Board)";
+  }
   setVal("editItemTitleInput", item.title || "");
+  setVal("editItemSharedNameInput", item.sharedName || "");
   setVal("editItemPartyInput", item.partyName || "");
   setVal("editItemPriceInput", item.price || "");
   setVal("editItemCatInput", item.category || "Supplies");
@@ -2033,11 +2068,19 @@ if (editItemForm) {
     e.preventDefault();
     if (!canManageStock() || !activeCode || !editingItemRecord) return;
     const item = editingItemRecord;
+    const hideName = isBoardHideName();
     const rawTitle = (document.getElementById("editItemTitleInput")?.value || "").trim().slice(0, 200);
+    const rawSharedName = (document.getElementById("editItemSharedNameInput")?.value || "").trim().slice(0, 200);
     const hasImg = editingPhotoChanged ? Boolean(editingDraftPhotoBase64) : hasPhoto(item);
-    const title = rawTitle || (hasImg ? "Photo Note" : "");
-    if (!title) {
+    const title = hideName
+      ? (String(item.title || "").trim().slice(0, 200) || (hasImg ? "Photo Note" : (rawSharedName || "Stock Item")))
+      : (rawTitle || (hasImg ? "Photo Note" : rawSharedName));
+    if (!hideName && !title) {
       alert("Please enter an item name.");
+      return;
+    }
+    if (hideName && !rawSharedName && !hasImg && !String(item.title || "").trim()) {
+      alert("Please enter a Shared Name.");
       return;
     }
 
@@ -2070,6 +2113,7 @@ if (editItemForm) {
     const now = Date.now();
     const patch = {
       title,
+      sharedName: rawSharedName,
       partyName,
       price,
       category,
@@ -2120,7 +2164,9 @@ if (itemPiecesLeftInputEl && itemPiecesDateInputEl) {
 addItemForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!canManageStock() || !activeCode) return;
-  const rawTitle = document.getElementById("itemTitleInput").value.trim().slice(0, 200);
+  const hideName = isBoardHideName();
+  const rawTitle = (document.getElementById("itemTitleInput")?.value || "").trim().slice(0, 200);
+  const rawSharedName = (document.getElementById("itemSharedNameInput")?.value || "").trim().slice(0, 200);
   const partyName = (document.getElementById("itemPartyInput")?.value || "").trim();
   const price = (document.getElementById("itemPriceInput")?.value || "").trim();
   const quantity = document.getElementById("itemQtyInput").value.trim();
@@ -2130,7 +2176,7 @@ addItemForm.addEventListener("submit", async (e) => {
   const piecesLeft = (document.getElementById("itemPiecesLeftInput")?.value || "").trim();
   const rawPiecesDate = (document.getElementById("itemPiecesDateInput")?.value || "").trim();
   const piecesLeftDate = formatStockDateDisplay(rawPiecesDate || (piecesLeft ? formatTodayIsoDate() : ""));
-  if (!rawTitle && draftPhotos.length === 0) return;
+  if (!rawTitle && !rawSharedName && draftPhotos.length === 0) return;
 
   const baseTime = Date.now();
   const maxExistingOrder = latestItemsList
@@ -2148,9 +2194,12 @@ addItemForm.addEventListener("submit", async (e) => {
     if (draftPhotos.length > 0) {
       const id = crypto.randomUUID ? crypto.randomUUID() : `item_${baseTime}_${Math.random().toString(36).slice(2, 8)}`;
       const fallbackTitle = (draftPhotos[0].name || "").trim() || "Photo Note";
-      const resolvedTitle = (rawTitle || fallbackTitle).trim().slice(0, 200) || "Photo Note";
+      const resolvedTitle = hideName
+        ? "Photo Note"
+        : ((rawTitle || rawSharedName || fallbackTitle).trim().slice(0, 200) || "Photo Note");
       await setDoc(doc(db, "shared_checklists", activeCode, "items", id), {
         title: resolvedTitle,
+        sharedName: rawSharedName,
         partyName,
         price,
         quantity,
@@ -2171,8 +2220,12 @@ addItemForm.addEventListener("submit", async (e) => {
       });
     } else {
       const id = crypto.randomUUID ? crypto.randomUUID() : `item_${baseTime}_${Math.random().toString(36).slice(2, 8)}`;
+      const resolvedTitle = hideName
+        ? (rawSharedName || "Stock Item")
+        : (rawTitle || rawSharedName || "Stock Item");
       await setDoc(doc(db, "shared_checklists", activeCode, "items", id), {
-        title: rawTitle || "Stock Item",
+        title: resolvedTitle,
+        sharedName: rawSharedName,
         partyName,
         price,
         quantity,
@@ -2193,7 +2246,7 @@ addItemForm.addEventListener("submit", async (e) => {
     }
     rememberSubmittedMetaOptions({ partyName, category, tags });
     closeActiveComboMenu();
-    ["itemTitleInput", "itemPartyInput", "itemPriceInput", "itemTagsInput", "itemNotesInput", "itemQtyInput", "itemPiecesLeftInput", "itemPiecesDateInput"].forEach((id) => {
+    ["itemTitleInput", "itemSharedNameInput", "itemPartyInput", "itemPriceInput", "itemTagsInput", "itemNotesInput", "itemQtyInput", "itemPiecesLeftInput", "itemPiecesDateInput"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.value = "";
     });
@@ -3084,11 +3137,12 @@ function renderReorderModalRows() {
     badge.textContent = String(idx + 1);
     row.appendChild(badge);
 
+    const displayTitle = resolveSharedItemTitle(item);
     if (hasPhoto(item)) {
       const img = document.createElement("img");
       img.className = "reorder-thumb";
       img.src = resolvePhotoSrc(item);
-      img.alt = item.title || "Photo";
+      img.alt = displayTitle;
       row.appendChild(img);
     }
 
@@ -3096,7 +3150,7 @@ function renderReorderModalRows() {
     meta.className = "reorder-item-meta";
     const titleEl = document.createElement("div");
     titleEl.className = "reorder-item-title";
-    titleEl.textContent = item.title || `Item ${idx + 1}`;
+    titleEl.textContent = displayTitle || `Item ${idx + 1}`;
     meta.appendChild(titleEl);
     const subParts = [];
     if (item.price) subParts.push(`Price: ${item.price}`);

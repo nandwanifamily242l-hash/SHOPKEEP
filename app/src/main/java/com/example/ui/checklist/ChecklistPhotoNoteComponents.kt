@@ -2,10 +2,12 @@ package com.example.ui.checklist
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -96,6 +98,7 @@ fun orderSharedCategoryItems(items: List<SharedChecklistItem>): OrderedCategoryS
         markedPhotos = items.filter { it.imageBase64.isNotBlank() && it.isChecked }.sortedBy { it.updatedAt }
     )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChecklistPhotoNoteCard(
     itemId: String,
@@ -109,6 +112,7 @@ fun ChecklistPhotoNoteCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongSelect: (() -> Unit)? = null,
     extraImagesBase64: List<String> = emptyList(),
     partyName: String = "",
     price: String = "",
@@ -117,7 +121,8 @@ fun ChecklistPhotoNoteCard(
     category: String = "",
     tags: String = "",
     piecesLeft: String = "",
-    piecesLeftDate: String = ""
+    piecesLeftDate: String = "",
+    extraBadge: String = ""
 ) {
     val totalPhotoCount = remember(imageBase64, extraImagesBase64) {
         (listOf(imageBase64) + extraImagesBase64).count { it.isNotBlank() }
@@ -154,7 +159,10 @@ fun ChecklistPhotoNoteCard(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable { onPreviewPhoto() }
+                        .combinedClickable(
+                            onClick = { onPreviewPhoto() },
+                            onLongClick = { onLongSelect?.invoke() }
+                        )
                 ) {
                 if (bitmap != null) {
                     Image(
@@ -288,6 +296,7 @@ fun ChecklistPhotoNoteCard(
                 piecesLeftDate = piecesLeftDate,
                 tags = tags,
                 notes = notes,
+                extraBadge = extraBadge,
                 isSelected = isSelected,
                 footerTestTag = "photo_note_footer_$itemId",
                 onBodyClick = onEdit,
@@ -517,7 +526,9 @@ fun ChecklistPhotoNotePreviewDialog(
     extraImagesBase64: List<String> = emptyList(),
     onOpenEditorAtIndex: ((index: Int, bitmap: Bitmap) -> Unit)? = null,
     onAddMorePhotos: (() -> Unit)? = null,
-    showSelectionToggle: Boolean = true
+    showSelectionToggle: Boolean = true,
+    sharedName: String = "",
+    showNameField: Boolean = true
 ) {
     val allPhotosBase64 = remember(extraImagesBase64) {
         extraImagesBase64.filter { it.isNotBlank() }
@@ -697,7 +708,9 @@ fun ChecklistPhotoNotePreviewDialog(
                         piecesLeft = piecesLeft,
                         piecesLeftDate = piecesLeftDate,
                         piecesLeftHistory = piecesLeftHistory,
-                        onPiecesLeftHistoryChange = onPiecesLeftHistoryChange
+                        onPiecesLeftHistoryChange = onPiecesLeftHistoryChange,
+                        sharedName = sharedName,
+                        showNameField = showNameField
                     )
                 }
 

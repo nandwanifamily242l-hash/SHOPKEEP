@@ -10,6 +10,7 @@ import com.google.firebase.firestore.PropertyName
 data class ChecklistItem(
     @DocumentId val id: String = "",
     val title: String = "",
+    val sharedName: String = "",
     val partyName: String = "",
     val price: String = "",
     val purchase: String = "",

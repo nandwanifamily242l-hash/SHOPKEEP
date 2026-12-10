@@ -125,6 +125,98 @@ test("Authenticated user cannot read or write another user's checklist items or 
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("photos").doc("p1").get());
 });
 
+test("Authenticated owner can upsert auto-synced and manual Shop Photos; invalid or cross-user writes fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const autoSyncDocId = "autosync_11111111-2222-3333-4444-555555555555";
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("photos").doc(autoSyncDocId).set({
+      title: "910B-00.00.00",
+      partyName: "",
+      price: "",
+      purchase: "",
+      category: "4.HIGH RANGE SAREES",
+      tags: "",
+      notes: "Auto-synced from 4.HIGH RANGE SAREES",
+      piecesLeft: "",
+      piecesLeftDate: "",
+      piecesLeftHistory: [],
+      imageUri: "content://com.android.externalstorage.documents/tree/primary%3APictures/document/123",
+      imageBase64: "dGVzdF9pbWFnZV9iYXNlNjQ=",
+      extraImagesBase64: [],
+      mediaType: "IMAGE",
+      createdAt: 1765123456000,
+      updatedAt: 1765200000000,
+      userId: ALICE_UID,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("photos")
+      .orderBy("createdAt", "desc")
+      .get()
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("photos").doc(autoSyncDocId).set({
+      title: "910B-00.00.00",
+      partyName: "Surat Mills",
+      price: "1850",
+      purchase: "1400",
+      category: "4.HIGH RANGE SAREES",
+      tags: "festive",
+      notes: "Updated notes",
+      piecesLeft: "4",
+      piecesLeftDate: "08 Dec 2026",
+      piecesLeftHistory: [
+        { id: "h1", date: "08 Dec 2026", piecesLeft: "4", recordedAt: 1765200001000 },
+      ],
+      imageUri: "content://com.android.externalstorage.documents/tree/primary%3APictures/document/123",
+      imageBase64: "dGVzdF9pbWFnZV9iYXNlNjQ=",
+      extraImagesBase64: ["dGVzdF9leHRyYQ=="],
+      mediaType: "IMAGE",
+      createdAt: 1765123456000,
+      updatedAt: 1765200001000,
+      userId: ALICE_UID,
+    })
+  );
+
+  // Invalid empty title/category or cross-user writes rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("photos").doc("bad_title").set({
+      title: "",
+      category: "4.HIGH RANGE SAREES",
+      createdAt: 1765123456000,
+      userId: ALICE_UID,
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("photos").doc("hijack").set({
+      title: "Hijack",
+      category: "Sarees",
+      createdAt: 1765123456000,
+      userId: BOB_UID,
+    })
+  );
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("photos").doc("unauth").set({
+      title: "Unauth",
+      category: "Sarees",
+      createdAt: 1765123456000,
+      userId: ALICE_UID,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("photos").doc(autoSyncDocId).delete()
+  );
+});
+
 test("Public shared board allows viewing and marking/unmarking without login, while blocking public create/delete/title edits", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const unauthDb = testEnv.unauthenticatedContext().firestore();

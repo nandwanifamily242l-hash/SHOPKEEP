@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -31,12 +32,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.CropRotate
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -78,6 +83,8 @@ import com.example.data.model.ChecklistSortOption
 import com.example.data.model.finalizePiecesLeftHistory
 import com.example.data.model.latestPiecesSnapshot
 import com.example.data.model.resolvePiecesLeftHistory
+import com.example.sync.AlbumAutoSyncManager
+import com.example.sync.FolderInspectionInfo
 import com.example.ui.ai.ShopAiAssistantDialog
 import com.example.ui.checklist.ChecklistPhotoNotePreviewDialog
 import com.example.ui.checklist.DraftMultiPhoto
@@ -124,6 +131,9 @@ fun PhotosScreen(
     var renamingPhotoCategory by remember { mutableStateOf<String?>(null) }
     val photoCategorySortOption = uiState.photoCategorySortOption
     var showPhotoCategorySortMenu by remember { mutableStateOf(false) }
+    var showAlbumAutoSyncDialog by remember { mutableStateOf(false) }
+    var pendingConfigureAlbumFolder by remember { mutableStateOf<FolderInspectionInfo?>(null) }
+    var unconfiguredPersistedFolders by remember { mutableStateOf<List<FolderInspectionInfo>>(emptyList()) }
 
     val uploadedLibraryEntries = remember(
         uiState.photos,
@@ -185,7 +195,7 @@ fun PhotosScreen(
                 val encodedList = withContext(Dispatchers.IO) {
                     uris.mapNotNull { uri ->
                         val bmp = ImageUtils.decodeBitmapFromUri(context, uri, maxDimension = 1024)
-                        bmp?.let { ImageUtils.encodeToBase64(it, maxWidth = 840, quality = 76).takeIf(String::isNotBlank) }
+                        bmp?.let { ImageUtils.encodeToBase64(it, maxWidth = 760, quality = 70, maxRawBytes = 150_000).takeIf(String::isNotBlank) }
                     }
                 }
                 isPreparingPhotos = false
@@ -201,7 +211,7 @@ fun PhotosScreen(
                 val encodedList = withContext(Dispatchers.IO) {
                     uris.mapNotNull { uri ->
                         val bmp = ImageUtils.decodeBitmapFromUri(context, uri, maxDimension = 1024)
-                        bmp?.let { ImageUtils.encodeToBase64(it, maxWidth = 840, quality = 76).takeIf(String::isNotBlank) }
+                        bmp?.let { ImageUtils.encodeToBase64(it, maxWidth = 760, quality = 70, maxRawBytes = 150_000).takeIf(String::isNotBlank) }
                     }
                 }
                 isPreparingPhotos = false
@@ -228,7 +238,7 @@ fun PhotosScreen(
                     uris.mapNotNull { uri ->
                         val bmp = ImageUtils.decodeBitmapFromUri(context, uri, maxDimension = 1024)
                         bmp?.let {
-                            val b64 = ImageUtils.encodeToBase64(it, maxWidth = 840, quality = 76)
+                            val b64 = ImageUtils.encodeToBase64(it, maxWidth = 760, quality = 70, maxRawBytes = 150_000)
                             val cachedUri = ImageUtils.saveBitmapToCacheFile(context, it, "shopkeep_multi").toString()
                             val name = DeviceAlbumBrowser.queryDisplayName(context, uri)
                             if (b64.isNotBlank()) {
@@ -266,6 +276,33 @@ fun PhotosScreen(
         if (treeUri != null) {
             DeviceAlbumBrowser.savePersistedTreeUri(context, treeUri)
             albumRefreshKey += 1
+        }
+    }
+
+    val connectAutoSyncFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            scope.launch {
+                isPreparingPhotos = true
+                val info = AlbumAutoSyncManager.inspectFolder(context, treeUri)
+                albumRefreshKey += 1
+                isPreparingPhotos = false
+                pendingConfigureAlbumFolder = info
+            }
+        }
+    }
+
+    fun openAlbumAutoSyncManager() {
+        viewModel.refreshAlbumSyncRules()
+        showAlbumAutoSyncDialog = true
+        scope.launch {
+            val configuredUris = AlbumAutoSyncManager.getRules(context).map { it.treeUri }.toSet()
+            val persisted = DeviceAlbumBrowser.getPersistedTreeUris(context)
+                .filterNot { it.toString() in configuredUris }
+            unconfiguredPersistedFolders = persisted.map { uri ->
+                AlbumAutoSyncManager.inspectFolder(context, uri)
+            }
         }
     }
 
@@ -337,34 +374,257 @@ fun PhotosScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (isPreparingPhotos) {
+            if (isPreparingPhotos || uiState.isSyncingAlbums || uiState.isRefreshingCloud) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 12.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilterChip(
-                    selected = !showUploadedLibraryMode,
-                    onClick = { showUploadedLibraryMode = false },
-                    label = { Text("Shop Photos (${uiState.photos.size})") },
-                    modifier = Modifier.weight(1f).testTag("photos_mode_shop")
-                )
-                FilterChip(
-                    selected = showUploadedLibraryMode,
-                    onClick = {
-                        showUploadedLibraryMode = true
-                        viewModel.loadAllBoardsForPhotoLibrary(force = false)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (!showUploadedLibraryMode) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surface
                     },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                    border = BorderStroke(
+                        1.dp,
+                        if (!showUploadedLibraryMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                        else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showUploadedLibraryMode = false }
+                        .testTag("photos_mode_shop")
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Shop Photos (${uiState.photos.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (!showUploadedLibraryMode) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (!showUploadedLibraryMode) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (showUploadedLibraryMode) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surface
                     },
-                    label = { Text("Uploaded Library ($uniqueLibraryCount)") },
-                    modifier = Modifier.weight(1f).testTag("photos_mode_library")
-                )
+                    border = BorderStroke(
+                        1.dp,
+                        if (showUploadedLibraryMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                        else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            showUploadedLibraryMode = true
+                            viewModel.loadAllBoardsForPhotoLibrary(force = false)
+                        }
+                        .testTag("photos_mode_library")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Rounded.PhotoLibrary,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = if (showUploadedLibraryMode) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Uploaded Library ($uniqueLibraryCount)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (showUploadedLibraryMode) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (showUploadedLibraryMode) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val activeAutoSyncCount = uiState.albumSyncRules.count { it.autoSyncEnabled }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { openAlbumAutoSyncManager() }
+                        .testTag("photos_album_autosync_button")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Rounded.CloudSync,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (activeAutoSyncCount > 0) {
+                                "Auto-Sync Albums ($activeAutoSyncCount active)"
+                            } else {
+                                "Connect Album Auto-Sync"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (activeAutoSyncCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.isSyncingAlbums) {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        ),
+                        modifier = Modifier
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !uiState.isSyncingAlbums) {
+                                viewModel.runAlbumAutoSync(silent = false)
+                            }
+                            .testTag("photos_album_sync_now_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.Sync,
+                                contentDescription = null,
+                                tint = if (uiState.isSyncingAlbums) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (uiState.isSyncingAlbums) "Syncing..." else "Sync Now",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (uiState.isSyncingAlbums) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = !uiState.isRefreshingCloud) {
+                            viewModel.refreshCloudData(includeLibrary = true)
+                        }
+                        .testTag("photos_cloud_refresh_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = "Refresh cloud data",
+                            tint = if (uiState.isRefreshingCloud) {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+
+            if (!uiState.albumSyncError.isNullOrBlank() && !showUploadedLibraryMode) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("photos_album_sync_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Album sync paused: ${uiState.albumSyncError}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { viewModel.runAlbumAutoSync(silent = false) },
+                            enabled = !uiState.isSyncingAlbums
+                        ) {
+                            Text("Retry")
+                        }
+                    }
+                }
             }
 
             if (showUploadedLibraryMode) {
@@ -377,7 +637,7 @@ fun PhotosScreen(
                     isLoadingLibrary = uiState.isLoadingLibrary,
                     sortOrder = uiState.librarySortOrder,
                     onSortOrderChange = { viewModel.setLibrarySortOrder(it) },
-                    onRefreshLibrary = { viewModel.loadAllBoardsForPhotoLibrary(force = true) },
+                    onRefreshLibrary = { viewModel.refreshCloudData(includeLibrary = true) },
                     onCopyPhotosToBoard = { picked, boardKey, overrideCategory, customNotes ->
                         viewModel.copyLibraryPhotosToTarget(
                             entries = picked,
@@ -393,44 +653,92 @@ fun PhotosScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                FilterChip(
-                    selected = selectedCategoryFilter == "All",
-                    onClick = { selectedCategoryFilter = "All" },
-                    label = { Text("All (${uiState.photos.size})") }
-                )
+                val allSelected = selectedCategoryFilter == "All"
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (allSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (allSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                        else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { selectedCategoryFilter = "All" }
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "All (${uiState.photos.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (allSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                    }
+                }
                 availableCategories.forEach { cat ->
-                    FilterChip(
-                        selected = selectedCategoryFilter == cat,
-                        onClick = { selectedCategoryFilter = cat },
-                        label = { Text(cat) }
-                    )
+                    val isSelected = selectedCategoryFilter == cat
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                            else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { selectedCategoryFilter = cat }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = cat,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 12.dp, vertical = 1.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = if (selectedCategoryFilter == "All") "All Photo Categories" else selectedCategoryFilter,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Box {
                     TextButton(
                         onClick = { showPhotoCategorySortMenu = true },
-                        modifier = Modifier.testTag("photos_sort_categories_button")
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(30.dp).testTag("photos_sort_categories_button")
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(photoCategorySortOption.label)
+                        Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text(photoCategorySortOption.label, style = MaterialTheme.typography.labelSmall)
                     }
                     DropdownMenu(
                         expanded = showPhotoCategorySortMenu,
@@ -459,11 +767,12 @@ fun PhotosScreen(
                             selectedCategoryFilter
                         }
                     },
-                    modifier = Modifier.testTag("rename_photo_category_button")
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    modifier = Modifier.height(30.dp).testTag("rename_photo_category_button")
                 ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Edit Category")
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("Edit Category", style = MaterialTheme.typography.labelSmall)
                 }
             }
 
@@ -489,10 +798,10 @@ fun PhotosScreen(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 158.dp),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    columns = GridCells.Adaptive(minSize = 148.dp),
+                    contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 80.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize().testTag("photos_grid")
                 ) {
                     items(filteredPhotos, key = { it.id }) { photo ->
@@ -503,7 +812,7 @@ fun PhotosScreen(
                             photo.allImagesBase64().size
                         }
                         Card(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(10.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -513,8 +822,8 @@ fun PhotosScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(132.dp)
-                                            .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                                            .height(96.dp)
+                                            .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
                                     ) {
                                         Image(
                                             bitmap = decodedBitmap.asImageBitmap(),
@@ -529,23 +838,23 @@ fun PhotosScreen(
                                         )
                                         if (totalPhotoCount > 1) {
                                             Surface(
-                                                shape = RoundedCornerShape(8.dp),
+                                                shape = RoundedCornerShape(6.dp),
                                                 color = Color.Black.copy(alpha = 0.68f),
                                                 modifier = Modifier
                                                     .align(Alignment.BottomEnd)
-                                                    .padding(6.dp)
+                                                    .padding(4.dp)
                                                     .testTag("area_photo_count_badge_${photo.id}")
                                             ) {
                                                 Row(
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Rounded.Collections,
                                                         contentDescription = "$totalPhotoCount photos",
                                                         tint = Color.White,
-                                                        modifier = Modifier.size(12.dp)
+                                                        modifier = Modifier.size(11.dp)
                                                     )
                                                     Text(
                                                         text = "$totalPhotoCount",
@@ -568,6 +877,8 @@ fun PhotosScreen(
                                     piecesLeftDate = photo.piecesLeftDate,
                                     tags = photo.tags,
                                     notes = photo.notes,
+                                    extraBadge = photo.sharedName.trim().takeIf { it.isNotEmpty() }?.let { "Shared: $it" }.orEmpty(),
+                                    compact = true,
                                     footerTestTag = "area_photo_footer_${photo.id}",
                                     trailingActions = {
                                         IconButton(
@@ -576,12 +887,12 @@ fun PhotosScreen(
                                                 viewModel.loadAllBoardsForPhotoLibrary(force = false)
                                                 showSmartPhotoSourceDialog = true
                                             },
-                                            modifier = Modifier.size(32.dp).testTag("add_more_photo_${photo.id}")
+                                            modifier = Modifier.size(28.dp).testTag("add_more_photo_${photo.id}")
                                         ) {
                                             Icon(
                                                 Icons.Rounded.AddAPhoto,
                                                 contentDescription = "Add more photos",
-                                                modifier = Modifier.size(17.dp),
+                                                modifier = Modifier.size(15.dp),
                                                 tint = MaterialTheme.colorScheme.primary
                                             )
                                         }
@@ -592,12 +903,12 @@ fun PhotosScreen(
                                                     draftPhotosList = photo.allImagesBase64()
                                                     showMetadataDialog = true
                                                 },
-                                                modifier = Modifier.size(32.dp).testTag("edit_photo_metadata_${photo.id}")
+                                                modifier = Modifier.size(28.dp).testTag("edit_photo_metadata_${photo.id}")
                                             ) {
                                                 Icon(
                                                     Icons.Rounded.Edit,
                                                     contentDescription = "Edit photo details",
-                                                    modifier = Modifier.size(17.dp)
+                                                    modifier = Modifier.size(15.dp)
                                                 )
                                             }
                                             IconButton(
@@ -607,33 +918,33 @@ fun PhotosScreen(
                                                     editorPhotoIndex = 0
                                                     pendingEditorBitmap = decodedBitmap
                                                 },
-                                                modifier = Modifier.size(32.dp).testTag("edit_photo_${photo.id}")
+                                                modifier = Modifier.size(28.dp).testTag("edit_photo_${photo.id}")
                                             ) {
                                                 Icon(
                                                     Icons.Rounded.CropRotate,
                                                     contentDescription = "Crop and edit photo",
-                                                    modifier = Modifier.size(17.dp)
+                                                    modifier = Modifier.size(15.dp)
                                                 )
                                             }
                                             IconButton(
                                                 onClick = { aiPhotoBitmap = decodedBitmap },
-                                                modifier = Modifier.size(32.dp).testTag("ai_scan_photo_${photo.id}")
+                                                modifier = Modifier.size(28.dp).testTag("ai_scan_photo_${photo.id}")
                                             ) {
                                                 Icon(
                                                     Icons.Rounded.AutoAwesome,
                                                     contentDescription = "Scan photo with AI",
-                                                    modifier = Modifier.size(17.dp)
+                                                    modifier = Modifier.size(15.dp)
                                                 )
                                             }
                                         }
                                         IconButton(
                                             onClick = { viewModel.deletePhoto(photo.id) },
-                                            modifier = Modifier.size(32.dp).testTag("delete_photo_${photo.id}")
+                                            modifier = Modifier.size(28.dp).testTag("delete_photo_${photo.id}")
                                         ) {
                                             Icon(
                                                 Icons.Rounded.Delete,
                                                 contentDescription = "Delete photo",
-                                                modifier = Modifier.size(17.dp)
+                                                modifier = Modifier.size(15.dp)
                                             )
                                         }
                                     }
@@ -722,7 +1033,8 @@ fun PhotosScreen(
                             piecesLeftHistory = updatedHistory,
                             extraImagesBase64 = photo.extraImagesBase64
                         )
-                    }
+                    },
+                    sharedName = photo.sharedName
                 )
             }
         }
@@ -734,7 +1046,7 @@ fun PhotosScreen(
             onDismiss = { pendingEditorBitmap = null },
             onApply = { edited ->
                 pendingEditorBitmap = null
-                val encoded = ImageUtils.encodeToBase64(edited)
+                val encoded = ImageUtils.encodeToBase64(edited, maxWidth = 760, quality = 70, maxRawBytes = 150_000)
                 if (encoded.isNotBlank()) {
                     if (draftPhotosList.isNotEmpty() && editorPhotoIndex in draftPhotosList.indices) {
                         val mutable = draftPhotosList.toMutableList()
@@ -754,6 +1066,7 @@ fun PhotosScreen(
         var title by remember(existing?.id, pendingSinglePhotoTitle) {
             mutableStateOf(existing?.title ?: pendingSinglePhotoTitle)
         }
+        var sharedName by remember(existing?.id) { mutableStateOf(existing?.sharedName ?: "") }
         var partyName by remember(existing?.id) { mutableStateOf(existing?.partyName ?: "") }
         var price by remember(existing?.id) { mutableStateOf(existing?.price ?: "") }
         var purchase by remember(existing?.id) { mutableStateOf(existing?.purchase ?: "") }
@@ -814,6 +1127,8 @@ fun PhotosScreen(
                     ImageMetadataFormFields(
                         name = title,
                         onNameChange = { title = it },
+                        sharedName = sharedName,
+                        onSharedNameChange = { sharedName = it },
                         partyName = partyName,
                         onPartyNameChange = { partyName = it },
                         price = price,
@@ -870,6 +1185,7 @@ fun PhotosScreen(
                         viewModel.savePhoto(
                             id = existing?.id ?: "",
                             title = title.ifBlank { "Shop Photo" },
+                            sharedName = sharedName,
                             category = category.ifBlank { "Display Shelves" },
                             notes = notes,
                             imageUri = cachedUri,
@@ -984,6 +1300,7 @@ fun PhotosScreen(
                 viewModel.saveMultipleAreaPhotos(
                     encodedPhotos = draftMultiPhotos.map { it.cacheUri to it.base64 },
                     baseTitle = meta.name,
+                    sharedName = meta.sharedName,
                     category = meta.category,
                     notes = meta.notes,
                     photoTitles = draftMultiPhotos.map { it.displayName },
@@ -1043,7 +1360,7 @@ fun PhotosScreen(
                                     else -> null
                                 }
                                 bmp?.let {
-                                    val b64 = item.base64.ifBlank { ImageUtils.encodeToBase64(it, maxWidth = 840, quality = 76) }
+                                    val b64 = item.base64.ifBlank { ImageUtils.encodeToBase64(it, maxWidth = 760, quality = 70, maxRawBytes = 150_000) }
                                     val cachedUri = ImageUtils.saveBitmapToCacheFile(context, it, "shopkeep_multi").toString()
                                     DraftMultiPhoto(
                                         id = UUID.randomUUID().toString(),
@@ -1082,6 +1399,57 @@ fun PhotosScreen(
                 showSmartPhotoSourceDialog = false
                 appendingToAreaPhoto = null
             }
+        )
+    }
+
+    if (showAlbumAutoSyncDialog) {
+        ConnectedAlbumsAutoSyncDialog(
+            rules = uiState.albumSyncRules,
+            unconfiguredPersistedFolders = unconfiguredPersistedFolders,
+            isSyncing = uiState.isSyncingAlbums,
+            syncError = uiState.albumSyncError,
+            onConnectNewAlbumClick = {
+                connectAutoSyncFolderLauncher.launch(null)
+            },
+            onQuickConfigureExistingFolder = { folder ->
+                pendingConfigureAlbumFolder = folder
+            },
+            onToggleAutoSync = { treeUri, enabled ->
+                viewModel.toggleAlbumAutoSync(treeUri, enabled)
+            },
+            onSyncAllNow = {
+                viewModel.runAlbumAutoSync(silent = false)
+            },
+            onSyncSingleAlbum = { treeUri ->
+                viewModel.runAlbumAutoSync(targetTreeUri = treeUri, silent = false)
+            },
+            onRemoveRule = { treeUri ->
+                viewModel.removeAlbumSyncRule(treeUri)
+            },
+            onDismiss = { showAlbumAutoSyncDialog = false }
+        )
+    }
+
+    pendingConfigureAlbumFolder?.let { folderInfo ->
+        ConfigureAlbumAutoSyncDialog(
+            folderInfo = folderInfo,
+            availableCategories = availableCategories,
+            onConfirm = { targetCategory, partyName, tags, autoSyncEnabled, uploadExistingPhotos ->
+                viewModel.connectAlbumForAutoSync(
+                    treeUri = folderInfo.treeUri,
+                    albumName = folderInfo.albumName,
+                    targetCategory = targetCategory,
+                    partyName = partyName,
+                    tags = tags,
+                    autoSyncEnabled = autoSyncEnabled,
+                    uploadExistingPhotos = uploadExistingPhotos
+                )
+                unconfiguredPersistedFolders = unconfiguredPersistedFolders.filterNot {
+                    it.treeUri == folderInfo.treeUri
+                }
+                pendingConfigureAlbumFolder = null
+            },
+            onDismiss = { pendingConfigureAlbumFolder = null }
         )
     }
 }

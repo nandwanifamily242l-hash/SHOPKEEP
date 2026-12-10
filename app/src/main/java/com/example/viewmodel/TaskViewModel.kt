@@ -31,6 +31,8 @@ import com.example.data.preferences.SortPreferencesStore
 import com.example.data.repository.FirestoreError
 import com.example.data.repository.TaskRepository
 import com.example.reminder.TaskReminderManager
+import com.example.sync.AlbumAutoSyncManager
+import com.example.sync.AlbumSyncRule
 import com.example.ui.components.ImageUtils
 import com.example.ui.components.LibraryPhotoEntry
 import com.example.ui.components.LibrarySortOrder
@@ -51,6 +53,7 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 data class ShopKeepUiState(
     val isLoading: Boolean = false,
@@ -85,6 +88,10 @@ data class ShopKeepUiState(
     val sharedWithMeBillLinks: List<SharedBillLink> = emptyList(),
     val activeSharedBillBundle: SharedBillBundle? = null,
     val isLoadingSharedBills: Boolean = false,
+    val albumSyncRules: List<AlbumSyncRule> = emptyList(),
+    val isSyncingAlbums: Boolean = false,
+    val isRefreshingCloud: Boolean = false,
+    val albumSyncError: String? = null,
     val pendingDeepLinkShareCode: String? = null,
     val pendingDeepLinkBillShareCode: String? = null,
     val navigateToSharedTabEvent: Int = 0,
@@ -122,6 +129,12 @@ class TaskViewModel(
     private var syncJobs: List<Job> = emptyList()
     private var sharedBoardJob: Job? = null
     private var sharedItemsJob: Job? = null
+    private var billArticlesJob: Job? = null
+    private val activeBillArticleWriteIds = mutableSetOf<String>()
+    private var currentAlbumSyncReportErrors: Boolean = false
+    private var pendingAlbumSyncFollowUp: Boolean = false
+    private var pendingAlbumSyncTreeUri: String? = null
+    private var lastQuotaErrorBannerAtMs: Long = 0L
 
     init {
         viewModelScope.launch {
@@ -346,7 +359,18 @@ class TaskViewModel(
             _uiState.update { it.copy(pendingDeepLinkBillShareCode = null) }
             openSharedBillLink(pendingBillCode)
         }
-        val _unused = uid
+        val savedRules = AlbumAutoSyncManager.getRules(appContext, uid)
+        val savedSyncError = AlbumAutoSyncManager.getLastSyncError(appContext, uid)
+        _uiState.update {
+            it.copy(
+                albumSyncRules = savedRules,
+                albumSyncError = savedSyncError
+            )
+        }
+        AlbumAutoSyncManager.updateWorkSchedule(appContext, savedRules)
+        if (savedRules.any { it.autoSyncEnabled }) {
+            runAlbumAutoSync(silent = true)
+        }
     }
 
     fun stopSync() {
@@ -354,6 +378,12 @@ class TaskViewModel(
         syncJobs = emptyList()
         sharedBoardJob?.cancel()
         sharedItemsJob?.cancel()
+        billArticlesJob?.cancel()
+        billArticlesJob = null
+        activeBillArticleWriteIds.clear()
+        currentAlbumSyncReportErrors = false
+        pendingAlbumSyncFollowUp = false
+        pendingAlbumSyncTreeUri = null
         _uiState.value = applySortPrefsToState(ShopKeepUiState(), persistedSortPrefs)
     }
 
@@ -393,6 +423,14 @@ class TaskViewModel(
 
     private fun handleFlowError(throwable: Throwable) {
         val err = FirestoreError.fromThrowable(throwable)
+        if (err is FirestoreError.QuotaExceeded) {
+            val now = System.currentTimeMillis()
+            if (now - lastQuotaErrorBannerAtMs < 30_000L) {
+                _uiState.update { it.copy(isLoading = false) }
+                return
+            }
+            lastQuotaErrorBannerAtMs = now
+        }
         _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
     }
 
@@ -577,7 +615,8 @@ class TaskViewModel(
         piecesLeft: String = "",
         piecesLeftDate: String = "",
         piecesLeftHistory: List<PiecesLeftEntry>? = null,
-        extraImagesBase64: List<String>? = null
+        extraImagesBase64: List<String>? = null,
+        sharedName: String? = null
     ) {
         viewModelScope.launch {
             val existing = _uiState.value.photos.firstOrNull { it.id == id }
@@ -597,6 +636,7 @@ class TaskViewModel(
             val photo = (existing ?: AreaPhoto()).copy(
                 id = id,
                 title = title,
+                sharedName = (sharedName ?: existing?.sharedName.orEmpty()).trim(),
                 partyName = partyName,
                 price = price,
                 purchase = purchase,
@@ -638,7 +678,8 @@ class TaskViewModel(
         tags: String = "",
         piecesLeft: String = "",
         piecesLeftDate: String = "",
-        piecesLeftHistory: List<PiecesLeftEntry>? = null
+        piecesLeftHistory: List<PiecesLeftEntry>? = null,
+        sharedName: String = ""
     ) {
         val validEntries = encodedPhotos.filter { it.second.isNotBlank() }
         if (validEntries.isEmpty()) return
@@ -661,6 +702,7 @@ class TaskViewModel(
             val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
             val model = AreaPhoto(
                 title = resolvedTitle,
+                sharedName = sharedName.trim(),
                 partyName = partyName.trim(),
                 price = price.trim(),
                 purchase = purchase.trim(),
@@ -967,7 +1009,8 @@ class TaskViewModel(
         piecesLeft: String = "",
         piecesLeftDate: String = "",
         piecesLeftHistory: List<PiecesLeftEntry>? = null,
-        extraImagesBase64: List<String>? = null
+        extraImagesBase64: List<String>? = null,
+        sharedName: String? = null
     ) {
         viewModelScope.launch {
             val existing = _uiState.value.checklistItems.firstOrNull { it.id == id }
@@ -980,7 +1023,10 @@ class TaskViewModel(
                 ImageUtils.fitPhotosForFirestoreBudget(rawPhotos)
             }
             val (resolvedPhoto, resolvedExtras) = ImageUtils.splitProductPhotos(fittedPhotos)
-            val resolvedTitle = title.trim().ifBlank { if (resolvedPhoto.isNotBlank()) "Photo Note" else "" }
+            val resolvedSharedName = (sharedName ?: existing?.sharedName.orEmpty()).trim()
+            val resolvedTitle = title.trim().ifBlank {
+                if (resolvedPhoto.isNotBlank()) "Photo Note" else resolvedSharedName
+            }
             if (resolvedTitle.isBlank()) return@launch
             val finalizedHistory = finalizePiecesLeftHistory(
                 existingHistory = piecesLeftHistory ?: existing?.piecesLeftHistory.orEmpty(),
@@ -994,6 +1040,7 @@ class TaskViewModel(
             val item = (existing ?: ChecklistItem()).copy(
                 id = id,
                 title = resolvedTitle,
+                sharedName = resolvedSharedName,
                 partyName = partyName,
                 price = price,
                 purchase = purchase,
@@ -1035,7 +1082,8 @@ class TaskViewModel(
         tags: String = "",
         piecesLeft: String = "",
         piecesLeftDate: String = "",
-        piecesLeftHistory: List<PiecesLeftEntry>? = null
+        piecesLeftHistory: List<PiecesLeftEntry>? = null,
+        sharedName: String = ""
     ) {
         val validPhotos = photosBase64.map { it.trim() }.filter { it.isNotBlank() }
         if (validPhotos.isEmpty()) return
@@ -1059,6 +1107,7 @@ class TaskViewModel(
             val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
             val singleProduct = ChecklistItem(
                 title = resolvedTitle,
+                sharedName = sharedName.trim(),
                 partyName = partyName.trim(),
                 price = price.trim(),
                 purchase = purchase.trim(),
@@ -1105,6 +1154,56 @@ class TaskViewModel(
     fun toggleChecklistItem(item: ChecklistItem) {
         viewModelScope.launch {
             repository.upsertChecklistItem(item.copy(isChecked = !item.isChecked))
+                .onFailure { t ->
+                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                }
+        }
+    }
+
+    fun moveChecklistItemsCategory(
+        itemIds: List<String>,
+        targetCategory: String,
+        unmarkAfterMove: Boolean = false
+    ) {
+        val cleanIds = itemIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val cleanCat = targetCategory.trim().take(100)
+        if (cleanIds.isEmpty() || cleanCat.isEmpty()) return
+
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            val hasCategory = state.customCategories.any {
+                it.name.trim().equals(cleanCat, ignoreCase = true) && !it.isHidden
+            }
+            val updatedCats = if (hasCategory) {
+                state.customCategories.map {
+                    if (it.name.trim().equals(cleanCat, ignoreCase = true)) it.copy(isHidden = false) else it
+                }
+            } else {
+                state.customCategories + ChecklistCategory(
+                    id = cleanCat.lowercase(),
+                    name = cleanCat,
+                    isHidden = false,
+                    createdAt = now
+                )
+            }
+            state.copy(
+                checklistItems = state.checklistItems.map { item ->
+                    if (item.id in cleanIds) {
+                        item.copy(
+                            category = cleanCat,
+                            isChecked = if (unmarkAfterMove) false else item.isChecked,
+                            updatedAt = now
+                        )
+                    } else {
+                        item
+                    }
+                },
+                customCategories = updatedCats,
+                statusBanner = "Moved ${cleanIds.size} item(s) to \"$cleanCat\""
+            )
+        }
+        viewModelScope.launch {
+            repository.moveChecklistItemsCategory(cleanIds.toList(), cleanCat, unmarkAfterMove)
                 .onFailure { t ->
                     _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
                 }
@@ -1173,6 +1272,23 @@ class TaskViewModel(
                         "Public mark/unmark ON — visitors can view & check items only"
                     } else {
                         "Strictly view-only — sign-in required even to mark items"
+                    }
+                    _uiState.update { it.copy(statusBanner = msg) }
+                }
+                .onFailure { t ->
+                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                }
+        }
+    }
+
+    fun toggleSharedBoardHideItemName(shareCode: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setSharedBoardHideItemName(shareCode, enabled)
+                .onSuccess {
+                    val msg = if (enabled) {
+                        "Original \"1. Name\" hidden — Shared Board shows Shared Name only"
+                    } else {
+                        "Original \"1. Name\" is visible on this Shared Board"
                     }
                     _uiState.update { it.copy(statusBanner = msg) }
                 }
@@ -1261,7 +1377,7 @@ class TaskViewModel(
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingLibrary = true) }
-            repository.fetchAllSharedBoardItems(boards)
+            repository.fetchAllSharedBoardItems(boards, forceServer = force)
                 .onSuccess { fetchedMap ->
                     _uiState.update { state ->
                         val activeCode = state.activeSharedCode?.trim()?.uppercase()
@@ -1277,6 +1393,69 @@ class TaskViewModel(
                 }
                 .onFailure {
                     _uiState.update { it.copy(isLoadingLibrary = false) }
+                }
+        }
+    }
+
+    fun refreshCloudData(includeLibrary: Boolean = true) {
+        if (FirebaseAuth.getInstance().currentUser == null) return
+        if (_uiState.value.isRefreshingCloud) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingCloud = true) }
+            val photosRes = repository.refreshPhotosFromCloud()
+            val itemsRes = repository.refreshChecklistFromCloud()
+            val billsRes = repository.refreshBillsFromCloud()
+            _uiState.value.activeSharedCode?.takeIf { it.isNotBlank() }?.let { code ->
+                repository.refreshSharedBoardFromCloud(code)
+            }
+            if (includeLibrary) {
+                loadAllBoardsForPhotoLibrary(force = true)
+                loadAllBillArticles(force = true)
+            }
+            val firstError = photosRes.exceptionOrNull()
+                ?: itemsRes.exceptionOrNull()
+                ?: billsRes.exceptionOrNull()
+            if (firstError != null) {
+                _uiState.update {
+                    it.copy(
+                        isRefreshingCloud = false,
+                        errorMessage = FirestoreError.fromThrowable(firstError).message
+                    )
+                }
+            } else {
+                val pCount = photosRes.getOrDefault(0)
+                val iCount = itemsRes.getOrDefault(0)
+                _uiState.update {
+                    it.copy(
+                        isRefreshingCloud = false,
+                        statusBanner = "Cloud synced ($pCount photos, $iCount stock items)"
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshActiveSharedBoard() {
+        val code = _uiState.value.activeSharedCode?.trim()?.takeIf { it.isNotBlank() } ?: return
+        if (_uiState.value.isRefreshingCloud) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingCloud = true) }
+            repository.refreshSharedBoardFromCloud(code)
+                .onSuccess { count ->
+                    _uiState.update {
+                        it.copy(
+                            isRefreshingCloud = false,
+                            statusBanner = "Synced shared board ($count items)"
+                        )
+                    }
+                }
+                .onFailure { t ->
+                    _uiState.update {
+                        it.copy(
+                            isRefreshingCloud = false,
+                            errorMessage = FirestoreError.fromThrowable(t).message
+                        )
+                    }
                 }
         }
     }
@@ -1302,6 +1481,7 @@ class TaskViewModel(
                         )
                         ChecklistItem(
                             title = entry.title.trim().ifBlank { "Photo Note" },
+                            sharedName = entry.sharedName.trim(),
                             partyName = entry.partyName.trim(),
                             price = entry.price.trim(),
                             purchase = entry.purchase.trim(),
@@ -1334,6 +1514,7 @@ class TaskViewModel(
                         )
                         AreaPhoto(
                             title = entry.title.trim().ifBlank { "Shop Photo" },
+                            sharedName = entry.sharedName.trim(),
                             partyName = entry.partyName.trim(),
                             price = entry.price.trim(),
                             purchase = entry.purchase.trim(),
@@ -1371,6 +1552,7 @@ class TaskViewModel(
                         )
                         SharedChecklistItem(
                             title = entry.title.trim().ifBlank { "Photo Note" },
+                            sharedName = entry.sharedName.trim(),
                             partyName = entry.partyName.trim(),
                             price = entry.price.trim(),
                             purchase = entry.purchase.trim(),
@@ -1392,9 +1574,6 @@ class TaskViewModel(
                                     sharedBoardItemsCache = state.sharedBoardItemsCache + (code to (sharedItems + existing)),
                                     statusBanner = "Added $count library photo(s) to \"$boardTitle\""
                                 )
-                            }
-                            if (!code.equals(_uiState.value.activeSharedCode, ignoreCase = true)) {
-                                loadAllBoardsForPhotoLibrary(force = true)
                             }
                         }
                         .onFailure { t ->
@@ -1419,7 +1598,8 @@ class TaskViewModel(
         piecesLeft: String = "",
         piecesLeftDate: String = "",
         piecesLeftHistory: List<PiecesLeftEntry>? = null,
-        extraImagesBase64: List<String>? = null
+        extraImagesBase64: List<String>? = null,
+        sharedName: String? = null
     ) {
         val code = _uiState.value.activeSharedCode ?: return
         viewModelScope.launch {
@@ -1433,7 +1613,10 @@ class TaskViewModel(
                 ImageUtils.fitPhotosForFirestoreBudget(rawPhotos)
             }
             val (resolvedPhoto, resolvedExtras) = ImageUtils.splitProductPhotos(fittedPhotos)
-            val resolvedTitle = title.trim().ifBlank { if (resolvedPhoto.isNotBlank()) "Photo Note" else "" }
+            val resolvedSharedName = (sharedName ?: existing?.sharedName.orEmpty()).trim()
+            val resolvedTitle = title.trim().ifBlank {
+                if (resolvedPhoto.isNotBlank()) "Photo Note" else resolvedSharedName.ifBlank { existing?.title.orEmpty() }
+            }
             if (resolvedTitle.isBlank()) return@launch
             val finalizedHistory = finalizePiecesLeftHistory(
                 existingHistory = piecesLeftHistory ?: existing?.piecesLeftHistory.orEmpty(),
@@ -1447,6 +1630,7 @@ class TaskViewModel(
             val item = (existing ?: SharedChecklistItem()).copy(
                 id = id,
                 title = resolvedTitle,
+                sharedName = resolvedSharedName,
                 partyName = partyName,
                 price = price,
                 purchase = purchase,
@@ -1488,7 +1672,8 @@ class TaskViewModel(
         tags: String = "",
         piecesLeft: String = "",
         piecesLeftDate: String = "",
-        piecesLeftHistory: List<PiecesLeftEntry>? = null
+        piecesLeftHistory: List<PiecesLeftEntry>? = null,
+        sharedName: String = ""
     ) {
         val code = _uiState.value.activeSharedCode ?: return
         val validPhotos = photosBase64.map { it.trim() }.filter { it.isNotBlank() }
@@ -1513,6 +1698,7 @@ class TaskViewModel(
             val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
             val singleProduct = SharedChecklistItem(
                 title = resolvedTitle,
+                sharedName = sharedName.trim(),
                 partyName = partyName.trim(),
                 price = price.trim(),
                 purchase = purchase.trim(),
@@ -1561,6 +1747,51 @@ class TaskViewModel(
         val code = _uiState.value.activeSharedCode ?: return
         viewModelScope.launch {
             repository.upsertSharedItem(code, item.copy(isChecked = !item.isChecked))
+                .onFailure { t ->
+                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                }
+        }
+    }
+
+    fun moveSharedItemsCategory(
+        itemIds: List<String>,
+        targetCategory: String,
+        unmarkAfterMove: Boolean = false
+    ) {
+        val code = _uiState.value.activeSharedCode?.trim()?.uppercase() ?: return
+        val cleanIds = itemIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val cleanCat = targetCategory.trim().take(100)
+        if (cleanIds.isEmpty() || cleanCat.isEmpty()) return
+
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            val updatedItems = state.activeSharedItems.map { item ->
+                if (item.id in cleanIds) {
+                    item.copy(
+                        category = cleanCat,
+                        isChecked = if (unmarkAfterMove) false else item.isChecked,
+                        updatedAt = now
+                    )
+                } else {
+                    item
+                }
+            }
+            val updatedBoard = state.activeSharedBoard?.let { board ->
+                val nextCats = (board.categories + cleanCat)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinctBy { it.lowercase() }
+                board.copy(categories = nextCats, updatedAt = now)
+            }
+            state.copy(
+                activeSharedBoard = updatedBoard,
+                activeSharedItems = updatedItems,
+                sharedBoardItemsCache = state.sharedBoardItemsCache + (code to updatedItems),
+                statusBanner = "Moved ${cleanIds.size} item(s) to \"$cleanCat\""
+            )
+        }
+        viewModelScope.launch {
+            repository.moveSharedItemsCategory(code, cleanIds.toList(), cleanCat, unmarkAfterMove)
                 .onFailure { t ->
                     _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
                 }
@@ -1837,33 +2068,127 @@ class TaskViewModel(
     }
 
     // --- BILLS & BILL ARTICLE THUMBNAILS ---
-    fun loadAllBillArticles(bills: List<ShopBill> = _uiState.value.bills, force: Boolean = true) {
+    fun loadAllBillArticles(bills: List<ShopBill> = _uiState.value.bills, force: Boolean = false) {
         if (FirebaseAuth.getInstance().currentUser == null) return
         if (bills.isEmpty()) {
-            _uiState.update { it.copy(billArticlesByBillId = emptyMap(), isLoadingBills = false) }
+            billArticlesJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    billArticlesByBillId = emptyMap(),
+                    isLoadingBills = activeBillArticleWriteIds.isNotEmpty()
+                )
+            }
             return
         }
-        val currentMap = _uiState.value.billArticlesByBillId
-        val hasMissing = bills.any { !currentMap.containsKey(it.id) }
-        if (!force && !hasMissing) return
-        viewModelScope.launch {
+        val stateSnapshot = _uiState.value
+        val billsToFetch = if (force) {
+            bills.filter { it.id !in activeBillArticleWriteIds }
+        } else {
+            bills.filter {
+                it.id !in activeBillArticleWriteIds &&
+                    !stateSnapshot.billArticlesByBillId.containsKey(it.id)
+            }
+        }
+        if (billsToFetch.isEmpty()) {
+            val validIds = bills.map { it.id }.toSet()
+            _uiState.update { state ->
+                val pruned = state.billArticlesByBillId.filterKeys {
+                    it in validIds || it in activeBillArticleWriteIds
+                }
+                state.copy(
+                    billArticlesByBillId = pruned,
+                    isLoadingBills = activeBillArticleWriteIds.isNotEmpty()
+                )
+            }
+            return
+        }
+        billArticlesJob?.cancel()
+        billArticlesJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingBills = true) }
-            repository.fetchAllBillArticles(bills)
+            repository.fetchAllBillArticles(billsToFetch, forceServer = force)
                 .onSuccess { fetched ->
                     _uiState.update { state ->
-                        val merged = currentMap.toMutableMap()
+                        val merged = state.billArticlesByBillId.toMutableMap()
+                        val validIds = state.bills.map { it.id }.toSet()
+                        merged.keys.retainAll { it in validIds || it in activeBillArticleWriteIds }
                         fetched.forEach { (billId, list) ->
-                            merged[billId] = list
+                            if (billId !in activeBillArticleWriteIds) {
+                                val existing = state.billArticlesByBillId[billId]
+                                if (force || existing.isNullOrEmpty() || list.isNotEmpty()) {
+                                    merged[billId] = list
+                                }
+                            }
                         }
                         state.copy(
                             billArticlesByBillId = merged,
-                            isLoadingBills = false
+                            isLoadingBills = activeBillArticleWriteIds.isNotEmpty()
                         )
                     }
                 }
                 .onFailure {
-                    _uiState.update { it.copy(isLoadingBills = false) }
+                    _uiState.update {
+                        it.copy(isLoadingBills = activeBillArticleWriteIds.isNotEmpty())
+                    }
                 }
+        }
+    }
+
+    private fun prepareArticlesForFirestoreUpload(
+        billId: String,
+        articles: List<BillArticlePhoto>,
+        defaultPartyName: String,
+        defaultCategory: String,
+        baseSort: Int
+    ): List<BillArticlePhoto> {
+        val expanded = mutableListOf<BillArticlePhoto>()
+        articles.forEachIndexed { rawIdx, art ->
+            val resolvedParty = art.partyName.ifBlank { defaultPartyName }
+            val resolvedCat = art.category.ifBlank { defaultCategory }
+            val baseTitle = art.title.trim().ifBlank {
+                if (art.isBillPage) "Bill Page ${rawIdx + 1}" else "Article ${rawIdx + 1}"
+            }
+            val groups = ImageUtils.splitIntoBudgetedGroups(
+                photos = art.allImagesBase64(),
+                maxPhotosPerGroup = 10,
+                maxTotalBase64Chars = 620_000
+            )
+            if (groups.isEmpty()) {
+                expanded.add(
+                    art.copy(
+                        billId = billId,
+                        partyName = resolvedParty,
+                        category = resolvedCat,
+                        title = baseTitle
+                    )
+                )
+            } else {
+                groups.forEachIndexed { groupIdx, groupImgs ->
+                    val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(groupImgs)
+                    val partTitle = if (groups.size > 1) {
+                        "$baseTitle (${groupIdx + 1}/${groups.size})"
+                    } else {
+                        baseTitle
+                    }
+                    expanded.add(
+                        art.copy(
+                            billId = billId,
+                            partyName = resolvedParty,
+                            category = resolvedCat,
+                            title = partTitle,
+                            imageBase64 = primaryImg,
+                            extraImagesBase64 = extraImgs
+                        )
+                    )
+                }
+            }
+        }
+        return expanded.mapIndexed { idx, art ->
+            val order = if (expanded.size == articles.size && art.sortOrder > 0) {
+                art.sortOrder
+            } else {
+                baseSort + idx + 1
+            }
+            art.copy(sortOrder = order)
         }
     }
 
@@ -1882,59 +2207,77 @@ class TaskViewModel(
         onSaved: (String) -> Unit = {}
     ) {
         viewModelScope.launch {
-            val existing = _uiState.value.bills.firstOrNull { it.id == billId }
-            val cleanCategory = category.trim().ifBlank { "Suits" }
-            val resolvedTitle = title.trim().ifBlank {
-                if (billNumber.isNotBlank()) "Bill #${billNumber.trim()}"
-                else partyName.trim().ifBlank { "$cleanCategory Bill" }
-            }
-            val bill = (existing ?: ShopBill()).copy(
-                id = billId,
-                title = resolvedTitle,
-                partyName = partyName.trim(),
-                category = cleanCategory,
-                billNumber = billNumber.trim(),
-                billDate = billDate.trim(),
-                totalAmount = totalAmount.trim(),
-                tags = tags.trim(),
-                notes = notes.trim(),
-                billImageBase64 = billImageBase64
-            )
-            repository.upsertBill(bill)
-                .onSuccess { savedBillId ->
-                    if (newArticles.isNotEmpty()) {
-                        val existingList = _uiState.value.billArticlesByBillId[savedBillId].orEmpty()
-                        val baseSort = maxOf(existingList.maxOfOrNull { it.sortOrder } ?: 0, existingList.size)
-                        val prepared = newArticles.mapIndexed { idx, art ->
-                            art.copy(
-                                billId = savedBillId,
-                                partyName = art.partyName.ifBlank { partyName.trim() },
-                                category = art.category.ifBlank { cleanCategory },
-                                title = art.title.ifBlank { "Article ${idx + 1}" },
-                                sortOrder = if (art.sortOrder > 0) art.sortOrder else baseSort + idx + 1
-                            )
-                        }
-                        repository.addBillArticles(savedBillId, prepared)
-                            .onSuccess { addedArticles ->
-                                _uiState.update { state ->
-                                    val prev = state.billArticlesByBillId[savedBillId].orEmpty()
-                                    state.copy(
-                                        billArticlesByBillId = state.billArticlesByBillId + (savedBillId to (prev + addedArticles)),
-                                        statusBanner = "Bill & ${addedArticles.size} article photo(s) saved"
-                                    )
-                                }
-                            }
-                            .onFailure { t ->
-                                _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
-                            }
+            val resolvedBillId = billId.ifBlank { UUID.randomUUID().toString() }
+            activeBillArticleWriteIds.add(resolvedBillId)
+            _uiState.update { it.copy(isLoadingBills = true) }
+            try {
+                val existing = _uiState.value.bills.firstOrNull { it.id == resolvedBillId }
+                val cleanCategory = category.trim().ifBlank { "Suits" }
+                val resolvedTitle = title.trim().ifBlank {
+                    if (billNumber.isNotBlank()) "Bill #${billNumber.trim()}"
+                    else partyName.trim().ifBlank { "$cleanCategory Bill" }
+                }
+                val fittedBillImg = withContext(Dispatchers.Default) {
+                    if (billImageBase64.isBlank()) {
+                        ""
                     } else {
-                        _uiState.update { it.copy(statusBanner = "Bill saved under \"$cleanCategory\"") }
+                        ImageUtils.fitPhotosForFirestoreBudget(
+                            listOf(billImageBase64),
+                            maxTotalBase64Chars = 650_000
+                        ).firstOrNull().orEmpty()
                     }
-                    onSaved(savedBillId)
                 }
-                .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
-                }
+                val bill = (existing ?: ShopBill()).copy(
+                    id = resolvedBillId,
+                    title = resolvedTitle,
+                    partyName = partyName.trim(),
+                    category = cleanCategory,
+                    billNumber = billNumber.trim(),
+                    billDate = billDate.trim(),
+                    totalAmount = totalAmount.trim(),
+                    tags = tags.trim(),
+                    notes = notes.trim(),
+                    billImageBase64 = fittedBillImg
+                )
+                repository.upsertBill(bill)
+                    .onSuccess { savedBillId ->
+                        if (newArticles.isNotEmpty()) {
+                            val existingList = _uiState.value.billArticlesByBillId[savedBillId].orEmpty()
+                            val baseSort = maxOf(existingList.maxOfOrNull { it.sortOrder } ?: 0, existingList.size)
+                            val prepared = withContext(Dispatchers.Default) {
+                                prepareArticlesForFirestoreUpload(
+                                    billId = savedBillId,
+                                    articles = newArticles,
+                                    defaultPartyName = partyName.trim(),
+                                    defaultCategory = cleanCategory,
+                                    baseSort = baseSort
+                                )
+                            }
+                            repository.addBillArticles(savedBillId, prepared)
+                                .onSuccess { addedArticles ->
+                                    _uiState.update { state ->
+                                        val prev = state.billArticlesByBillId[savedBillId].orEmpty()
+                                        state.copy(
+                                            billArticlesByBillId = state.billArticlesByBillId + (savedBillId to (prev + addedArticles)),
+                                            statusBanner = "Bill & ${addedArticles.size} article photo(s) saved"
+                                        )
+                                    }
+                                }
+                                .onFailure { t ->
+                                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                                }
+                        } else {
+                            _uiState.update { it.copy(statusBanner = "Bill saved under \"$cleanCategory\"") }
+                        }
+                        onSaved(savedBillId)
+                    }
+                    .onFailure { t ->
+                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    }
+            } finally {
+                activeBillArticleWriteIds.remove(resolvedBillId)
+                _uiState.update { it.copy(isLoadingBills = activeBillArticleWriteIds.isNotEmpty()) }
+            }
         }
     }
 
@@ -1948,37 +2291,36 @@ class TaskViewModel(
         val existingList = _uiState.value.billArticlesByBillId[billId].orEmpty()
         val baseSort = maxOf(existingList.maxOfOrNull { it.sortOrder } ?: 0, existingList.size)
         viewModelScope.launch {
-            val prepared = withContext(Dispatchers.Default) {
-                articles.mapIndexed { idx, art ->
-                    val fitted = ImageUtils.fitPhotosForFirestoreBudget(art.allImagesBase64())
-                    val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
-                    art.copy(
+            activeBillArticleWriteIds.add(billId)
+            _uiState.update { it.copy(isLoadingBills = true) }
+            try {
+                val prepared = withContext(Dispatchers.Default) {
+                    prepareArticlesForFirestoreUpload(
                         billId = billId,
-                        partyName = art.partyName.ifBlank { parentBill?.partyName.orEmpty() },
-                        category = art.category.ifBlank { parentBill?.category ?: "Suits" },
-                        title = art.title.ifBlank {
-                            if (art.isBillPage) "Bill Page ${idx + 1}" else "Article ${idx + 1}"
-                        },
-                        imageBase64 = primaryImg,
-                        extraImagesBase64 = extraImgs,
-                        sortOrder = if (art.sortOrder > 0) art.sortOrder else baseSort + idx + 1
+                        articles = articles,
+                        defaultPartyName = parentBill?.partyName.orEmpty(),
+                        defaultCategory = parentBill?.category ?: "Suits",
+                        baseSort = baseSort
                     )
                 }
-            }
-            repository.addBillArticles(billId, prepared)
-                .onSuccess { saved ->
-                    _uiState.update { state ->
-                        val prev = state.billArticlesByBillId[billId].orEmpty()
-                        state.copy(
-                            billArticlesByBillId = state.billArticlesByBillId + (billId to (prev + saved)),
-                            statusBanner = "Added ${saved.size} article(s) to bill"
-                        )
+                repository.addBillArticles(billId, prepared)
+                    .onSuccess { saved ->
+                        _uiState.update { state ->
+                            val prev = state.billArticlesByBillId[billId].orEmpty()
+                            state.copy(
+                                billArticlesByBillId = state.billArticlesByBillId + (billId to (prev + saved)),
+                                statusBanner = "Added ${saved.size} article(s) to bill"
+                            )
+                        }
+                        onDone()
                     }
-                    onDone()
-                }
-                .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
-                }
+                    .onFailure { t ->
+                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    }
+            } finally {
+                activeBillArticleWriteIds.remove(billId)
+                _uiState.update { it.copy(isLoadingBills = activeBillArticleWriteIds.isNotEmpty()) }
+            }
         }
     }
 
@@ -2004,53 +2346,65 @@ class TaskViewModel(
     fun upsertBillArticle(billId: String, article: BillArticlePhoto) {
         if (billId.isBlank()) return
         viewModelScope.launch {
-            val fittedArticle = withContext(Dispatchers.Default) {
-                val fitted = ImageUtils.fitPhotosForFirestoreBudget(article.allImagesBase64())
-                val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
-                article.copy(
-                    billId = billId,
-                    imageBase64 = primaryImg,
-                    extraImagesBase64 = extraImgs
-                )
-            }
-            repository.upsertBillArticle(billId, fittedArticle)
-                .onSuccess { saved ->
-                    _uiState.update { state ->
-                        val prev = state.billArticlesByBillId[billId].orEmpty()
-                        val exists = prev.any { it.id == saved.id }
-                        val updatedList = if (exists) {
-                            prev.map { if (it.id == saved.id) saved else it }
-                        } else {
-                            prev + saved
+            activeBillArticleWriteIds.add(billId)
+            _uiState.update { it.copy(isLoadingBills = true) }
+            try {
+                val fittedArticle = withContext(Dispatchers.Default) {
+                    val fitted = ImageUtils.fitPhotosForFirestoreBudget(article.allImagesBase64())
+                    val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
+                    article.copy(
+                        billId = billId,
+                        imageBase64 = primaryImg,
+                        extraImagesBase64 = extraImgs
+                    )
+                }
+                repository.upsertBillArticle(billId, fittedArticle)
+                    .onSuccess { saved ->
+                        _uiState.update { state ->
+                            val prev = state.billArticlesByBillId[billId].orEmpty()
+                            val exists = prev.any { it.id == saved.id }
+                            val updatedList = if (exists) {
+                                prev.map { if (it.id == saved.id) saved else it }
+                            } else {
+                                prev + saved
+                            }
+                            state.copy(
+                                billArticlesByBillId = state.billArticlesByBillId + (billId to updatedList),
+                                statusBanner = "Article details updated"
+                            )
                         }
-                        state.copy(
-                            billArticlesByBillId = state.billArticlesByBillId + (billId to updatedList),
-                            statusBanner = "Article details updated"
-                        )
                     }
-                }
-                .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
-                }
+                    .onFailure { t ->
+                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    }
+            } finally {
+                activeBillArticleWriteIds.remove(billId)
+                _uiState.update { it.copy(isLoadingBills = activeBillArticleWriteIds.isNotEmpty()) }
+            }
         }
     }
 
     fun deleteBillArticle(billId: String, articleId: String) {
         if (billId.isBlank() || articleId.isBlank()) return
         viewModelScope.launch {
-            repository.deleteBillArticle(billId, articleId)
-                .onSuccess {
-                    _uiState.update { state ->
-                        val prev = state.billArticlesByBillId[billId].orEmpty()
-                        state.copy(
-                            billArticlesByBillId = state.billArticlesByBillId + (billId to prev.filterNot { it.id == articleId }),
-                            statusBanner = "Article removed from bill"
-                        )
+            activeBillArticleWriteIds.add(billId)
+            try {
+                repository.deleteBillArticle(billId, articleId)
+                    .onSuccess {
+                        _uiState.update { state ->
+                            val prev = state.billArticlesByBillId[billId].orEmpty()
+                            state.copy(
+                                billArticlesByBillId = state.billArticlesByBillId + (billId to prev.filterNot { it.id == articleId }),
+                                statusBanner = "Article removed from bill"
+                            )
+                        }
                     }
-                }
-                .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
-                }
+                    .onFailure { t ->
+                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    }
+            } finally {
+                activeBillArticleWriteIds.remove(billId)
+            }
         }
     }
 
@@ -2480,7 +2834,7 @@ class TaskViewModel(
         }
     }
 
-    fun openSharedBillLink(rawCodeOrUrl: String) {
+    fun openSharedBillLink(rawCodeOrUrl: String, forceRefresh: Boolean = false) {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -2488,7 +2842,7 @@ class TaskViewModel(
                     navigateToBillsTabEvent = it.navigateToBillsTabEvent + 1
                 )
             }
-            repository.fetchSharedBillBundle(rawCodeOrUrl)
+            repository.fetchSharedBillBundle(rawCodeOrUrl, forceServer = forceRefresh)
                 .onSuccess { bundle ->
                     _uiState.update { cur ->
                         cur.copy(
@@ -2700,6 +3054,173 @@ class TaskViewModel(
                     .onFailure { t ->
                         _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
                     }
+            }
+        }
+    }
+
+    // --- CONNECTED PHONE ALBUM AUTO-SYNC ---
+    fun refreshAlbumSyncRules() {
+        val rules = AlbumAutoSyncManager.getRules(appContext)
+        val lastErr = AlbumAutoSyncManager.getLastSyncError(appContext)
+        _uiState.update { it.copy(albumSyncRules = rules, albumSyncError = lastErr) }
+    }
+
+    fun connectAlbumForAutoSync(
+        treeUri: String,
+        albumName: String,
+        targetCategory: String,
+        partyName: String = "",
+        tags: String = "",
+        autoSyncEnabled: Boolean = true,
+        uploadExistingPhotos: Boolean = true
+    ) {
+        if (treeUri.isBlank()) return
+        viewModelScope.launch {
+            val cleanCat = targetCategory.trim().ifBlank { AlbumAutoSyncManager.USE_ALBUM_NAME_CATEGORY }
+            val rule = AlbumSyncRule(
+                treeUri = treeUri,
+                albumName = albumName.trim().ifBlank { "Phone Album" },
+                targetCategory = cleanCat,
+                partyName = partyName.trim(),
+                tags = tags.trim(),
+                autoSyncEnabled = autoSyncEnabled
+            )
+            val updatedRules = AlbumAutoSyncManager.addOrUpdateRule(
+                context = appContext,
+                rule = rule,
+                uploadExistingPhotos = uploadExistingPhotos
+            )
+            _uiState.update {
+                it.copy(
+                    albumSyncRules = updatedRules,
+                    statusBanner = if (uploadExistingPhotos) {
+                        "Connected \"${rule.albumName}\" — syncing photos..."
+                    } else {
+                        "Connected \"${rule.albumName}\" — new photos will auto-upload"
+                    }
+                )
+            }
+            if (uploadExistingPhotos) {
+                runAlbumAutoSync(targetTreeUri = treeUri, silent = false)
+            }
+        }
+    }
+
+    fun toggleAlbumAutoSync(treeUri: String, enabled: Boolean) {
+        val existing = AlbumAutoSyncManager.getRules(appContext).firstOrNull { it.treeUri == treeUri } ?: return
+        viewModelScope.launch {
+            val updated = AlbumAutoSyncManager.addOrUpdateRule(
+                context = appContext,
+                rule = existing.copy(autoSyncEnabled = enabled),
+                uploadExistingPhotos = true
+            )
+            _uiState.update {
+                it.copy(
+                    albumSyncRules = updated,
+                    statusBanner = if (enabled) {
+                        "Auto-sync enabled for \"${existing.albumName}\""
+                    } else {
+                        "Auto-sync paused for \"${existing.albumName}\""
+                    }
+                )
+            }
+            if (enabled) {
+                runAlbumAutoSync(targetTreeUri = treeUri, silent = true)
+            }
+        }
+    }
+
+    fun removeAlbumSyncRule(treeUri: String) {
+        val updated = AlbumAutoSyncManager.removeRule(appContext, treeUri)
+        _uiState.update {
+            it.copy(
+                albumSyncRules = updated,
+                statusBanner = "Disconnected album auto-sync"
+            )
+        }
+    }
+
+    fun runAlbumAutoSync(targetTreeUri: String? = null, silent: Boolean = false) {
+        if (FirebaseAuth.getInstance().currentUser == null) return
+        val rules = AlbumAutoSyncManager.getRules(appContext)
+        if (rules.isEmpty()) return
+        if (targetTreeUri == null && rules.none { it.autoSyncEnabled }) return
+        if (_uiState.value.isSyncingAlbums) {
+            if (!silent) {
+                currentAlbumSyncReportErrors = true
+            }
+            if (targetTreeUri != null) {
+                pendingAlbumSyncFollowUp = true
+                pendingAlbumSyncTreeUri = targetTreeUri
+            } else if (!silent) {
+                pendingAlbumSyncFollowUp = true
+                pendingAlbumSyncTreeUri = null
+            }
+            return
+        }
+
+        currentAlbumSyncReportErrors = !silent
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingAlbums = true) }
+            var runFollowUp = false
+            var followUpTreeUri: String? = null
+            var followUpSilent = true
+            try {
+                val result = AlbumAutoSyncManager.syncConnectedAlbums(
+                    context = appContext,
+                    repository = repository,
+                    targetTreeUri = targetTreeUri
+                )
+                val latestRules = AlbumAutoSyncManager.getRules(appContext)
+                val shouldReportFeedback = currentAlbumSyncReportErrors || !silent
+                _uiState.update { state ->
+                    val banner = when {
+                        result.uploadedCount > 0 -> {
+                            val label = result.syncedAlbumNames.take(2).joinToString(", ").ifBlank { "album" }
+                            val moreSuffix = if (result.remainingPendingCount > 0) {
+                                " (${result.remainingPendingCount} more queued)"
+                            } else ""
+                            "Auto-uploaded ${result.uploadedCount} new photo(s) from $label$moreSuffix"
+                        }
+                        shouldReportFeedback && result.errorMessage == null -> "All connected albums are up to date"
+                        else -> state.statusBanner
+                    }
+                    val nextSnackbarError = if (result.errorMessage != null && shouldReportFeedback) {
+                        result.errorMessage
+                    } else {
+                        state.errorMessage
+                    }
+                    state.copy(
+                        albumSyncRules = latestRules,
+                        isSyncingAlbums = false,
+                        albumSyncError = result.errorMessage,
+                        statusBanner = banner,
+                        errorMessage = nextSnackbarError
+                    )
+                }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                val msg = FirestoreError.fromThrowable(t).message
+                val shouldReportFeedback = currentAlbumSyncReportErrors || !silent
+                _uiState.update {
+                    it.copy(
+                        isSyncingAlbums = false,
+                        albumSyncError = msg,
+                        errorMessage = if (shouldReportFeedback) msg else it.errorMessage
+                    )
+                }
+            } finally {
+                if (pendingAlbumSyncFollowUp) {
+                    runFollowUp = true
+                    followUpTreeUri = pendingAlbumSyncTreeUri
+                    followUpSilent = !currentAlbumSyncReportErrors
+                }
+                pendingAlbumSyncFollowUp = false
+                pendingAlbumSyncTreeUri = null
+                currentAlbumSyncReportErrors = false
+            }
+            if (runFollowUp) {
+                runAlbumAutoSync(targetTreeUri = followUpTreeUri, silent = followUpSilent)
             }
         }
     }

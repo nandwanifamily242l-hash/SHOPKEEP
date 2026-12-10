@@ -3,6 +3,7 @@ package com.example.ui.checklist
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,9 +34,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddAPhoto
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CropRotate
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Groups
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.rounded.Html
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SwapVert
@@ -169,6 +173,12 @@ fun ChecklistScreen(
     var showAddSharedItemDialog by remember { mutableStateOf(false) }
     var showShareDialog by remember { mutableStateOf(false) }
     var showPhotoLibraryDialog by remember { mutableStateOf(false) }
+
+    var isPersonalMultiSelectMode by rememberSaveable { mutableStateOf(false) }
+    var multiSelectedPersonalIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isSharedMultiSelectMode by rememberSaveable { mutableStateOf(false) }
+    var multiSelectedSharedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBulkMoveCategoryForShared by remember { mutableStateOf<Boolean?>(null) }
 
     val uploadedLibraryEntries = remember(
         uiState.photos,
@@ -414,6 +424,7 @@ fun ChecklistScreen(
             .filter {
                 searchQuery.isBlank() ||
                     it.title.contains(searchQuery, ignoreCase = true) ||
+                    it.sharedName.contains(searchQuery, ignoreCase = true) ||
                     it.partyName.contains(searchQuery, ignoreCase = true) ||
                     it.price.contains(searchQuery, ignoreCase = true) ||
                     it.purchase.contains(searchQuery, ignoreCase = true) ||
@@ -434,6 +445,45 @@ fun ChecklistScreen(
     }
     val selectedSharedPhotoCount = remember(uiState.activeSharedItems) {
         uiState.activeSharedItems.count { it.imageBase64.isNotBlank() && it.isChecked }
+    }
+
+    val effectivePersonalSelectedIds = remember(
+        isPersonalMultiSelectMode,
+        multiSelectedPersonalIds,
+        activePersonalItems
+    ) {
+        if (isPersonalMultiSelectMode) {
+            val validIds = activePersonalItems.map { it.id }.toSet()
+            multiSelectedPersonalIds.filter { it in validIds }.toSet()
+        } else {
+            activePersonalItems.filter { it.imageBase64.isNotBlank() && it.isChecked }.map { it.id }.toSet()
+        }
+    }
+
+    val effectiveSharedSelectedIds = remember(
+        isSharedMultiSelectMode,
+        multiSelectedSharedIds,
+        uiState.activeSharedItems
+    ) {
+        if (isSharedMultiSelectMode) {
+            val validIds = uiState.activeSharedItems.map { it.id }.toSet()
+            multiSelectedSharedIds.filter { it in validIds }.toSet()
+        } else {
+            uiState.activeSharedItems.filter { it.imageBase64.isNotBlank() && it.isChecked }.map { it.id }.toSet()
+        }
+    }
+
+    BackHandler(
+        enabled = (selectedSubTab == 0 && isPersonalMultiSelectMode) ||
+            (selectedSubTab == 1 && isSharedMultiSelectMode)
+    ) {
+        if (selectedSubTab == 0) {
+            isPersonalMultiSelectMode = false
+            multiSelectedPersonalIds = emptySet()
+        } else {
+            isSharedMultiSelectMode = false
+            multiSelectedSharedIds = emptySet()
+        }
     }
 
     Scaffold(
@@ -483,6 +533,91 @@ fun ChecklistScreen(
             }
             if (isPreparingPhotos) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            val showStickyPersonalBar = selectedSubTab == 0 &&
+                (isPersonalMultiSelectMode || selectedPersonalPhotoCount > 0)
+            val showStickySharedBar = selectedSubTab == 1 &&
+                (isSharedMultiSelectMode || selectedSharedPhotoCount > 0)
+            if (showStickyPersonalBar || showStickySharedBar) {
+                val isSharedBar = showStickySharedBar
+                val activeCount = if (isSharedBar) effectiveSharedSelectedIds.size else effectivePersonalSelectedIds.size
+                val isMultiMode = if (isSharedBar) isSharedMultiSelectMode else isPersonalMultiSelectMode
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(if (isSharedBar) "shared_selection_sticky_bar" else "personal_selection_sticky_bar")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = when {
+                                    activeCount > 0 -> "$activeCount photo(s) selected"
+                                    else -> "Tap photos to select"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            if (isMultiMode && activeCount == 0) {
+                                Text(
+                                    text = "Select multiple photos to move categories",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = { showBulkMoveCategoryForShared = isSharedBar },
+                            enabled = activeCount > 0,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .testTag(if (isSharedBar) "shared_bulk_change_category_button" else "personal_bulk_change_category_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Folder,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text("Change Category", style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(
+                            onClick = {
+                                if (isSharedBar) {
+                                    if (isSharedMultiSelectMode) {
+                                        isSharedMultiSelectMode = false
+                                        multiSelectedSharedIds = emptySet()
+                                    } else {
+                                        viewModel.unselectAllSharedPhotos()
+                                    }
+                                } else {
+                                    if (isPersonalMultiSelectMode) {
+                                        isPersonalMultiSelectMode = false
+                                        multiSelectedPersonalIds = emptySet()
+                                    } else {
+                                        viewModel.unselectAllChecklistPhotos()
+                                    }
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .testTag(if (isSharedBar) "unselect_all_shared_photos_button" else "unselect_all_photos_button")
+                        ) {
+                            Text(if (isMultiMode) "Done" else "Unselect")
+                        }
+                    }
+                }
             }
 
             if (selectedSubTab == 0) {
@@ -576,6 +711,23 @@ fun ChecklistScreen(
                                     },
                                     label = { Text("+ Photo(s)") },
                                     modifier = Modifier.height(32.dp).testTag("add_photo_note_button")
+                                )
+                                FilterChip(
+                                    selected = isPersonalMultiSelectMode,
+                                    onClick = {
+                                        if (isPersonalMultiSelectMode) {
+                                            isPersonalMultiSelectMode = false
+                                            multiSelectedPersonalIds = emptySet()
+                                        } else {
+                                            multiSelectedPersonalIds = emptySet()
+                                            isPersonalMultiSelectMode = true
+                                        }
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    },
+                                    label = { Text(if (isPersonalMultiSelectMode) "Selecting" else "Multi-Select") },
+                                    modifier = Modifier.height(32.dp).testTag("personal_multiselect_chip")
                                 )
                                 FilterChip(
                                     selected = false,
@@ -707,35 +859,6 @@ fun ChecklistScreen(
                                     modifier = Modifier.height(32.dp).testTag("export_html_checklist_button")
                                 )
                             }
-
-                            if (selectedPersonalPhotoCount > 0) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 2.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "$selectedPersonalPhotoCount photo note(s) selected",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        TextButton(
-                                            onClick = { viewModel.unselectAllChecklistPhotos() },
-                                            modifier = Modifier.testTag("unselect_all_photos_button")
-                                        ) {
-                                            Text("Unselect All")
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
 
@@ -773,7 +896,28 @@ fun ChecklistScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    Row {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (isPersonalMultiSelectMode) {
+                                            val catPhotoIds = remember(catItems) {
+                                                catItems.filter { it.imageBase64.isNotBlank() }.map { it.id }
+                                            }
+                                            if (catPhotoIds.isNotEmpty()) {
+                                                val allSelectedInCat = catPhotoIds.all { it in multiSelectedPersonalIds }
+                                                TextButton(
+                                                    onClick = {
+                                                        multiSelectedPersonalIds = if (allSelectedInCat) {
+                                                            multiSelectedPersonalIds - catPhotoIds.toSet()
+                                                        } else {
+                                                            multiSelectedPersonalIds + catPhotoIds.toSet()
+                                                        }
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                    modifier = Modifier.height(34.dp).testTag("select_all_cat_$category")
+                                                ) {
+                                                    Text(if (allSelectedInCat) "Unselect" else "Select All")
+                                                }
+                                            }
+                                        }
                                         if (catItems.size >= 2) {
                                             IconButton(
                                                 onClick = { reorderPersonalCategoryTarget = category },
@@ -826,11 +970,39 @@ fun ChecklistScreen(
                                                     title = photoItem.title,
                                                     quantity = photoItem.quantity,
                                                     notes = photoItem.notes,
-                                                    isSelected = photoItem.isChecked,
+                                                    isSelected = if (isPersonalMultiSelectMode) {
+                                                        photoItem.id in multiSelectedPersonalIds
+                                                    } else {
+                                                        photoItem.isChecked
+                                                    },
                                                     imageBase64 = photoItem.imageBase64,
                                                     extraImagesBase64 = photoItem.extraImagesBase64,
-                                                    onToggleSelect = { viewModel.toggleChecklistItem(photoItem) },
-                                                    onPreviewPhoto = { previewPersonalPhotoItem = photoItem },
+                                                    onToggleSelect = {
+                                                        if (isPersonalMultiSelectMode) {
+                                                            multiSelectedPersonalIds = if (photoItem.id in multiSelectedPersonalIds) {
+                                                                multiSelectedPersonalIds - photoItem.id
+                                                            } else {
+                                                                multiSelectedPersonalIds + photoItem.id
+                                                            }
+                                                        } else {
+                                                            viewModel.toggleChecklistItem(photoItem)
+                                                        }
+                                                    },
+                                                    onPreviewPhoto = {
+                                                        if (isPersonalMultiSelectMode) {
+                                                            multiSelectedPersonalIds = if (photoItem.id in multiSelectedPersonalIds) {
+                                                                multiSelectedPersonalIds - photoItem.id
+                                                            } else {
+                                                                multiSelectedPersonalIds + photoItem.id
+                                                            }
+                                                        } else {
+                                                            previewPersonalPhotoItem = photoItem
+                                                        }
+                                                    },
+                                                    onLongSelect = {
+                                                        isPersonalMultiSelectMode = true
+                                                        multiSelectedPersonalIds = multiSelectedPersonalIds + photoItem.id
+                                                    },
                                                     onEdit = {
                                                         editingPersonalItem = photoItem
                                                         draftPersonalPhotos = photoItem.allImagesBase64()
@@ -845,7 +1017,8 @@ fun ChecklistScreen(
                                                     category = photoItem.category,
                                                     tags = photoItem.tags,
                                                     piecesLeft = photoItem.piecesLeft,
-                                                    piecesLeftDate = photoItem.piecesLeftDate
+                                                    piecesLeftDate = photoItem.piecesLeftDate,
+                                                    extraBadge = photoItem.sharedName.trim().takeIf { it.isNotEmpty() }?.let { "Shared: $it" }.orEmpty()
                                                 )
                                         }
                                     }
@@ -912,11 +1085,39 @@ fun ChecklistScreen(
                                                     title = photoItem.title,
                                                     quantity = photoItem.quantity,
                                                     notes = photoItem.notes,
-                                                    isSelected = photoItem.isChecked,
+                                                    isSelected = if (isPersonalMultiSelectMode) {
+                                                        photoItem.id in multiSelectedPersonalIds
+                                                    } else {
+                                                        photoItem.isChecked
+                                                    },
                                                     imageBase64 = photoItem.imageBase64,
                                                     extraImagesBase64 = photoItem.extraImagesBase64,
-                                                    onToggleSelect = { viewModel.toggleChecklistItem(photoItem) },
-                                                    onPreviewPhoto = { previewPersonalPhotoItem = photoItem },
+                                                    onToggleSelect = {
+                                                        if (isPersonalMultiSelectMode) {
+                                                            multiSelectedPersonalIds = if (photoItem.id in multiSelectedPersonalIds) {
+                                                                multiSelectedPersonalIds - photoItem.id
+                                                            } else {
+                                                                multiSelectedPersonalIds + photoItem.id
+                                                            }
+                                                        } else {
+                                                            viewModel.toggleChecklistItem(photoItem)
+                                                        }
+                                                    },
+                                                    onPreviewPhoto = {
+                                                        if (isPersonalMultiSelectMode) {
+                                                            multiSelectedPersonalIds = if (photoItem.id in multiSelectedPersonalIds) {
+                                                                multiSelectedPersonalIds - photoItem.id
+                                                            } else {
+                                                                multiSelectedPersonalIds + photoItem.id
+                                                            }
+                                                        } else {
+                                                            previewPersonalPhotoItem = photoItem
+                                                        }
+                                                    },
+                                                    onLongSelect = {
+                                                        isPersonalMultiSelectMode = true
+                                                        multiSelectedPersonalIds = multiSelectedPersonalIds + photoItem.id
+                                                    },
                                                     onEdit = {
                                                         editingPersonalItem = photoItem
                                                         draftPersonalPhotos = photoItem.allImagesBase64()
@@ -931,7 +1132,8 @@ fun ChecklistScreen(
                                                 category = photoItem.category,
                                                 tags = photoItem.tags,
                                                 piecesLeft = photoItem.piecesLeft,
-                                                piecesLeftDate = photoItem.piecesLeftDate
+                                                piecesLeftDate = photoItem.piecesLeftDate,
+                                                extraBadge = photoItem.sharedName.trim().takeIf { it.isNotEmpty() }?.let { "Shared: $it" }.orEmpty()
                                             )
                                         }
                                     }
@@ -943,6 +1145,7 @@ fun ChecklistScreen(
             } else {
                 // SHARED REAL-TIME BOARDS TAB (compact scrollable header so photos & categories fill the screen)
                 val activeBoard = uiState.activeSharedBoard
+                val hideSharedItemName = activeBoard?.hideItemName != false
                 val sharedCategories = remember(
                     activeBoard?.categories,
                     uiState.activeSharedItems,
@@ -994,6 +1197,21 @@ fun ChecklistScreen(
                                         modifier = Modifier.height(32.dp).testTag("add_shared_photo_note_button")
                                     )
                                     FilterChip(
+                                        selected = isSharedMultiSelectMode,
+                                        onClick = {
+                                            if (isSharedMultiSelectMode) {
+                                                isSharedMultiSelectMode = false
+                                                multiSelectedSharedIds = emptySet()
+                                            } else {
+                                                multiSelectedSharedIds = emptySet()
+                                                isSharedMultiSelectMode = true
+                                            }
+                                        },
+                                        leadingIcon = { Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                        label = { Text(if (isSharedMultiSelectMode) "Selecting" else "Multi-Select") },
+                                        modifier = Modifier.height(32.dp).testTag("shared_multiselect_chip")
+                                    )
+                                    FilterChip(
                                         selected = false,
                                         onClick = {
                                             viewModel.loadAllBoardsForPhotoLibrary(force = false)
@@ -1011,11 +1229,32 @@ fun ChecklistScreen(
                                         modifier = Modifier.height(32.dp).testTag("open_share_link_dialog_button")
                                     )
                                     FilterChip(
+                                        selected = hideSharedItemName,
+                                        onClick = {
+                                            viewModel.toggleSharedBoardHideItemName(
+                                                activeBoard.shareCode,
+                                                !hideSharedItemName
+                                            )
+                                        },
+                                        label = {
+                                            Text(if (hideSharedItemName) "Name: Hidden" else "Name: Visible")
+                                        },
+                                        modifier = Modifier.height(32.dp).testTag("hide_shared_name_chip")
+                                    )
+                                    FilterChip(
                                         selected = false,
                                         onClick = { showManageSharedCategories = true },
                                         leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp)) },
                                         label = { Text("Categories") },
                                         modifier = Modifier.height(32.dp).testTag("edit_shared_categories_button")
+                                    )
+                                    FilterChip(
+                                        selected = false,
+                                        enabled = !uiState.isRefreshingCloud,
+                                        onClick = { viewModel.refreshActiveSharedBoard() },
+                                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                        label = { Text(if (uiState.isRefreshingCloud) "Syncing..." else "Sync") },
+                                        modifier = Modifier.height(32.dp).testTag("refresh_shared_board_button")
                                     )
                                     Box {
                                         FilterChip(
@@ -1069,11 +1308,14 @@ fun ChecklistScreen(
                                             val grouped = sharedCategories.map { cat ->
                                                 cat to CategorySortHelper.sortSharedChecklistItems(
                                                     uiState.activeSharedItems.filter { it.category.equals(cat, ignoreCase = true) },
-                                                    uiState.sharedItemSortOption
+                                                    uiState.sharedItemSortOption,
+                                                    hideItemName = hideSharedItemName
                                                 )
                                                     .map {
                                                         HtmlChecklistItem(
-                                                            title = it.title,
+                                                            title = it.displayTitle(hideSharedItemName),
+                                                            sharedName = it.sharedName,
+                                                            hideNameInExport = hideSharedItemName,
                                                             quantity = it.quantity,
                                                             notes = it.notes,
                                                             isChecked = it.isChecked,
@@ -1137,41 +1379,19 @@ fun ChecklistScreen(
 
                             if (activeBoard != null) {
                                 Text(
-                                    text = "${activeBoard.title} • " + if (activeBoard.isPublicEditable) {
+                                    text = "${activeBoard.title} • " + (if (activeBoard.isPublicEditable) {
                                         "Public: View & Mark/Unmark only"
                                     } else {
                                         "Public: Strictly view-only"
+                                    }) + " • " + if (hideSharedItemName) {
+                                        "Name hidden (Shared Name)"
+                                    } else {
+                                        "Name visible"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 2.dp)
                                 )
-                            }
-
-                            if (selectedSharedPhotoCount > 0) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 2.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "$selectedSharedPhotoCount photo note(s) selected",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        TextButton(onClick = { viewModel.unselectAllSharedPhotos() }) {
-                                            Text("Unselect All")
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
@@ -1201,12 +1421,13 @@ fun ChecklistScreen(
                         }
                     } else {
                         items(sharedCategories, key = { it }) { cat ->
-                                val itemsInCat = remember(uiState.activeSharedItems, cat, uiState.sharedItemSortOption) {
+                                val itemsInCat = remember(uiState.activeSharedItems, cat, uiState.sharedItemSortOption, hideSharedItemName) {
                                     CategorySortHelper.sortSharedChecklistItems(
                                         items = uiState.activeSharedItems.filter {
                                             it.category.equals(cat, ignoreCase = true)
                                         },
-                                        sortOption = uiState.sharedItemSortOption
+                                        sortOption = uiState.sharedItemSortOption,
+                                        hideItemName = hideSharedItemName
                                     )
                                 }
                                 Card(
@@ -1227,7 +1448,28 @@ fun ChecklistScreen(
                                                 color = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.weight(1f)
                                             )
-                                            Row {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                if (isSharedMultiSelectMode) {
+                                                    val catPhotoIds = remember(itemsInCat) {
+                                                        itemsInCat.filter { it.imageBase64.isNotBlank() }.map { it.id }
+                                                    }
+                                                    if (catPhotoIds.isNotEmpty()) {
+                                                        val allSelectedInCat = catPhotoIds.all { it in multiSelectedSharedIds }
+                                                        TextButton(
+                                                            onClick = {
+                                                                multiSelectedSharedIds = if (allSelectedInCat) {
+                                                                    multiSelectedSharedIds - catPhotoIds.toSet()
+                                                                } else {
+                                                                    multiSelectedSharedIds + catPhotoIds.toSet()
+                                                                }
+                                                            },
+                                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                            modifier = Modifier.height(34.dp).testTag("select_all_shared_cat_$cat")
+                                                        ) {
+                                                            Text(if (allSelectedInCat) "Unselect" else "Select All")
+                                                        }
+                                                    }
+                                                }
                                                 if (itemsInCat.size >= 2) {
                                                     IconButton(
                                                         onClick = { reorderSharedCategoryTarget = cat },
@@ -1258,14 +1500,42 @@ fun ChecklistScreen(
                                             ResponsivePhotoGrid(items = unmarkedSharedPhotos) { photoItem, cardModifier ->
                                                 ChecklistPhotoNoteCard(
                                                     itemId = photoItem.id,
-                                                    title = photoItem.title,
+                                                    title = photoItem.displayTitle(hideSharedItemName),
                                                     quantity = photoItem.quantity,
                                                     notes = photoItem.notes,
-                                                    isSelected = photoItem.isChecked,
+                                                    isSelected = if (isSharedMultiSelectMode) {
+                                                        photoItem.id in multiSelectedSharedIds
+                                                    } else {
+                                                        photoItem.isChecked
+                                                    },
                                                     imageBase64 = photoItem.imageBase64,
                                                     extraImagesBase64 = photoItem.extraImagesBase64,
-                                                    onToggleSelect = { viewModel.toggleSharedItem(photoItem) },
-                                                    onPreviewPhoto = { previewSharedPhotoItem = photoItem },
+                                                    onToggleSelect = {
+                                                        if (isSharedMultiSelectMode) {
+                                                            multiSelectedSharedIds = if (photoItem.id in multiSelectedSharedIds) {
+                                                                multiSelectedSharedIds - photoItem.id
+                                                            } else {
+                                                                multiSelectedSharedIds + photoItem.id
+                                                            }
+                                                        } else {
+                                                            viewModel.toggleSharedItem(photoItem)
+                                                        }
+                                                    },
+                                                    onPreviewPhoto = {
+                                                        if (isSharedMultiSelectMode) {
+                                                            multiSelectedSharedIds = if (photoItem.id in multiSelectedSharedIds) {
+                                                                multiSelectedSharedIds - photoItem.id
+                                                            } else {
+                                                                multiSelectedSharedIds + photoItem.id
+                                                            }
+                                                        } else {
+                                                            previewSharedPhotoItem = photoItem
+                                                        }
+                                                    },
+                                                    onLongSelect = {
+                                                        isSharedMultiSelectMode = true
+                                                        multiSelectedSharedIds = multiSelectedSharedIds + photoItem.id
+                                                    },
                                                     onEdit = {
                                                         editingSharedItem = photoItem
                                                         draftSharedPhotos = photoItem.allImagesBase64()
@@ -1303,7 +1573,7 @@ fun ChecklistScreen(
                                                 )
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = item.title,
+                                                        text = item.displayTitle(hideSharedItemName),
                                                         textDecoration = if (item.isChecked) TextDecoration.LineThrough else null
                                                     )
                                                     if (item.quantity.isNotBlank()) {
@@ -1331,14 +1601,42 @@ fun ChecklistScreen(
                                             ResponsivePhotoGrid(items = markedSharedPhotos) { photoItem, cardModifier ->
                                                 ChecklistPhotoNoteCard(
                                                     itemId = photoItem.id,
-                                                    title = photoItem.title,
+                                                    title = photoItem.displayTitle(hideSharedItemName),
                                                     quantity = photoItem.quantity,
                                                     notes = photoItem.notes,
-                                                    isSelected = photoItem.isChecked,
+                                                    isSelected = if (isSharedMultiSelectMode) {
+                                                        photoItem.id in multiSelectedSharedIds
+                                                    } else {
+                                                        photoItem.isChecked
+                                                    },
                                                     imageBase64 = photoItem.imageBase64,
                                                     extraImagesBase64 = photoItem.extraImagesBase64,
-                                                    onToggleSelect = { viewModel.toggleSharedItem(photoItem) },
-                                                    onPreviewPhoto = { previewSharedPhotoItem = photoItem },
+                                                    onToggleSelect = {
+                                                        if (isSharedMultiSelectMode) {
+                                                            multiSelectedSharedIds = if (photoItem.id in multiSelectedSharedIds) {
+                                                                multiSelectedSharedIds - photoItem.id
+                                                            } else {
+                                                                multiSelectedSharedIds + photoItem.id
+                                                            }
+                                                        } else {
+                                                            viewModel.toggleSharedItem(photoItem)
+                                                        }
+                                                    },
+                                                    onPreviewPhoto = {
+                                                        if (isSharedMultiSelectMode) {
+                                                            multiSelectedSharedIds = if (photoItem.id in multiSelectedSharedIds) {
+                                                                multiSelectedSharedIds - photoItem.id
+                                                            } else {
+                                                                multiSelectedSharedIds + photoItem.id
+                                                            }
+                                                        } else {
+                                                            previewSharedPhotoItem = photoItem
+                                                        }
+                                                    },
+                                                    onLongSelect = {
+                                                        isSharedMultiSelectMode = true
+                                                        multiSelectedSharedIds = multiSelectedSharedIds + photoItem.id
+                                                    },
                                                     onEdit = {
                                                         editingSharedItem = photoItem
                                                         draftSharedPhotos = photoItem.allImagesBase64()
@@ -1375,6 +1673,7 @@ fun ChecklistScreen(
                 title = draftPersonalPhotoTitle
             }
         }
+        var sharedName by remember(dialogSessionKey) { mutableStateOf(editingPersonalItem?.sharedName ?: "") }
         var partyName by remember(dialogSessionKey) { mutableStateOf(editingPersonalItem?.partyName ?: "") }
         var price by remember(dialogSessionKey) { mutableStateOf(editingPersonalItem?.price ?: "") }
         var purchase by remember(dialogSessionKey) { mutableStateOf(editingPersonalItem?.purchase ?: "") }
@@ -1436,6 +1735,8 @@ fun ChecklistScreen(
                     ImageMetadataFormFields(
                         name = title,
                         onNameChange = { title = it },
+                        sharedName = sharedName,
+                        onSharedNameChange = { sharedName = it },
                         partyName = partyName,
                         onPartyNameChange = { partyName = it },
                         price = price,
@@ -1469,6 +1770,7 @@ fun ChecklistScreen(
                         piecesLeftHistory = piecesLeftHistory,
                         onPiecesLeftHistoryChange = { piecesLeftHistory = it },
                         nameTestTag = "checklist_item_title_input",
+                        sharedNameTestTag = "checklist_item_shared_name_input",
                         categoryTestTag = "checklist_item_category_input"
                     )
                 }
@@ -1476,7 +1778,9 @@ fun ChecklistScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val effectiveTitle = title.ifBlank { if (hasDraftPhotos) "Photo Note" else "" }
+                        val effectiveTitle = title.trim().ifBlank {
+                            if (hasDraftPhotos) "Photo Note" else sharedName.trim()
+                        }
                         if (effectiveTitle.isNotBlank()) {
                             val finalHistory = finalizePiecesLeftHistory(
                                 existingHistory = piecesLeftHistory,
@@ -1490,6 +1794,7 @@ fun ChecklistScreen(
                             viewModel.saveChecklistItem(
                                 id = editingPersonalItem?.id ?: "",
                                 title = effectiveTitle,
+                                sharedName = sharedName,
                                 quantity = qty,
                                 category = category,
                                 notes = notes,
@@ -1668,6 +1973,7 @@ fun ChecklistScreen(
 
     if (showAddSharedItemDialog) {
         val board = uiState.activeSharedBoard
+        val hideNameOnBoard = board?.hideItemName != false
         val dialogSessionKey = editingSharedItem?.id ?: "new_shared"
         var title by remember(dialogSessionKey) {
             mutableStateOf(editingSharedItem?.title ?: draftSharedPhotoTitle)
@@ -1676,6 +1982,9 @@ fun ChecklistScreen(
             if (editingSharedItem == null && title.isBlank() && draftSharedPhotoTitle.isNotBlank()) {
                 title = draftSharedPhotoTitle
             }
+        }
+        var sharedName by remember(dialogSessionKey) {
+            mutableStateOf(editingSharedItem?.sharedName ?: "")
         }
         var partyName by remember(dialogSessionKey) { mutableStateOf(editingSharedItem?.partyName ?: "") }
         var price by remember(dialogSessionKey) { mutableStateOf(editingSharedItem?.price ?: "") }
@@ -1745,6 +2054,10 @@ fun ChecklistScreen(
                     ImageMetadataFormFields(
                         name = title,
                         onNameChange = { title = it },
+                        showNameField = !hideNameOnBoard,
+                        sharedName = sharedName,
+                        onSharedNameChange = { sharedName = it },
+                        sharedNameLabel = if (hideNameOnBoard) "1. Shared Name" else "Shared Name (for Shared Board)",
                         partyName = partyName,
                         onPartyNameChange = { partyName = it },
                         price = price,
@@ -1778,6 +2091,7 @@ fun ChecklistScreen(
                         piecesLeftHistory = piecesLeftHistory,
                         onPiecesLeftHistoryChange = { piecesLeftHistory = it },
                         nameTestTag = "shared_item_title_input",
+                        sharedNameTestTag = "shared_item_shared_name_input",
                         categoryTestTag = "shared_item_category_input"
                     )
                 }
@@ -1785,8 +2099,19 @@ fun ChecklistScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val effectiveTitle = title.ifBlank { if (hasSharedDraftPhotos) "Photo Note" else "" }
-                        if (effectiveTitle.isNotBlank()) {
+                        val cleanSharedName = sharedName.trim()
+                        val canSave = if (hideNameOnBoard) {
+                            cleanSharedName.isNotBlank() || hasSharedDraftPhotos || editingSharedItem != null
+                        } else {
+                            title.isNotBlank() || cleanSharedName.isNotBlank() || hasSharedDraftPhotos
+                        }
+                        if (canSave) {
+                            val effectiveTitle = if (hideNameOnBoard) {
+                                editingSharedItem?.title?.takeIf { it.isNotBlank() }
+                                    ?: if (hasSharedDraftPhotos) "Photo Note" else cleanSharedName.ifBlank { "Stock Item" }
+                            } else {
+                                title.trim().ifBlank { if (hasSharedDraftPhotos) "Photo Note" else cleanSharedName }
+                            }
                             val finalHistory = finalizePiecesLeftHistory(
                                 existingHistory = piecesLeftHistory,
                                 legacyPiecesLeft = "",
@@ -1799,6 +2124,7 @@ fun ChecklistScreen(
                             viewModel.saveSharedItem(
                                 id = editingSharedItem?.id ?: "",
                                 title = effectiveTitle,
+                                sharedName = sharedName,
                                 quantity = qty,
                                 category = category,
                                 notes = notes,
@@ -1895,7 +2221,8 @@ fun ChecklistScreen(
                     preselectedCategory = latest.category
                     previewPersonalPhotoItem = null
                     showAddPersonalItemDialog = true
-                }
+                },
+                sharedName = latest.sharedName
             )
         } else {
             previewPersonalPhotoItem = null
@@ -1911,8 +2238,11 @@ fun ChecklistScreen(
                 latest.piecesLeft,
                 latest.piecesLeftDate
             )
+            val hideNameOnBoard = uiState.activeSharedBoard?.hideItemName != false
             ChecklistPhotoNotePreviewDialog(
-                title = latest.title,
+                title = latest.displayTitle(hideNameOnBoard),
+                sharedName = latest.sharedName,
+                showNameField = !hideNameOnBoard,
                 quantity = latest.quantity,
                 notes = latest.notes,
                 isSelected = latest.isChecked,
@@ -2069,6 +2399,9 @@ fun ChecklistScreen(
             onTogglePublicEditable = { enabled ->
                 viewModel.toggleSharedBoardPublicEditable(currentBoard.shareCode, enabled)
             },
+            onToggleHideItemName = { enabled ->
+                viewModel.toggleSharedBoardHideItemName(currentBoard.shareCode, enabled)
+            },
             onSetAsPublicDefault = {
                 viewModel.setBoardAsPublicDefault(currentBoard)
             },
@@ -2107,6 +2440,7 @@ fun ChecklistScreen(
                 viewModel.saveMultipleChecklistPhotos(
                     photosBase64 = draftMultiPersonalPhotos.map { it.base64 },
                     baseTitle = meta.name,
+                    sharedName = meta.sharedName,
                     quantity = meta.quantity,
                     category = meta.category,
                     notes = meta.notes,
@@ -2146,6 +2480,7 @@ fun ChecklistScreen(
             onEditCategory = { oldCat, newCat -> viewModel.renameSharedCategory(oldCat, newCat) },
             initialCategory = sharedCats.firstOrNull() ?: "Supplies",
             showQuantityField = true,
+            showNameField = (board?.hideItemName == false),
             onAddMoreClick = {
                 pickForSharedBoard = true
                 showSmartPhotoSourceDialog = true
@@ -2162,6 +2497,7 @@ fun ChecklistScreen(
                 viewModel.saveMultipleSharedPhotos(
                     photosBase64 = draftMultiSharedPhotos.map { it.base64 },
                     baseTitle = meta.name,
+                    sharedName = meta.sharedName,
                     quantity = meta.quantity,
                     category = meta.category,
                     notes = meta.notes,
@@ -2234,7 +2570,7 @@ fun ChecklistScreen(
             isLoadingLibrary = uiState.isLoadingLibrary,
             sortOrder = uiState.librarySortOrder,
             onSortOrderChange = { viewModel.setLibrarySortOrder(it) },
-            onRefreshLibrary = { viewModel.loadAllBoardsForPhotoLibrary(force = true) },
+            onRefreshLibrary = { viewModel.refreshCloudData(includeLibrary = true) },
             onCopyPhotosToBoard = { picked, boardKey, overrideCategory, customNotes ->
                 viewModel.copyLibraryPhotosToTarget(
                     entries = picked,
@@ -2288,11 +2624,13 @@ fun ChecklistScreen(
     }
 
     reorderSharedCategoryTarget?.let { targetCategory ->
+        val hideNameOnBoard = uiState.activeSharedBoard?.hideItemName != false
         val itemsForCategory = CategorySortHelper.sortSharedChecklistItems(
             items = uiState.activeSharedItems.filter {
                 it.category.equals(targetCategory, ignoreCase = true)
             },
-            sortOption = uiState.sharedItemSortOption
+            sortOption = uiState.sharedItemSortOption,
+            hideItemName = hideNameOnBoard
         )
         val entries = itemsForCategory.map { item ->
             val sub = listOfNotNull(
@@ -2303,7 +2641,7 @@ fun ChecklistScreen(
             ).joinToString(" • ")
             ReorderableChecklistEntry(
                 id = item.id,
-                title = item.title,
+                title = item.displayTitle(hideNameOnBoard),
                 subtitle = sub,
                 imageBase64 = item.imageBase64,
                 price = item.price,
@@ -2324,6 +2662,168 @@ fun ChecklistScreen(
                 },
                 onDismiss = { reorderSharedCategoryTarget = null }
             )
+        }
+    }
+
+    showBulkMoveCategoryForShared?.let { forShared ->
+        val selectedIds = if (forShared) effectiveSharedSelectedIds.toList() else effectivePersonalSelectedIds.toList()
+        val categories = if (forShared) viewModel.visibleSharedCategories() else sortedCategories
+        val usedCheckedSelection = if (forShared) !isSharedMultiSelectMode else !isPersonalMultiSelectMode
+        var chosenCategory by remember(forShared, categories) {
+            mutableStateOf(categories.firstOrNull().orEmpty())
+        }
+        var newCategoryInput by remember(forShared) { mutableStateOf("") }
+        var unmarkAfterMove by remember(forShared, usedCheckedSelection) { mutableStateOf(usedCheckedSelection) }
+
+        if (selectedIds.isNotEmpty()) {
+            val resolvedTarget = newCategoryInput.trim().ifEmpty { chosenCategory.trim() }
+            AlertDialog(
+                onDismissRequest = { showBulkMoveCategoryForShared = null },
+                title = {
+                    Text(
+                        text = "Change Category (${selectedIds.size} photo${if (selectedIds.size == 1) "" else "s"})",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Pick an existing category or type a new one:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (categories.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(190.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                categories.forEach { cat ->
+                                    val isChosen = newCategoryInput.isBlank() &&
+                                        chosenCategory.equals(cat, ignoreCase = true)
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isChosen) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isChosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                chosenCategory = cat
+                                                newCategoryInput = ""
+                                            }
+                                            .testTag("bulk_move_target_$cat")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = cat,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = if (isChosen) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (isChosen) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (isChosen) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = newCategoryInput,
+                            onValueChange = { newCategoryInput = it },
+                            label = { Text("Or create new category") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("bulk_move_new_category_input")
+                        )
+                        if (usedCheckedSelection) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { unmarkAfterMove = !unmarkAfterMove }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = unmarkAfterMove,
+                                    onCheckedChange = { unmarkAfterMove = it }
+                                )
+                                Text(
+                                    text = "Unmark photos after moving",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (resolvedTarget.isNotEmpty()) {
+                                if (forShared) {
+                                    viewModel.moveSharedItemsCategory(
+                                        itemIds = selectedIds,
+                                        targetCategory = resolvedTarget,
+                                        unmarkAfterMove = unmarkAfterMove
+                                    )
+                                    isSharedMultiSelectMode = false
+                                    multiSelectedSharedIds = emptySet()
+                                } else {
+                                    viewModel.moveChecklistItemsCategory(
+                                        itemIds = selectedIds,
+                                        targetCategory = resolvedTarget,
+                                        unmarkAfterMove = unmarkAfterMove
+                                    )
+                                    isPersonalMultiSelectMode = false
+                                    multiSelectedPersonalIds = emptySet()
+                                }
+                                showBulkMoveCategoryForShared = null
+                            }
+                        },
+                        enabled = resolvedTarget.isNotEmpty(),
+                        modifier = Modifier.testTag("confirm_bulk_move_category_button")
+                    ) {
+                        Text("Move (${selectedIds.size})")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showBulkMoveCategoryForShared = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        } else {
+            showBulkMoveCategoryForShared = null
         }
     }
 }

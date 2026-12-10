@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.SwapVert
@@ -201,12 +202,12 @@ fun BillsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var selectedCategory by remember { mutableStateOf("All") }
-    var selectedParty by remember { mutableStateOf("All") }
+    var selectedCategory by rememberSaveable { mutableStateOf("All") }
+    var selectedParty by rememberSaveable { mutableStateOf("All") }
     var showPartyFilterMenu by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var isGroupedByCategory by remember { mutableStateOf(false) }
-    var isClubbedByParty by remember { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var isGroupedByCategory by rememberSaveable { mutableStateOf(false) }
+    var isClubbedByParty by rememberSaveable { mutableStateOf(false) }
     var collapsedCategoryKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var collapsedPartyKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showManageCategoriesDialog by remember { mutableStateOf(false) }
@@ -217,24 +218,24 @@ fun BillsScreen(
     var renamePartyTarget by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var isPreparingPhotos by remember { mutableStateOf(false) }
 
-    var showAddEditDialog by remember { mutableStateOf(false) }
-    var draftInitialCategory by remember { mutableStateOf("Suits") }
-    var draftInitialParty by remember { mutableStateOf("") }
-    var editingBill by remember { mutableStateOf<ShopBill?>(null) }
+    var showAddEditDialog by rememberSaveable { mutableStateOf(false) }
+    var draftInitialCategory by rememberSaveable { mutableStateOf("Suits") }
+    var draftInitialParty by rememberSaveable { mutableStateOf("") }
+    var editingBillId by rememberSaveable { mutableStateOf<String?>(null) }
     var draftBillImageBase64 by remember { mutableStateOf("") }
     var draftBillArticles by remember { mutableStateOf<List<DraftBillArticle>>(emptyList()) }
 
-    var viewingBillId by remember { mutableStateOf<String?>(null) }
+    var viewingBillId by rememberSaveable { mutableStateOf<String?>(null) }
     var viewingArticlePair by remember { mutableStateOf<Pair<String, BillArticlePhoto>?>(null) }
     var deletingBillTarget by remember { mutableStateOf<ShopBill?>(null) }
     var reorderArticlesBillTarget by remember { mutableStateOf<ShopBill?>(null) }
     var zoomRequest by remember { mutableStateOf<ZoomPhotoRequest?>(null) }
 
-    var pendingExistingBillForArticles by remember { mutableStateOf<ShopBill?>(null) }
+    var pendingExistingBillId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExistingBillArticleDrafts by remember { mutableStateOf<List<DraftMultiPhoto>>(emptyList()) }
 
     var showSmartPhotoSourceDialog by remember { mutableStateOf(false) }
-    var pickTarget by remember { mutableStateOf(BillPickTarget.DRAFT_BILL_PHOTO) }
+    var pickTarget by rememberSaveable { mutableStateOf(BillPickTarget.DRAFT_BILL_PHOTO) }
     var albumRefreshKey by remember { mutableIntStateOf(0) }
 
     var editorBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -243,12 +244,17 @@ fun BillsScreen(
     var editorTargetBill by remember { mutableStateOf<ShopBill?>(null) }
     var editorTargetArticle by remember { mutableStateOf<BillArticlePhoto?>(null) }
     var editorTargetArticlePhotoIndex by remember { mutableIntStateOf(0) }
-    var appendingToArticlePair by remember { mutableStateOf<Pair<String, BillArticlePhoto>?>(null) }
+    var appendingBillId by rememberSaveable { mutableStateOf<String?>(null) }
+    var appendingArticleId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val activeSharedBundle = uiState.activeSharedBillBundle
     val isViewingShared = activeSharedBundle != null
     val activeBills = activeSharedBundle?.bills ?: uiState.bills
     val activeArticlesByBillId = activeSharedBundle?.articlesByBillId ?: uiState.billArticlesByBillId
+    val editingBill = editingBillId?.let { id -> uiState.bills.firstOrNull { it.id == id } }
+    val pendingExistingBillForArticles = pendingExistingBillId?.let { id ->
+        activeBills.firstOrNull { it.id == id } ?: uiState.bills.firstOrNull { it.id == id }
+    }
 
     val availableCategories = remember(
         activeSharedBundle,
@@ -443,16 +449,19 @@ fun BillsScreen(
                 pendingExistingBillArticleDrafts = pendingExistingBillArticleDrafts + multi
             }
             BillPickTarget.APPEND_TO_ARTICLE -> {
-                val target = appendingToArticlePair
-                if (target != null) {
-                    val (billId, baseArt) = target
-                    val latestArt = activeArticlesByBillId[billId]?.firstOrNull { it.id == baseArt.id } ?: baseArt
-                    val merged = latestArt.allImagesBase64() + items.map { it.second }
-                    val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(merged)
-                    val updated = latestArt.copy(imageBase64 = primaryImg, extraImagesBase64 = extraImgs)
-                    viewModel.upsertBillArticle(billId, updated)
-                    viewingArticlePair = billId to updated
-                    appendingToArticlePair = null
+                val targetBillId = appendingBillId
+                val targetArtId = appendingArticleId
+                if (targetBillId != null && targetArtId != null) {
+                    val latestArt = activeArticlesByBillId[targetBillId]?.firstOrNull { it.id == targetArtId }
+                    if (latestArt != null) {
+                        val merged = latestArt.allImagesBase64() + items.map { it.second }
+                        val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(merged)
+                        val updated = latestArt.copy(imageBase64 = primaryImg, extraImagesBase64 = extraImgs)
+                        viewModel.upsertBillArticle(targetBillId, updated)
+                        viewingArticlePair = targetBillId to updated
+                    }
+                    appendingBillId = null
+                    appendingArticleId = null
                 }
             }
         }
@@ -464,20 +473,31 @@ fun BillsScreen(
             isPreparingPhotos = true
             val encoded = withContext(Dispatchers.IO) {
                 uris.mapNotNull { uri ->
-                    val isBillScan = pickTarget == BillPickTarget.DRAFT_BILL_PHOTO
-                    val maxDim = if (isBillScan) 1440 else 800
-                    val width = if (isBillScan) 960 else 560
-                    val quality = if (isBillScan) 80 else 70
-                    val bmp = ImageUtils.decodeBitmapFromUri(context, uri, maxDimension = maxDim)
-                    bmp?.let {
-                        val b64 = ImageUtils.encodeToBase64(it, maxWidth = width, quality = quality)
-                        if (!it.isRecycled) it.recycle()
-                        val name = DeviceAlbumBrowser.queryDisplayName(context, uri)
-                        if (b64.isNotBlank()) name to b64 else null
+                    try {
+                        val isBillScan = pickTarget == BillPickTarget.DRAFT_BILL_PHOTO
+                        val maxDim = if (isBillScan) 1440 else 800
+                        val width = if (isBillScan) 960 else 560
+                        val quality = if (isBillScan) 80 else 70
+                        val bmp = ImageUtils.decodeBitmapFromUri(context, uri, maxDimension = maxDim)
+                        bmp?.let {
+                            val b64 = ImageUtils.encodeToBase64(it, maxWidth = width, quality = quality)
+                            if (!it.isRecycled) it.recycle()
+                            val name = DeviceAlbumBrowser.queryDisplayName(context, uri)
+                            if (b64.isNotBlank()) name to b64 else null
+                        }
+                    } catch (_: Throwable) {
+                        null
                     }
                 }
             }
             isPreparingPhotos = false
+            if (encoded.isNotEmpty() && encoded.size < uris.size) {
+                Toast.makeText(
+                    context,
+                    "Loaded ${encoded.size} of ${uris.size} selected photo(s)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
             applyPickedEncoded(encoded)
         }
     }
@@ -543,7 +563,7 @@ fun BillsScreen(
     }
 
     fun openAddBillDialog(initialCat: String? = null, initialParty: String? = null) {
-        editingBill = null
+        editingBillId = null
         draftBillImageBase64 = ""
         draftBillArticles = emptyList()
         draftInitialCategory = initialCat?.takeIf { it.isNotBlank() }
@@ -616,7 +636,7 @@ fun BillsScreen(
                 )
             },
             onEditBill = {
-                editingBill = bill
+                editingBillId = bill.id
                 draftBillImageBase64 = bill.billImageBase64
                 draftBillArticles = emptyList()
                 draftInitialParty = bill.partyName
@@ -624,7 +644,7 @@ fun BillsScreen(
             },
             onDeleteBill = { deletingBillTarget = bill },
             onAddArticles = {
-                pendingExistingBillForArticles = bill
+                pendingExistingBillId = bill.id
                 launchPhotoPickerFor(BillPickTarget.EXISTING_BILL_ARTICLES)
             },
             onReorderArticles = {
@@ -705,6 +725,21 @@ fun BillsScreen(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                viewModel.openSharedBillLink(
+                                    activeSharedBundle.link.shareCode,
+                                    forceRefresh = true
+                                )
+                            },
+                            enabled = !uiState.isLoadingSharedBills,
+                            modifier = Modifier.testTag("refresh_shared_bills_viewer_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = "Refresh shared bills"
                             )
                         }
                     }
@@ -1381,13 +1416,13 @@ fun BillsScreen(
                     newArticles = mappedArticles
                 )
                 showAddEditDialog = false
-                editingBill = null
+                editingBillId = null
                 draftBillImageBase64 = ""
                 draftBillArticles = emptyList()
             },
             onDismiss = {
                 showAddEditDialog = false
-                editingBill = null
+                editingBillId = null
                 draftBillImageBase64 = ""
                 draftBillArticles = emptyList()
             }
@@ -1411,7 +1446,7 @@ fun BillsScreen(
                 }),
                 onEditBill = {
                     viewingBillId = null
-                    editingBill = latestBill
+                    editingBillId = latestBill.id
                     draftBillImageBase64 = latestBill.billImageBase64
                     draftBillArticles = emptyList()
                     draftInitialParty = latestBill.partyName
@@ -1452,7 +1487,7 @@ fun BillsScreen(
                     editorBitmap = bmp
                 },
                 onAddArticlesClick = {
-                    pendingExistingBillForArticles = latestBill
+                    pendingExistingBillId = latestBill.id
                     launchPhotoPickerFor(BillPickTarget.EXISTING_BILL_ARTICLES)
                 },
                 onReorderArticlesClick = {
@@ -1533,7 +1568,8 @@ fun BillsScreen(
                 editorBitmap = bmp
             },
             onAddMorePhotos = {
-                appendingToArticlePair = billId to latestArticle
+                appendingBillId = billId
+                appendingArticleId = latestArticle.id
                 launchPhotoPickerFor(BillPickTarget.APPEND_TO_ARTICLE)
             },
             onSaveUpdated = { updated ->
@@ -1666,11 +1702,11 @@ fun BillsScreen(
                 }
                 viewModel.addArticlesToBill(targetBill.id, items)
                 pendingExistingBillArticleDrafts = emptyList()
-                pendingExistingBillForArticles = null
+                pendingExistingBillId = null
             },
             onDismiss = {
                 pendingExistingBillArticleDrafts = emptyList()
-                pendingExistingBillForArticles = null
+                pendingExistingBillId = null
             }
         )
     }
@@ -1800,7 +1836,8 @@ fun BillsScreen(
             },
             onDismiss = {
                 showSmartPhotoSourceDialog = false
-                appendingToArticlePair = null
+                appendingBillId = null
+                appendingArticleId = null
             }
         )
     }

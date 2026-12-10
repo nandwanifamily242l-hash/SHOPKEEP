@@ -15,13 +15,13 @@ import com.example.data.model.SharedBillLink
 import com.example.data.model.SharedChecklist
 import com.example.data.model.SharedChecklistItem
 import com.example.data.model.resolvePiecesLeftHistory
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
 
 data class HtmlChecklistItem(
     val title: String,
+    val sharedName: String = "",
+    val hideNameInExport: Boolean = false,
     val quantity: String = "",
     val notes: String = "",
     val isChecked: Boolean = false,
@@ -475,8 +475,10 @@ object ShareUtils {
                             lbTitle.textContent = titleEl ? titleEl.textContent : "Photo Note";
                             if (lbFields) {
                               lbFields.innerHTML = "";
+                              const hideName = card.dataset.hideName === "1";
                               const pairs = [
-                                ["1. Name", card.dataset.name || ""],
+                                ...(hideName ? [] : [["1. Name", card.dataset.name || ""]]),
+                                ["Shared Name", card.dataset.sharedName || ""],
                                 ["2. Party Name", card.dataset.party || ""],
                                 ["3. Price", card.dataset.price || ""],
                                 ["Quantity", card.dataset.quantity || ""],
@@ -582,9 +584,7 @@ object ShareUtils {
             if (raw.startsWith("data:")) raw else "data:image/jpeg;base64,$raw"
         }
         val dataSrc = allDataSrcs.firstOrNull().orEmpty()
-        val photosJson = JSONArray().apply {
-            allDataSrcs.forEach { put(it) }
-        }.toString()
+        val photosJson = allDataSrcs.joinToString(prefix = "[", postfix = "]") { "\"${escapeJson(it)}\"" }
         val resolvedProfit = com.example.data.model.resolveDisplayProfitPercentage("", item.price, item.purchase)
         val subParts = mutableListOf<String>()
         if (item.price.isNotBlank()) subParts.add("Price: ${item.price.trim()}")
@@ -599,20 +599,13 @@ object ShareUtils {
             legacyPiecesLeft = item.piecesLeft,
             legacyPiecesLeftDate = item.piecesLeftDate
         )
-        val historyJson = JSONArray().apply {
-            resolvedHistory.forEach { entry ->
-                put(
-                    JSONObject().apply {
-                        put("id", entry.id)
-                        put("date", entry.date)
-                        put("piecesLeft", entry.piecesLeft)
-                        put("recordedAt", entry.recordedAt)
-                    }
-                )
-            }
-        }.toString()
+        val historyJson = resolvedHistory.joinToString(prefix = "[", postfix = "]") { entry ->
+            "{\"id\":\"${escapeJson(entry.id)}\",\"date\":\"${escapeJson(entry.date)}\",\"piecesLeft\":\"${escapeJson(entry.piecesLeft)}\",\"recordedAt\":${entry.recordedAt}}"
+        }
         sb.append("<div class=\"photo-card${if (checked) " checked" else ""}\"")
         sb.append(" data-name=\"${escapeHtml(item.title.ifBlank { "Photo Note" })}\"")
+        sb.append(" data-shared-name=\"${escapeHtml(item.sharedName.trim())}\"")
+        sb.append(" data-hide-name=\"${if (item.hideNameInExport) "1" else "0"}\"")
         sb.append(" data-party=\"${escapeHtml(item.partyName.trim())}\"")
         sb.append(" data-price=\"${escapeHtml(item.price.trim())}\"")
         sb.append(" data-quantity=\"${escapeHtml(item.quantity.trim())}\"")
@@ -626,7 +619,7 @@ object ShareUtils {
         sb.append(" data-pieces-history=\"${escapeHtml(historyJson)}\"")
         sb.append(" data-photos=\"${escapeHtml(photosJson)}\">")
         sb.append("<div class=\"photo-wrap\">")
-        sb.append("<img src=\"${escapeHtml(dataSrc)}\" alt=\"${escapeHtml(item.title)}\" loading=\"lazy\" />")
+        sb.append("<img src=\"${escapeHtml(dataSrc)}\" alt=\"${escapeHtml(item.title.ifBlank { "Photo Note" })}\" loading=\"lazy\" />")
         sb.append("<button type=\"button\" class=\"mark-circle\" title=\"Mark or Unmark\">${if (checked) "✓" else ""}</button>")
         if (allDataSrcs.size > 1) {
             sb.append("<span class=\"photo-count-pill\">${allDataSrcs.size} photos</span>")
@@ -694,4 +687,26 @@ object ShareUtils {
         .replace("<", "&lt;")
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
+
+    private fun escapeJson(text: String): String = buildString(text.length + 8) {
+        for (ch in text) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                else -> {
+                    if (ch.code < 0x20) {
+                        append("\\u")
+                        append(ch.code.toString(16).padStart(4, '0'))
+                    } else {
+                        append(ch)
+                    }
+                }
+            }
+        }
+    }
 }

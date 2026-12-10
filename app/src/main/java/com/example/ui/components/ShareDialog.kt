@@ -50,6 +50,7 @@ fun ShareLinkReadyDialog(
     board: SharedChecklist,
     items: List<SharedChecklistItem>,
     onTogglePublicEditable: (Boolean) -> Unit = {},
+    onToggleHideItemName: ((Boolean) -> Unit)? = null,
     onSetAsPublicDefault: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -193,6 +194,44 @@ fun ShareLinkReadyDialog(
                             onCheckedChange = onTogglePublicEditable,
                             modifier = Modifier.testTag("toggle_public_editable_switch")
                         )
+                    }
+                }
+
+                if (onToggleHideItemName != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Hide \"1. Name\" in Shared Board",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (board.hideItemName) {
+                                        "Private \"1. Name\" is hidden — Shared Board & Web Link show Shared Name only"
+                                    } else {
+                                        "Private \"1. Name\" is visible on Shared Board & Web Link"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = board.hideItemName,
+                                onCheckedChange = onToggleHideItemName,
+                                modifier = Modifier.testTag("toggle_hide_item_name_switch")
+                            )
+                        }
                     }
                 }
 

@@ -74,7 +74,7 @@ object ImageUtils {
             } else {
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -86,11 +86,15 @@ object ImageUtils {
                 BitmapFactory.decodeStream(it, null, boundsOpts)
             }
             var sampleSize = 1
-            while (
-                boundsOpts.outWidth / sampleSize > maxDimension ||
-                boundsOpts.outHeight / sampleSize > maxDimension
-            ) {
-                sampleSize *= 2
+            if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+                while (
+                    boundsOpts.outWidth / sampleSize > maxDimension ||
+                    boundsOpts.outHeight / sampleSize > maxDimension
+                ) {
+                    sampleSize *= 2
+                }
+            } else {
+                sampleSize = 2
             }
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             val raw = context.contentResolver.openInputStream(uri)?.use {
@@ -100,11 +104,15 @@ object ImageUtils {
             val rotation = readExifRotation(context, uri)
             if (rotation != 0f) {
                 val m = Matrix().apply { postRotate(rotation) }
-                Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+                val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+                if (rotated !== raw && !raw.isRecycled) {
+                    raw.recycle()
+                }
+                rotated
             } else {
                 raw
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -259,9 +267,10 @@ object ImageUtils {
 
     fun encodeToBase64(
         bitmap: Bitmap,
-        maxWidth: Int = 960,
-        quality: Int = 78,
-        maxRawBytes: Int = 450_000
+        maxWidth: Int = 800,
+        quality: Int = 70,
+        maxRawBytes: Int = 150_000,
+        minQuality: Int = 25
     ): String {
         val scaled = if (bitmap.width > maxWidth || bitmap.height > maxWidth) {
             val scale = maxWidth.toFloat() / maxOf(bitmap.width, bitmap.height).toFloat()
@@ -274,13 +283,14 @@ object ImageUtils {
         } else {
             bitmap
         }
-        var currentQuality = quality
+        var currentQuality = quality.coerceAtLeast(minQuality)
         val out = ByteArrayOutputStream()
-        do {
+        while (true) {
             out.reset()
             scaled.compress(Bitmap.CompressFormat.JPEG, currentQuality, out)
-            currentQuality -= 10
-        } while (out.size() > maxRawBytes && currentQuality >= 25)
+            if (out.size() <= maxRawBytes || currentQuality <= minQuality) break
+            currentQuality = (currentQuality - 10).coerceAtLeast(minQuality)
+        }
         if (scaled !== bitmap && !scaled.isRecycled) {
             scaled.recycle()
         }
@@ -294,37 +304,81 @@ object ImageUtils {
 
     fun fitPhotosForFirestoreBudget(
         photos: List<String>,
-        maxTotalBase64Chars: Int = 720_000
+        maxTotalBase64Chars: Int = 650_000
     ): List<String> {
         val clean = photos.map { it.trim() }.filter { it.isNotBlank() }
         if (clean.isEmpty()) return emptyList()
         if (clean.sumOf { it.length } <= maxTotalBase64Chars) return clean
 
-        val perPhotoRawBytes = (((maxTotalBase64Chars.toDouble() * 0.72) / clean.size).toInt())
-            .coerceAtLeast(14_000)
-        val targetWidth = when {
-            clean.size <= 3 -> 640
-            clean.size <= 6 -> 520
-            else -> 420
-        }
-        return clean.map { b64 ->
-            if (b64.length * 3 / 4 <= perPhotoRawBytes) {
-                b64
-            } else {
-                val decoded = decodeBitmapFromBase64(b64, maxDimension = targetWidth)
-                if (decoded != null) {
-                    val reencoded = encodeToBase64(
-                        bitmap = decoded,
-                        maxWidth = targetWidth,
-                        quality = 68,
-                        maxRawBytes = perPhotoRawBytes
-                    )
-                    if (!decoded.isRecycled) decoded.recycle()
-                    reencoded.ifBlank { b64 }
-                } else {
+        fun compressPass(
+            inputs: List<String>,
+            targetWidth: Int,
+            startQuality: Int,
+            minQuality: Int,
+            perPhotoRawBytes: Int
+        ): List<String> {
+            return inputs.map { b64 ->
+                if (b64.length * 3 / 4 <= perPhotoRawBytes) {
                     b64
+                } else {
+                    val decoded = decodeBitmapFromBase64(b64, maxDimension = targetWidth)
+                    if (decoded != null) {
+                        val reencoded = encodeToBase64(
+                            bitmap = decoded,
+                            maxWidth = targetWidth,
+                            quality = startQuality,
+                            maxRawBytes = perPhotoRawBytes,
+                            minQuality = minQuality
+                        )
+                        if (!decoded.isRecycled) decoded.recycle()
+                        reencoded.ifBlank { b64 }
+                    } else {
+                        b64
+                    }
                 }
             }
+        }
+
+        val perPhotoRawBytes = ((maxTotalBase64Chars.toDouble() * 0.72) / clean.size)
+            .toInt()
+            .coerceAtLeast(3_500)
+        val targetWidth = when {
+            clean.size <= 2 -> 640
+            clean.size <= 5 -> 500
+            clean.size <= 12 -> 380
+            else -> 260
+        }
+        val minQ = if (perPhotoRawBytes < 14_000) 15 else 25
+        val pass1 = compressPass(
+            inputs = clean,
+            targetWidth = targetWidth,
+            startQuality = 68,
+            minQuality = minQ,
+            perPhotoRawBytes = perPhotoRawBytes
+        )
+        if (pass1.sumOf { it.length } <= maxTotalBase64Chars) return pass1
+
+        val strictRawBytes = ((maxTotalBase64Chars.toDouble() * 0.65) / clean.size)
+            .toInt()
+            .coerceAtLeast(2_500)
+        return compressPass(
+            inputs = pass1,
+            targetWidth = minOf(targetWidth, 200),
+            startQuality = 45,
+            minQuality = 12,
+            perPhotoRawBytes = strictRawBytes
+        )
+    }
+
+    fun splitIntoBudgetedGroups(
+        photos: List<String>,
+        maxPhotosPerGroup: Int = 10,
+        maxTotalBase64Chars: Int = 620_000
+    ): List<List<String>> {
+        val clean = photos.map { it.trim() }.filter { it.isNotBlank() }
+        if (clean.isEmpty()) return emptyList()
+        return clean.chunked(maxPhotosPerGroup.coerceAtLeast(1)).map { group ->
+            fitPhotosForFirestoreBudget(group, maxTotalBase64Chars = maxTotalBase64Chars)
         }
     }
 

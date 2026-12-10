@@ -175,11 +175,12 @@ object CategorySortHelper {
 
     fun sortSharedChecklistItems(
         items: List<SharedChecklistItem>,
-        sortOption: ChecklistItemSortOption
+        sortOption: ChecklistItemSortOption,
+        hideItemName: Boolean = false
     ): List<SharedChecklistItem> = sortItemsByOption(
         items = items,
         sortOption = sortOption,
-        titleOf = { it.title },
+        titleOf = { it.displayTitle(hideItemName) },
         priceOf = { it.price },
         orderIndexOf = { it.orderIndex },
         createdAtOf = { it.createdAt }

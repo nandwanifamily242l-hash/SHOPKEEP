@@ -27,14 +27,21 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.PersistentCacheSettings
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
@@ -42,8 +49,62 @@ private const val REPO_TAG = "ShopKeepRepo"
 
 class TaskRepository(
     private val firestore: FirebaseFirestore,
-    private val auth: FirebaseAuth = FirebaseAuth.getInstance()
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
+    private val appContext: Context? = null
 ) {
+
+    private val localPhotosRefreshTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    private val localChecklistRefreshTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    private val localSharedItemsRefreshTrigger = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    private val localBillsRefreshTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+
+    private fun isQuotaOrOfflineError(t: Throwable?): Boolean {
+        var cur = t
+        while (cur != null && cur !is CancellationException) {
+            if (cur is FirebaseFirestoreException) {
+                if (cur.code == FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED ||
+                    cur.code == FirebaseFirestoreException.Code.UNAVAILABLE
+                ) {
+                    return true
+                }
+            }
+            val msg = cur.message.orEmpty()
+            if (msg.contains("quota", ignoreCase = true) ||
+                msg.contains("resource_exhausted", ignoreCase = true)
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
+    private fun cachePrefs() =
+        appContext?.getSharedPreferences("shopkeep_query_watermarks", Context.MODE_PRIVATE)
+
+    private fun getWatermark(uid: String, key: String): Long =
+        cachePrefs()?.getLong("${uid}_$key", 0L) ?: 0L
+
+    private fun setWatermark(uid: String, key: String, value: Long) {
+        cachePrefs()?.edit()?.putLong("${uid}_$key", value)?.apply()
+    }
+
+    private fun getKnownEmptyFlag(uid: String, key: String): Boolean =
+        cachePrefs()?.getBoolean("${uid}_${key}_empty", false) ?: false
+
+    private fun setKnownEmptyFlag(uid: String, key: String, empty: Boolean) {
+        cachePrefs()?.edit()?.putBoolean("${uid}_${key}_empty", empty)?.apply()
+    }
+
+    private suspend fun Query.getPreferringNonEmptyCache(): QuerySnapshot {
+        if (appContext != null) {
+            val cached = runCatching { get(Source.CACHE).await() }.getOrNull()
+            if (cached != null && !cached.isEmpty) {
+                return cached
+            }
+        }
+        return get(Source.DEFAULT).await()
+    }
 
     private inline fun <reified T : Any> DocumentSnapshot.toObjectSafe(): T? =
         runCatching { toObject(T::class.java) }
@@ -54,12 +115,26 @@ class TaskRepository(
 
     companion object {
         const val PUBLIC_DEFAULT_BOARD_ID = "PUBLIC_DEFAULT"
+        private const val FIRESTORE_CACHE_SIZE_BYTES = 512L * 1024L * 1024L
 
         fun create(context: Context): TaskRepository {
-            val databaseId = context.getString(R.string.firestore_database_id)
+            val appCtx = context.applicationContext
+            val databaseId = appCtx.getString(R.string.firestore_database_id)
+            val db = FirebaseFirestore.getInstance(databaseId)
+            runCatching {
+                val settings = FirebaseFirestoreSettings.Builder(db.firestoreSettings)
+                    .setLocalCacheSettings(
+                        PersistentCacheSettings.newBuilder()
+                            .setSizeBytes(FIRESTORE_CACHE_SIZE_BYTES)
+                            .build()
+                    )
+                    .build()
+                db.firestoreSettings = settings
+            }
             return TaskRepository(
-                firestore = FirebaseFirestore.getInstance(databaseId),
-                auth = FirebaseAuth.getInstance()
+                firestore = db,
+                auth = FirebaseAuth.getInstance(),
+                appContext = appCtx
             )
         }
     }
@@ -82,15 +157,21 @@ class TaskRepository(
 
     suspend fun syncUserProfile(): Result<Unit> = runCatching {
         val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
+        val now = System.currentTimeMillis()
+        val lastSynced = getWatermark(user.uid, "profile_synced_at")
+        if (appContext != null && lastSynced > 0L && (now - lastSynced) < 12L * 60L * 60L * 1000L) {
+            return@runCatching
+        }
         userDoc(user.uid).set(
             mapOf(
                 "uid" to user.uid,
                 "displayName" to (user.displayName ?: "Shop Owner"),
                 "email" to (user.email ?: ""),
-                "updatedAt" to System.currentTimeMillis()
+                "updatedAt" to now
             ),
             SetOptions.merge()
         ).await()
+        setWatermark(user.uid, "profile_synced_at", now)
     }
 
     // --- TASKS ---
@@ -275,98 +356,236 @@ class TaskRepository(
             close(IllegalStateException("Unauthenticated"))
             return@callbackFlow
         }
+        if (appContext == null) {
+            val listener = photosCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        close(error)
+                        return@addSnapshotListener
+                    }
+                    val list = snapshot?.documents?.mapNotNull { doc ->
+                        doc.toObjectSafe<AreaPhoto>()?.copy(id = doc.id)
+                    } ?: emptyList()
+                    trySend(list)
+                }
+            awaitClose { listener.remove() }
+            return@callbackFlow
+        }
+
+        val currentMap = LinkedHashMap<String, AreaPhoto>()
+        val cacheSnap = runCatching {
+            photosCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .get(Source.CACHE)
+                .await()
+        }.getOrNull()
+        cacheSnap?.documents?.forEach { doc ->
+            doc.toObjectSafe<AreaPhoto>()?.copy(id = doc.id)?.let { item ->
+                currentMap[doc.id] = item
+            }
+        }
+
+        var watermark = getWatermark(uid, "photos_watermark")
+        if (watermark <= 0L) {
+            if (currentMap.isNotEmpty()) {
+                watermark = currentMap.values.maxOf { maxOf(it.updatedAt, it.createdAt) }.coerceAtLeast(1L)
+                setWatermark(uid, "photos_watermark", watermark)
+            } else {
+                val initialSnap = runCatching {
+                    photosCol(uid)
+                        .orderBy("createdAt", Query.Direction.DESCENDING)
+                        .get(Source.DEFAULT)
+                        .await()
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    close(err)
+                }.getOrNull() ?: return@callbackFlow
+                initialSnap.documents.forEach { doc ->
+                    doc.toObjectSafe<AreaPhoto>()?.copy(id = doc.id)?.let { item ->
+                        currentMap[doc.id] = item
+                    }
+                }
+                watermark = (currentMap.values.maxOfOrNull { maxOf(it.updatedAt, it.createdAt) }
+                    ?: System.currentTimeMillis()).coerceAtLeast(1L)
+                setWatermark(uid, "photos_watermark", watermark)
+            }
+        }
+
+        trySend(currentMap.values.sortedByDescending { it.createdAt })
+
+        val refreshJob = launch {
+            localPhotosRefreshTrigger.collect {
+                val refreshedSnap = runCatching {
+                    photosCol(uid)
+                        .orderBy("createdAt", Query.Direction.DESCENDING)
+                        .get(Source.CACHE)
+                        .await()
+                }.getOrNull()
+                if (refreshedSnap != null) {
+                    currentMap.clear()
+                    refreshedSnap.documents.forEach { doc ->
+                        doc.toObjectSafe<AreaPhoto>()?.copy(id = doc.id)?.let { item ->
+                            currentMap[doc.id] = item
+                        }
+                    }
+                    trySend(currentMap.values.sortedByDescending { it.createdAt })
+                }
+            }
+        }
+
         val listener = photosCol(uid)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .whereGreaterThan("updatedAt", watermark)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    if (currentMap.isNotEmpty() && isQuotaOrOfflineError(error)) {
+                        Log.w(REPO_TAG, "Photos delta listener paused (${error.code}); keeping ${currentMap.size} cached photos")
+                        return@addSnapshotListener
+                    }
                     close(error)
                     return@addSnapshotListener
                 }
-                val list = snapshot?.documents?.mapNotNull { doc ->
-                    doc.toObjectSafe<AreaPhoto>()?.copy(id = doc.id)
-                } ?: emptyList()
-                trySend(list)
+                if (snapshot != null && !snapshot.isEmpty) {
+                    var maxSeen = watermark
+                    snapshot.documents.forEach { doc ->
+                        val item = doc.toObjectSafe<AreaPhoto>()?.copy(id = doc.id)
+                        if (item != null) {
+                            currentMap[doc.id] = item
+                            maxSeen = maxOf(maxSeen, item.updatedAt, item.createdAt)
+                        }
+                    }
+                    if (maxSeen > watermark) {
+                        watermark = maxSeen
+                        setWatermark(uid, "photos_watermark", watermark)
+                    }
+                    trySend(currentMap.values.sortedByDescending { it.createdAt })
+                }
             }
-        awaitClose { listener.remove() }
-    }
-
-    suspend fun upsertPhoto(photo: AreaPhoto): Result<String> = runCatching {
-        val uid = requireUid()
-        val id = photo.id.ifBlank { UUID.randomUUID().toString() }
-        val now = System.currentTimeMillis()
-        val allImgs = photo.allImagesBase64()
-        val primaryImg = allImgs.firstOrNull().orEmpty()
-        val extraImgs = allImgs.drop(1)
-        val payload = mapOf(
-            "title" to photo.title.trim().ifBlank { "Shop Photo" }.take(200),
-            "partyName" to photo.partyName.trim(),
-            "price" to photo.price.trim(),
-            "purchase" to photo.purchase.trim(),
-            "category" to photo.category.trim().ifBlank { "Display Shelves" }.take(100),
-            "tags" to photo.tags.trim(),
-            "notes" to photo.notes.trim(),
-            "piecesLeft" to photo.piecesLeft.trim(),
-            "piecesLeftDate" to photo.piecesLeftDate.trim(),
-            "piecesLeftHistory" to piecesLeftHistoryToMaps(
-                resolvePiecesLeftHistory(photo.piecesLeftHistory, photo.piecesLeft, photo.piecesLeftDate)
-            ),
-            "imageUri" to photo.imageUri,
-            "imageBase64" to primaryImg,
-            "extraImagesBase64" to extraImgs,
-            "mediaType" to photo.mediaType,
-            "createdAt" to if (photo.id.isBlank()) now else photo.createdAt,
-            "updatedAt" to now,
-            "userId" to uid
-        )
-        photosCol(uid).document(id).set(payload).await()
-        id
-    }
-
-    suspend fun addAreaPhotos(photos: List<AreaPhoto>): Result<Int> = runCatching {
-        val uid = requireUid()
-        if (photos.isEmpty()) return@runCatching 0
-        val baseTime = System.currentTimeMillis()
-        var savedCount = 0
-        photos.chunked(5).forEach { chunk ->
-            val batch = firestore.batch()
-            chunk.forEach { photo ->
-                val id = photo.id.ifBlank { UUID.randomUUID().toString() }
-                val ts = baseTime + savedCount
-                val allImgs = photo.allImagesBase64()
-                val primaryImg = allImgs.firstOrNull().orEmpty()
-                val extraImgs = allImgs.drop(1)
-                val payload = mapOf(
-                    "title" to photo.title.trim().ifBlank { "Shop Photo" }.take(200),
-                    "partyName" to photo.partyName.trim(),
-                    "price" to photo.price.trim(),
-                    "purchase" to photo.purchase.trim(),
-                    "category" to photo.category.trim().ifBlank { "Display Shelves" }.take(100),
-                    "tags" to photo.tags.trim(),
-                    "notes" to photo.notes.trim(),
-                    "piecesLeft" to photo.piecesLeft.trim(),
-                    "piecesLeftDate" to photo.piecesLeftDate.trim(),
-                    "piecesLeftHistory" to piecesLeftHistoryToMaps(
-                        resolvePiecesLeftHistory(photo.piecesLeftHistory, photo.piecesLeft, photo.piecesLeftDate)
-                    ),
-                    "imageUri" to photo.imageUri,
-                    "imageBase64" to primaryImg,
-                    "extraImagesBase64" to extraImgs,
-                    "mediaType" to photo.mediaType,
-                    "createdAt" to ts,
-                    "updatedAt" to ts,
-                    "userId" to uid
-                )
-                batch.set(photosCol(uid).document(id), payload)
-                savedCount++
-            }
-            batch.commit().await()
+        awaitClose {
+            refreshJob.cancel()
+            listener.remove()
         }
-        savedCount
+    }
+
+    suspend fun refreshPhotosFromCloud(): Result<Int> = runCatching {
+        val uid = requireUid()
+        val snap = photosCol(uid)
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .get(Source.DEFAULT)
+            .await()
+        val maxTs = snap.documents.mapNotNull { doc ->
+            doc.toObjectSafe<AreaPhoto>()?.let { maxOf(it.updatedAt, it.createdAt) }
+        }.maxOrNull() ?: System.currentTimeMillis()
+        setWatermark(uid, "photos_watermark", maxTs.coerceAtLeast(1L))
+        localPhotosRefreshTrigger.tryEmit(Unit)
+        snap.size()
+    }
+
+    suspend fun upsertPhoto(photo: AreaPhoto): Result<String> {
+        return try {
+            val uid = requireUid()
+            val id = photo.id.ifBlank { UUID.randomUUID().toString() }
+            val now = System.currentTimeMillis()
+            val safeCreatedAt = if (photo.id.isBlank() || photo.createdAt <= 0L) now else photo.createdAt
+            val allImgs = photo.allImagesBase64()
+            val primaryImg = allImgs.firstOrNull().orEmpty()
+            val extraImgs = allImgs.drop(1)
+            val payload = mapOf(
+                "title" to photo.title.trim().ifBlank { "Shop Photo" }.take(200),
+                "sharedName" to photo.sharedName.trim().take(200),
+                "partyName" to photo.partyName.trim(),
+                "price" to photo.price.trim(),
+                "purchase" to photo.purchase.trim(),
+                "category" to photo.category.trim().ifBlank { "Display Shelves" }.take(100),
+                "tags" to photo.tags.trim(),
+                "notes" to photo.notes.trim(),
+                "piecesLeft" to photo.piecesLeft.trim(),
+                "piecesLeftDate" to photo.piecesLeftDate.trim(),
+                "piecesLeftHistory" to piecesLeftHistoryToMaps(
+                    resolvePiecesLeftHistory(photo.piecesLeftHistory, photo.piecesLeft, photo.piecesLeftDate)
+                ),
+                "imageUri" to photo.imageUri,
+                "imageBase64" to primaryImg,
+                "extraImagesBase64" to extraImgs,
+                "mediaType" to photo.mediaType,
+                "createdAt" to safeCreatedAt,
+                "updatedAt" to now,
+                "userId" to uid
+            )
+            try {
+                photosCol(uid).document(id).set(payload).await()
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                FirestoreError.logFirestoreError(t, OperationType.WRITE, "users/$uid/photos/$id")
+                throw t
+            }
+            Result.success(id)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun addAreaPhotos(photos: List<AreaPhoto>): Result<Int> {
+        return try {
+            val uid = requireUid()
+            if (photos.isEmpty()) return Result.success(0)
+            val baseTime = System.currentTimeMillis()
+            var savedCount = 0
+            photos.chunked(5).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { photo ->
+                    val id = photo.id.ifBlank { UUID.randomUUID().toString() }
+                    val ts = baseTime + savedCount
+                    val allImgs = photo.allImagesBase64()
+                    val primaryImg = allImgs.firstOrNull().orEmpty()
+                    val extraImgs = allImgs.drop(1)
+                    val payload = mapOf(
+                        "title" to photo.title.trim().ifBlank { "Shop Photo" }.take(200),
+                        "sharedName" to photo.sharedName.trim().take(200),
+                        "partyName" to photo.partyName.trim(),
+                        "price" to photo.price.trim(),
+                        "purchase" to photo.purchase.trim(),
+                        "category" to photo.category.trim().ifBlank { "Display Shelves" }.take(100),
+                        "tags" to photo.tags.trim(),
+                        "notes" to photo.notes.trim(),
+                        "piecesLeft" to photo.piecesLeft.trim(),
+                        "piecesLeftDate" to photo.piecesLeftDate.trim(),
+                        "piecesLeftHistory" to piecesLeftHistoryToMaps(
+                            resolvePiecesLeftHistory(photo.piecesLeftHistory, photo.piecesLeft, photo.piecesLeftDate)
+                        ),
+                        "imageUri" to photo.imageUri,
+                        "imageBase64" to primaryImg,
+                        "extraImagesBase64" to extraImgs,
+                        "mediaType" to photo.mediaType,
+                        "createdAt" to ts,
+                        "updatedAt" to ts,
+                        "userId" to uid
+                    )
+                    batch.set(photosCol(uid).document(id), payload)
+                    savedCount++
+                }
+                try {
+                    batch.commit().await()
+                } catch (t: Throwable) {
+                    if (t is kotlinx.coroutines.CancellationException) throw t
+                    FirestoreError.logFirestoreError(t, OperationType.WRITE, "users/$uid/photos")
+                    throw t
+                }
+            }
+            Result.success(savedCount)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
     }
 
     suspend fun deletePhoto(photoId: String): Result<Unit> = runCatching {
         val uid = requireUid()
         photosCol(uid).document(photoId).delete().await()
+        localPhotosRefreshTrigger.tryEmit(Unit)
     }
 
     suspend fun renamePhotoCategory(oldName: String, newName: String): Result<Unit> = runCatching {
@@ -374,7 +593,7 @@ class TaskRepository(
         val trimmedOld = oldName.trim()
         val trimmedNew = newName.trim().take(100)
         require(trimmedNew.isNotEmpty()) { "Category name cannot be empty" }
-        val allPhotos = photosCol(uid).get().await()
+        val allPhotos = photosCol(uid).getPreferringNonEmptyCache()
         val matching = allPhotos.documents.filter { doc ->
             doc.getString("category")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
         }
@@ -395,19 +614,129 @@ class TaskRepository(
             close(IllegalStateException("Unauthenticated"))
             return@callbackFlow
         }
+        if (appContext == null) {
+            val listener = checklistItemsCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        close(error)
+                        return@addSnapshotListener
+                    }
+                    val list = snapshot?.documents?.mapNotNull { doc ->
+                        doc.toObjectSafe<ChecklistItem>()?.copy(id = doc.id)
+                    } ?: emptyList()
+                    trySend(list)
+                }
+            awaitClose { listener.remove() }
+            return@callbackFlow
+        }
+
+        val currentMap = LinkedHashMap<String, ChecklistItem>()
+        val cacheSnap = runCatching {
+            checklistItemsCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .get(Source.CACHE)
+                .await()
+        }.getOrNull()
+        cacheSnap?.documents?.forEach { doc ->
+            doc.toObjectSafe<ChecklistItem>()?.copy(id = doc.id)?.let { item ->
+                currentMap[doc.id] = item
+            }
+        }
+
+        var watermark = getWatermark(uid, "checklist_watermark")
+        if (watermark <= 0L) {
+            if (currentMap.isNotEmpty()) {
+                watermark = currentMap.values.maxOf { maxOf(it.updatedAt, it.createdAt) }.coerceAtLeast(1L)
+                setWatermark(uid, "checklist_watermark", watermark)
+            } else {
+                val initialSnap = runCatching {
+                    checklistItemsCol(uid)
+                        .orderBy("createdAt", Query.Direction.DESCENDING)
+                        .get(Source.DEFAULT)
+                        .await()
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    close(err)
+                }.getOrNull() ?: return@callbackFlow
+                initialSnap.documents.forEach { doc ->
+                    doc.toObjectSafe<ChecklistItem>()?.copy(id = doc.id)?.let { item ->
+                        currentMap[doc.id] = item
+                    }
+                }
+                watermark = (currentMap.values.maxOfOrNull { maxOf(it.updatedAt, it.createdAt) }
+                    ?: System.currentTimeMillis()).coerceAtLeast(1L)
+                setWatermark(uid, "checklist_watermark", watermark)
+            }
+        }
+
+        trySend(currentMap.values.sortedByDescending { it.createdAt })
+
+        val refreshJob = launch {
+            localChecklistRefreshTrigger.collect {
+                val refreshedSnap = runCatching {
+                    checklistItemsCol(uid)
+                        .orderBy("createdAt", Query.Direction.DESCENDING)
+                        .get(Source.CACHE)
+                        .await()
+                }.getOrNull()
+                if (refreshedSnap != null) {
+                    currentMap.clear()
+                    refreshedSnap.documents.forEach { doc ->
+                        doc.toObjectSafe<ChecklistItem>()?.copy(id = doc.id)?.let { item ->
+                            currentMap[doc.id] = item
+                        }
+                    }
+                    trySend(currentMap.values.sortedByDescending { it.createdAt })
+                }
+            }
+        }
+
         val listener = checklistItemsCol(uid)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .whereGreaterThan("updatedAt", watermark)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    if (currentMap.isNotEmpty() && isQuotaOrOfflineError(error)) {
+                        Log.w(REPO_TAG, "Checklist delta listener paused (${error.code}); keeping ${currentMap.size} cached items")
+                        return@addSnapshotListener
+                    }
                     close(error)
                     return@addSnapshotListener
                 }
-                val list = snapshot?.documents?.mapNotNull { doc ->
-                    doc.toObjectSafe<ChecklistItem>()?.copy(id = doc.id)
-                } ?: emptyList()
-                trySend(list)
+                if (snapshot != null && !snapshot.isEmpty) {
+                    var maxSeen = watermark
+                    snapshot.documents.forEach { doc ->
+                        val item = doc.toObjectSafe<ChecklistItem>()?.copy(id = doc.id)
+                        if (item != null) {
+                            currentMap[doc.id] = item
+                            maxSeen = maxOf(maxSeen, item.updatedAt, item.createdAt)
+                        }
+                    }
+                    if (maxSeen > watermark) {
+                        watermark = maxSeen
+                        setWatermark(uid, "checklist_watermark", watermark)
+                    }
+                    trySend(currentMap.values.sortedByDescending { it.createdAt })
+                }
             }
-        awaitClose { listener.remove() }
+        awaitClose {
+            refreshJob.cancel()
+            listener.remove()
+        }
+    }
+
+    suspend fun refreshChecklistFromCloud(): Result<Int> = runCatching {
+        val uid = requireUid()
+        val snap = checklistItemsCol(uid)
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .get(Source.DEFAULT)
+            .await()
+        val maxTs = snap.documents.mapNotNull { doc ->
+            doc.toObjectSafe<ChecklistItem>()?.let { maxOf(it.updatedAt, it.createdAt) }
+        }.maxOrNull() ?: System.currentTimeMillis()
+        setWatermark(uid, "checklist_watermark", maxTs.coerceAtLeast(1L))
+        localChecklistRefreshTrigger.tryEmit(Unit)
+        snap.size()
     }
 
     suspend fun upsertChecklistItem(item: ChecklistItem): Result<String> = runCatching {
@@ -419,6 +748,7 @@ class TaskRepository(
         val extraImgs = allImgs.drop(1)
         val payload = mapOf(
             "title" to item.title.trim().ifBlank { if (primaryImg.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
+            "sharedName" to item.sharedName.trim().take(200),
             "partyName" to item.partyName.trim(),
             "price" to item.price.trim(),
             "purchase" to item.purchase.trim(),
@@ -459,6 +789,7 @@ class TaskRepository(
                 val extraImgs = allImgs.drop(1)
                 val payload = mapOf(
                     "title" to item.title.trim().ifBlank { "Photo Note" }.take(200),
+                    "sharedName" to item.sharedName.trim().take(200),
                     "partyName" to item.partyName.trim(),
                     "price" to item.price.trim(),
                     "purchase" to item.purchase.trim(),
@@ -492,6 +823,7 @@ class TaskRepository(
         val uid = requireUid()
         if (permanent) {
             checklistItemsCol(uid).document(itemId).delete().await()
+            localChecklistRefreshTrigger.tryEmit(Unit)
         } else {
             checklistItemsCol(uid).document(itemId).update(
                 mapOf("isDeleted" to true, "updatedAt" to System.currentTimeMillis())
@@ -575,11 +907,11 @@ class TaskRepository(
         val trimmedNew = newName.trim().take(100)
         require(trimmedNew.isNotEmpty()) { "Category name cannot be empty" }
 
-        val allItemsSnap = checklistItemsCol(uid).get().await()
+        val allItemsSnap = checklistItemsCol(uid).getPreferringNonEmptyCache()
         val matchingItems = allItemsSnap.documents.filter { doc ->
             doc.getString("category")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
         }
-        val allCatsSnap = checklistCatsCol(uid).get().await()
+        val allCatsSnap = checklistCatsCol(uid).getPreferringNonEmptyCache()
         val matchingCats = allCatsSnap.documents.filter { doc ->
             val catName = doc.getString("name")?.trim() ?: ""
             val isHiddenFlag = doc.getBoolean("isHidden") == true
@@ -639,7 +971,7 @@ class TaskRepository(
         val trimmed = categoryName.trim().take(100)
         require(trimmed.isNotEmpty()) { "Category name cannot be empty" }
 
-        val allItemsSnap = checklistItemsCol(uid).get().await()
+        val allItemsSnap = checklistItemsCol(uid).getPreferringNonEmptyCache()
         val matchingItems = allItemsSnap.documents.filter { doc ->
             doc.getString("category")?.trim()?.equals(trimmed, ignoreCase = true) == true &&
                 doc.getBoolean("isDeleted") != true
@@ -659,7 +991,7 @@ class TaskRepository(
             batch.commit().await()
         }
 
-        val allCatsSnap = checklistCatsCol(uid).get().await()
+        val allCatsSnap = checklistCatsCol(uid).getPreferringNonEmptyCache()
         val matchingCats = allCatsSnap.documents.filter { doc ->
             doc.getString("name")?.trim()?.equals(trimmed, ignoreCase = true) == true &&
                 doc.getBoolean("isHidden") != true
@@ -683,6 +1015,50 @@ class TaskRepository(
             catBatch.delete(checklistCatsCol(uid).document("hidden_${categoryKey(targetCategory)}"))
         }
         catBatch.commit().await()
+    }
+
+    suspend fun moveChecklistItemsCategory(
+        itemIds: List<String>,
+        targetCategory: String,
+        unmarkAfterMove: Boolean = false
+    ): Result<Int> = runCatching {
+        val uid = requireUid()
+        val cleanIds = itemIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val trimmedTarget = targetCategory.trim().take(100)
+        require(trimmedTarget.isNotEmpty()) { "Category name cannot be empty" }
+        if (cleanIds.isEmpty()) return@runCatching 0
+
+        val now = System.currentTimeMillis()
+        val updates = mutableMapOf<String, Any>(
+            "category" to trimmedTarget,
+            "updatedAt" to now
+        )
+        if (unmarkAfterMove) {
+            updates["isChecked"] = false
+        }
+
+        cleanIds.chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { id ->
+                batch.update(checklistItemsCol(uid).document(id), updates)
+            }
+            batch.commit().await()
+        }
+
+        val catDocRef = checklistCatsCol(uid).document(categoryKey(trimmedTarget))
+        runCatching {
+            catDocRef.set(
+                mapOf(
+                    "name" to trimmedTarget,
+                    "isHidden" to false,
+                    "createdAt" to now,
+                    "userId" to uid
+                ),
+                SetOptions.merge()
+            ).await()
+            checklistCatsCol(uid).document("hidden_${categoryKey(trimmedTarget)}").delete().await()
+        }
+        cleanIds.size
     }
 
     suspend fun reorderPersonalCategories(orderedNames: List<String>): Result<Unit> = runCatching {
@@ -767,20 +1143,140 @@ class TaskRepository(
             awaitClose { }
             return@callbackFlow
         }
-        val listener = sharedChecklistsCol().document(normalized)
-            .collection("items")
-            .orderBy("createdAt", Query.Direction.DESCENDING)
+        val uid = auth.currentUser?.uid ?: "anon"
+        if (appContext == null) {
+            val listener = sharedChecklistsCol().document(normalized)
+                .collection("items")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        close(error)
+                        return@addSnapshotListener
+                    }
+                    val items = snapshot?.documents?.mapNotNull { doc ->
+                        doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)
+                    } ?: emptyList()
+                    trySend(items)
+                }
+            awaitClose { listener.remove() }
+            return@callbackFlow
+        }
+
+        val itemsCol = sharedChecklistsCol().document(normalized).collection("items")
+        val wmKey = "shared_items_wm_$normalized"
+        val currentMap = LinkedHashMap<String, SharedChecklistItem>()
+        val cacheSnap = runCatching {
+            itemsCol.orderBy("createdAt", Query.Direction.DESCENDING)
+                .get(Source.CACHE)
+                .await()
+        }.getOrNull()
+        cacheSnap?.documents?.forEach { doc ->
+            doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)?.let { item ->
+                currentMap[doc.id] = item
+            }
+        }
+
+        var watermark = getWatermark(uid, wmKey)
+        if (watermark <= 0L) {
+            if (currentMap.isNotEmpty()) {
+                watermark = currentMap.values.maxOf { maxOf(it.updatedAt, it.createdAt) }.coerceAtLeast(1L)
+                setWatermark(uid, wmKey, watermark)
+                setKnownEmptyFlag(uid, wmKey, false)
+            } else {
+                val initialSnap = runCatching {
+                    itemsCol.orderBy("createdAt", Query.Direction.DESCENDING)
+                        .get(Source.DEFAULT)
+                        .await()
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    close(err)
+                }.getOrNull() ?: return@callbackFlow
+                initialSnap.documents.forEach { doc ->
+                    doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)?.let { item ->
+                        currentMap[doc.id] = item
+                    }
+                }
+                watermark = (currentMap.values.maxOfOrNull { maxOf(it.updatedAt, it.createdAt) }
+                    ?: System.currentTimeMillis()).coerceAtLeast(1L)
+                setWatermark(uid, wmKey, watermark)
+                setKnownEmptyFlag(uid, wmKey, initialSnap.isEmpty)
+            }
+        }
+
+        trySend(currentMap.values.sortedByDescending { it.createdAt })
+
+        val refreshJob = launch {
+            localSharedItemsRefreshTrigger.collect { changedCode ->
+                if (changedCode == normalized) {
+                    val refreshedSnap = runCatching {
+                        itemsCol.orderBy("createdAt", Query.Direction.DESCENDING)
+                            .get(Source.CACHE)
+                            .await()
+                    }.getOrNull()
+                    if (refreshedSnap != null) {
+                        currentMap.clear()
+                        refreshedSnap.documents.forEach { doc ->
+                            doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)?.let { item ->
+                                currentMap[doc.id] = item
+                            }
+                        }
+                        trySend(currentMap.values.sortedByDescending { it.createdAt })
+                    }
+                }
+            }
+        }
+
+        val listener = itemsCol
+            .whereGreaterThan("updatedAt", watermark)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    if (currentMap.isNotEmpty() && isQuotaOrOfflineError(error)) {
+                        Log.w(REPO_TAG, "Shared items delta listener paused (${error.code}); keeping ${currentMap.size} cached items")
+                        return@addSnapshotListener
+                    }
                     close(error)
                     return@addSnapshotListener
                 }
-                val items = snapshot?.documents?.mapNotNull { doc ->
-                    doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)
-                } ?: emptyList()
-                trySend(items)
+                if (snapshot != null && !snapshot.isEmpty) {
+                    var maxSeen = watermark
+                    snapshot.documents.forEach { doc ->
+                        val item = doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)
+                        if (item != null) {
+                            currentMap[doc.id] = item
+                            maxSeen = maxOf(maxSeen, item.updatedAt, item.createdAt)
+                        }
+                    }
+                    if (maxSeen > watermark) {
+                        watermark = maxSeen
+                        setWatermark(uid, wmKey, watermark)
+                    }
+                    setKnownEmptyFlag(uid, wmKey, false)
+                    trySend(currentMap.values.sortedByDescending { it.createdAt })
+                }
             }
-        awaitClose { listener.remove() }
+        awaitClose {
+            refreshJob.cancel()
+            listener.remove()
+        }
+    }
+
+    suspend fun refreshSharedBoardFromCloud(shareCode: String): Result<Int> = runCatching {
+        val uid = auth.currentUser?.uid ?: "anon"
+        val normalized = shareCode.trim().uppercase()
+        require(normalized.isNotBlank()) { "Share code cannot be blank" }
+        val snap = sharedChecklistsCol().document(normalized)
+            .collection("items")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .get(Source.DEFAULT)
+            .await()
+        val maxTs = snap.documents.mapNotNull { doc ->
+            doc.toObjectSafe<SharedChecklistItem>()?.let { maxOf(it.updatedAt, it.createdAt) }
+        }.maxOrNull() ?: System.currentTimeMillis()
+        val wmKey = "shared_items_wm_$normalized"
+        setWatermark(uid, wmKey, maxTs.coerceAtLeast(1L))
+        setKnownEmptyFlag(uid, wmKey, snap.isEmpty)
+        localSharedItemsRefreshTrigger.tryEmit(normalized)
+        snap.size()
     }
 
     suspend fun createSharedChecklist(
@@ -800,6 +1296,7 @@ class TaskRepository(
             "memberIds" to listOf(user.uid),
             "categories" to initialCategories,
             "isPublicEditable" to isPublicEditable,
+            "hideItemName" to true,
             "sortOrder" to 0,
             "createdAt" to now,
             "updatedAt" to now
@@ -886,6 +1383,18 @@ class TaskRepository(
         }
     }
 
+    suspend fun setSharedBoardHideItemName(
+        shareCode: String,
+        hideItemName: Boolean
+    ): Result<Unit> = runCatching {
+        requireUid()
+        val code = shareCode.trim().uppercase()
+        val now = System.currentTimeMillis()
+        sharedChecklistsCol().document(code).update(
+            mapOf("hideItemName" to hideItemName, "updatedAt" to now)
+        ).await()
+    }
+
     suspend fun publishPersonalChecklistToPublicBoard(
         items: List<ChecklistItem>,
         title: String = "Shop Stock Checklist",
@@ -911,14 +1420,16 @@ class TaskRepository(
             existingBoard = boardRef.get().await()
         }
         if (existingBoard.exists()) {
-            boardRef.update(
-                mapOf(
-                    "title" to cleanTitle,
-                    "categories" to categories,
-                    "isPublicEditable" to true,
-                    "updatedAt" to now
-                )
-            ).await()
+            val updates = mutableMapOf<String, Any>(
+                "title" to cleanTitle,
+                "categories" to categories,
+                "isPublicEditable" to true,
+                "updatedAt" to now
+            )
+            if (!existingBoard.contains("hideItemName")) {
+                updates["hideItemName"] = true
+            }
+            boardRef.update(updates).await()
         } else {
             val payload = mapOf(
                 "shareCode" to code,
@@ -928,6 +1439,7 @@ class TaskRepository(
                 "memberIds" to listOf(user.uid),
                 "categories" to categories,
                 "isPublicEditable" to true,
+                "hideItemName" to true,
                 "createdAt" to now,
                 "updatedAt" to now
             )
@@ -947,6 +1459,7 @@ class TaskRepository(
                         itemRef,
                         mapOf(
                             "title" to item.title.trim().ifBlank { if (primaryImg.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
+                            "sharedName" to item.sharedName.trim().take(200),
                             "partyName" to item.partyName.trim(),
                             "price" to item.price.trim(),
                             "purchase" to "",
@@ -1052,6 +1565,7 @@ class TaskRepository(
         val extraImgs = allImgs.drop(1)
         val payload = mapOf(
             "title" to item.title.trim().ifBlank { if (primaryImg.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
+            "sharedName" to item.sharedName.trim().take(200),
             "partyName" to item.partyName.trim(),
             "price" to item.price.trim(),
             "purchase" to item.purchase.trim(),
@@ -1096,6 +1610,7 @@ class TaskRepository(
                 val extraImgs = allImgs.drop(1)
                 val payload = mapOf(
                     "title" to item.title.trim().ifBlank { "Photo Note" }.take(200),
+                    "sharedName" to item.sharedName.trim().take(200),
                     "partyName" to item.partyName.trim(),
                     "price" to item.price.trim(),
                     "purchase" to item.purchase.trim(),
@@ -1135,26 +1650,54 @@ class TaskRepository(
         savedCount
     }
 
-    suspend fun fetchAllSharedBoardItems(boards: List<SharedChecklist>): Result<Map<String, List<SharedChecklistItem>>> = runCatching {
-        val validCodes = boards
-            .map { it.shareCode.trim().uppercase() }
-            .filter { it.isNotBlank() && it != PUBLIC_DEFAULT_BOARD_ID }
-            .distinct()
-        if (validCodes.isEmpty()) return@runCatching emptyMap()
+    suspend fun fetchAllSharedBoardItems(
+        boards: List<SharedChecklist>,
+        forceServer: Boolean = false
+    ): Result<Map<String, List<SharedChecklistItem>>> = runCatching {
+        val uid = auth.currentUser?.uid.orEmpty()
+        val validBoards = boards
+            .map { it.copy(shareCode = it.shareCode.trim().uppercase()) }
+            .filter { it.shareCode.isNotBlank() && it.shareCode != PUBLIC_DEFAULT_BOARD_ID }
+            .distinctBy { it.shareCode }
+        if (validBoards.isEmpty()) return@runCatching emptyMap()
 
         coroutineScope {
-            validCodes.map { code ->
+            validBoards.map { board ->
+                val code = board.shareCode
                 async {
                     val items = runCatching {
-                        sharedChecklistsCol()
+                        val query = sharedChecklistsCol()
                             .document(code)
                             .collection("items")
-                            .get()
-                            .await()
-                            .documents
-                            .mapNotNull { doc ->
-                                doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)
-                            }
+                        val wmKey = "board_items_$code"
+                        val cachedTs = if (uid.isNotBlank()) getWatermark(uid, "${wmKey}_ts") else 0L
+                        val knownEmpty = uid.isNotBlank() && getKnownEmptyFlag(uid, wmKey)
+                        val cachedSnap = if (!forceServer && appContext != null) {
+                            runCatching { query.get(Source.CACHE).await() }.getOrNull()
+                        } else null
+                        val cacheValid = cachedSnap != null && (
+                            (board.updatedAt > 0L && cachedTs == board.updatedAt && (!cachedSnap.isEmpty || knownEmpty)) ||
+                                (cachedTs == 0L && !cachedSnap.isEmpty)
+                            )
+                        val snap = if (cacheValid) {
+                            cachedSnap!!
+                        } else {
+                            runCatching { query.get(Source.DEFAULT).await() }
+                                .getOrElse { err ->
+                                    if (!forceServer && cachedSnap != null && isQuotaOrOfflineError(err)) {
+                                        cachedSnap
+                                    } else {
+                                        throw err
+                                    }
+                                }
+                        }
+                        if (uid.isNotBlank() && board.updatedAt > 0L) {
+                            setWatermark(uid, "${wmKey}_ts", board.updatedAt)
+                            setKnownEmptyFlag(uid, wmKey, snap.isEmpty)
+                        }
+                        snap.documents.mapNotNull { doc ->
+                            doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)
+                        }
                     }.getOrElse { emptyList() }
                     code to items
                 }
@@ -1165,7 +1708,53 @@ class TaskRepository(
     suspend fun deleteSharedItem(shareCode: String, itemId: String): Result<Unit> = runCatching {
         requireUid()
         val code = shareCode.trim().uppercase()
-        sharedChecklistsCol().document(code).collection("items").document(itemId).delete().await()
+        val boardRef = sharedChecklistsCol().document(code)
+        boardRef.collection("items").document(itemId).delete().await()
+        localSharedItemsRefreshTrigger.tryEmit(code)
+        runCatching { boardRef.update("updatedAt", System.currentTimeMillis()).await() }
+    }
+
+    suspend fun moveSharedItemsCategory(
+        shareCode: String,
+        itemIds: List<String>,
+        targetCategory: String,
+        unmarkAfterMove: Boolean = false
+    ): Result<Int> = runCatching {
+        val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
+        val code = resolveTargetBoardCode(shareCode)
+        val cleanIds = itemIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val trimmedTarget = targetCategory.trim().take(100)
+        require(trimmedTarget.isNotEmpty()) { "Category name cannot be empty" }
+        if (cleanIds.isEmpty()) return@runCatching 0
+
+        val boardRef = sharedChecklistsCol().document(code)
+        ensureBoardMembershipForWrite(boardRef, user.uid)
+
+        val now = System.currentTimeMillis()
+        val updates = mutableMapOf<String, Any>(
+            "category" to trimmedTarget,
+            "updatedAt" to now
+        )
+        if (unmarkAfterMove) {
+            updates["isChecked"] = false
+        }
+
+        cleanIds.chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { id ->
+                batch.update(boardRef.collection("items").document(id), updates)
+            }
+            batch.commit().await()
+        }
+        runCatching {
+            boardRef.update(
+                mapOf(
+                    "categories" to FieldValue.arrayUnion(trimmedTarget),
+                    "updatedAt" to now
+                )
+            ).await()
+        }
+        cleanIds.size
     }
 
     suspend fun reorderSharedChecklistItems(shareCode: String, orderedItemIds: List<String>): Result<Unit> = runCatching {
@@ -1265,6 +1854,7 @@ class TaskRepository(
             }
             batch.commit().await()
         }
+        localSharedItemsRefreshTrigger.tryEmit(code)
     }
 
     suspend fun updateSharedCategories(shareCode: String, categories: List<String>): Result<Unit> = runCatching {
@@ -1362,6 +1952,19 @@ class TaskRepository(
                 "sortOrder" to board.sortOrder
             )
         }
+        val desiredDir = filtered.map {
+            Triple(
+                it.shareCode.trim().uppercase(),
+                it.title.trim().ifBlank { "Shop Checklist" }.take(120),
+                it.sortOrder
+            )
+        }
+        val dirSig = desiredDir.joinToString("|") { "${it.first}:${it.second}:${it.third}" }
+        val sigKey = "${user.uid}_public_dir_sig"
+        if (dirSig.isNotEmpty() && cachePrefs()?.getString(sigKey, null) == dirSig) {
+            return@runCatching
+        }
+
         val pointerRef = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID)
         val snap = pointerRef.get().await()
         val now = System.currentTimeMillis()
@@ -1381,6 +1984,7 @@ class TaskRepository(
                     "updatedAt" to now
                 )
             ).await()
+            cachePrefs()?.edit()?.putString(sigKey, dirSig)?.apply()
             return@runCatching
         }
 
@@ -1399,15 +2003,9 @@ class TaskRepository(
                 (m["sortOrder"] as? Number)?.toInt() ?: 0
             )
         } ?: emptyList()
-        val desiredDir = filtered.map {
-            Triple(
-                it.shareCode.trim().uppercase(),
-                it.title.trim().ifBlank { "Shop Checklist" }.take(120),
-                it.sortOrder
-            )
-        }
 
         if (existingDir == desiredDir && (activeExists || filtered.isEmpty())) {
+            cachePrefs()?.edit()?.putString(sigKey, dirSig)?.apply()
             return@runCatching
         }
 
@@ -1422,6 +2020,7 @@ class TaskRepository(
             updates["isPublicEditable"] = fallback.isPublicEditable
         }
         pointerRef.update(updates).await()
+        cachePrefs()?.edit()?.putString(sigKey, dirSig)?.apply()
     }
 
     private fun categoryKey(name: String): String =
@@ -1463,33 +2062,170 @@ class TaskRepository(
             close(IllegalStateException("Unauthenticated"))
             return@callbackFlow
         }
+        if (appContext == null) {
+            val listener = billsCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        close(error)
+                        return@addSnapshotListener
+                    }
+                    val list = snapshot?.documents?.mapNotNull { doc ->
+                        doc.toObjectSafe<ShopBill>()?.copy(id = doc.id)
+                    } ?: emptyList()
+                    trySend(list)
+                }
+            awaitClose { listener.remove() }
+            return@callbackFlow
+        }
+
+        val currentMap = LinkedHashMap<String, ShopBill>()
+        val cacheSnap = runCatching {
+            billsCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .get(Source.CACHE)
+                .await()
+        }.getOrNull()
+        cacheSnap?.documents?.forEach { doc ->
+            doc.toObjectSafe<ShopBill>()?.copy(id = doc.id)?.let { item ->
+                currentMap[doc.id] = item
+            }
+        }
+
+        var watermark = getWatermark(uid, "bills_watermark")
+        if (watermark <= 0L) {
+            if (currentMap.isNotEmpty()) {
+                watermark = currentMap.values.maxOf { maxOf(it.updatedAt, it.createdAt) }.coerceAtLeast(1L)
+                setWatermark(uid, "bills_watermark", watermark)
+            } else {
+                val initialSnap = runCatching {
+                    billsCol(uid)
+                        .orderBy("createdAt", Query.Direction.DESCENDING)
+                        .get(Source.DEFAULT)
+                        .await()
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    close(err)
+                }.getOrNull() ?: return@callbackFlow
+                initialSnap.documents.forEach { doc ->
+                    doc.toObjectSafe<ShopBill>()?.copy(id = doc.id)?.let { item ->
+                        currentMap[doc.id] = item
+                    }
+                }
+                watermark = (currentMap.values.maxOfOrNull { maxOf(it.updatedAt, it.createdAt) }
+                    ?: System.currentTimeMillis()).coerceAtLeast(1L)
+                setWatermark(uid, "bills_watermark", watermark)
+            }
+        }
+
+        trySend(currentMap.values.sortedByDescending { it.createdAt })
+
+        val refreshJob = launch {
+            localBillsRefreshTrigger.collect {
+                val refreshedSnap = runCatching {
+                    billsCol(uid)
+                        .orderBy("createdAt", Query.Direction.DESCENDING)
+                        .get(Source.CACHE)
+                        .await()
+                }.getOrNull()
+                if (refreshedSnap != null) {
+                    currentMap.clear()
+                    refreshedSnap.documents.forEach { doc ->
+                        doc.toObjectSafe<ShopBill>()?.copy(id = doc.id)?.let { item ->
+                            currentMap[doc.id] = item
+                        }
+                    }
+                    trySend(currentMap.values.sortedByDescending { it.createdAt })
+                }
+            }
+        }
+
         val listener = billsCol(uid)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .whereGreaterThan("updatedAt", watermark)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    if (currentMap.isNotEmpty() && isQuotaOrOfflineError(error)) {
+                        Log.w(REPO_TAG, "Bills delta listener paused (${error.code}); keeping ${currentMap.size} cached bills")
+                        return@addSnapshotListener
+                    }
                     close(error)
                     return@addSnapshotListener
                 }
-                val list = snapshot?.documents?.mapNotNull { doc ->
-                    doc.toObjectSafe<ShopBill>()?.copy(id = doc.id)
-                } ?: emptyList()
-                trySend(list)
+                if (snapshot != null && !snapshot.isEmpty) {
+                    var maxSeen = watermark
+                    snapshot.documents.forEach { doc ->
+                        val item = doc.toObjectSafe<ShopBill>()?.copy(id = doc.id)
+                        if (item != null) {
+                            currentMap[doc.id] = item
+                            maxSeen = maxOf(maxSeen, item.updatedAt, item.createdAt)
+                        }
+                    }
+                    if (maxSeen > watermark) {
+                        watermark = maxSeen
+                        setWatermark(uid, "bills_watermark", watermark)
+                    }
+                    trySend(currentMap.values.sortedByDescending { it.createdAt })
+                }
             }
-        awaitClose { listener.remove() }
+        awaitClose {
+            refreshJob.cancel()
+            listener.remove()
+        }
     }
 
-    suspend fun fetchAllBillArticles(bills: List<ShopBill>): Result<Map<String, List<BillArticlePhoto>>> = runCatching {
+    suspend fun refreshBillsFromCloud(): Result<Int> = runCatching {
+        val uid = requireUid()
+        val snap = billsCol(uid)
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .get(Source.DEFAULT)
+            .await()
+        val maxTs = snap.documents.mapNotNull { doc ->
+            doc.toObjectSafe<ShopBill>()?.let { maxOf(it.updatedAt, it.createdAt) }
+        }.maxOrNull() ?: System.currentTimeMillis()
+        setWatermark(uid, "bills_watermark", maxTs.coerceAtLeast(1L))
+        localBillsRefreshTrigger.tryEmit(Unit)
+        snap.size()
+    }
+
+    suspend fun fetchAllBillArticles(
+        bills: List<ShopBill>,
+        forceServer: Boolean = false
+    ): Result<Map<String, List<BillArticlePhoto>>> = runCatching {
         val uid = requireUid()
         if (bills.isEmpty()) return@runCatching emptyMap()
         coroutineScope {
-            bills.map { bill ->
+            val results = bills.map { bill ->
                 async {
-                    val articles = runCatching {
-                        billArticlesCol(uid, bill.id)
+                    val outcome = runCatching {
+                        val query = billArticlesCol(uid, bill.id)
                             .orderBy("createdAt", Query.Direction.ASCENDING)
-                            .get()
-                            .await()
-                            .documents
+                        val wmKey = "bill_art_${bill.id}"
+                        val cachedTs = getWatermark(uid, "${wmKey}_ts")
+                        val knownEmpty = getKnownEmptyFlag(uid, wmKey)
+                        val cachedSnap = if (!forceServer && appContext != null) {
+                            runCatching { query.get(Source.CACHE).await() }.getOrNull()
+                        } else null
+                        val cacheValid = cachedSnap != null && (
+                            (bill.updatedAt > 0L && cachedTs == bill.updatedAt && (!cachedSnap.isEmpty || knownEmpty)) ||
+                                (cachedTs == 0L && !cachedSnap.isEmpty)
+                            )
+                        val snap = if (cacheValid) {
+                            cachedSnap!!
+                        } else {
+                            runCatching { query.get(Source.DEFAULT).await() }
+                                .getOrElse { err ->
+                                    if (!forceServer && cachedSnap != null && isQuotaOrOfflineError(err)) {
+                                        cachedSnap
+                                    } else {
+                                        throw err
+                                    }
+                                }
+                        }
+                        if (bill.updatedAt > 0L) {
+                            setWatermark(uid, "${wmKey}_ts", bill.updatedAt)
+                            setKnownEmptyFlag(uid, wmKey, snap.isEmpty)
+                        }
+                        snap.documents
                             .mapNotNull { doc ->
                                 doc.toObjectSafe<BillArticlePhoto>()?.copy(id = doc.id, billId = bill.id)
                             }
@@ -1499,10 +2235,18 @@ class TaskRepository(
                                     { it.createdAt }
                                 )
                             )
-                    }.getOrElse { emptyList() }
-                    bill.id to articles
+                    }
+                    bill.id to outcome
                 }
-            }.awaitAll().toMap()
+            }.awaitAll()
+            val succeeded = results.mapNotNull { (billId, outcome) ->
+                outcome.getOrNull()?.let { billId to it }
+            }.toMap()
+            if (succeeded.isEmpty() && results.isNotEmpty()) {
+                val firstErr = results.firstNotNullOfOrNull { it.second.exceptionOrNull() }
+                if (firstErr != null) throw firstErr
+            }
+            succeeded
         }
     }
 
@@ -1538,14 +2282,39 @@ class TaskRepository(
         if (articles.isEmpty()) return@runCatching emptyList()
         val baseTime = System.currentTimeMillis()
         val saved = mutableListOf<BillArticlePhoto>()
-        articles.chunked(5).forEach { chunk ->
+
+        val batches = mutableListOf<List<BillArticlePhoto>>()
+        val currentBatch = mutableListOf<BillArticlePhoto>()
+        var currentBatchChars = 0
+        val maxBatchChars = 550_000
+        val maxDocsPerBatch = 15
+
+        articles.forEach { article ->
+            val articleChars = article.allImagesBase64().sumOf { it.length } + 2_048
+            if (
+                currentBatch.isNotEmpty() &&
+                (currentBatch.size >= maxDocsPerBatch || currentBatchChars + articleChars > maxBatchChars)
+            ) {
+                batches.add(currentBatch.toList())
+                currentBatch.clear()
+                currentBatchChars = 0
+            }
+            currentBatch.add(article)
+            currentBatchChars += articleChars
+        }
+        if (currentBatch.isNotEmpty()) {
+            batches.add(currentBatch.toList())
+        }
+
+        batches.forEach { chunk ->
             val batch = firestore.batch()
+            val pendingInChunk = mutableListOf<BillArticlePhoto>()
             chunk.forEach { article ->
                 val id = article.id.ifBlank { UUID.randomUUID().toString() }
-                val ts = baseTime + saved.size
+                val ts = baseTime + saved.size + pendingInChunk.size
                 val cleanCat = article.category.trim().ifBlank { "Suits" }
                 val cleanTitle = article.title.trim().ifBlank {
-                    if (article.isBillPage) "Bill Page" else "Article ${saved.size + 1}"
+                    if (article.isBillPage) "Bill Page" else "Article ${saved.size + pendingInChunk.size + 1}"
                 }.take(200)
                 val resolvedHist = resolvePiecesLeftHistory(
                     article.piecesLeftHistory,
@@ -1578,7 +2347,7 @@ class TaskRepository(
                     "userId" to uid
                 )
                 batch.set(billArticlesCol(uid, billId).document(id), payload)
-                saved.add(
+                pendingInChunk.add(
                     article.copy(
                         id = id,
                         billId = billId,
@@ -1598,8 +2367,11 @@ class TaskRepository(
                 )
             }
             batch.commit().await()
+            saved.addAll(pendingInChunk)
         }
-        billsCol(uid).document(billId).update("updatedAt", baseTime + saved.size).await()
+        runCatching {
+            billsCol(uid).document(billId).update("updatedAt", baseTime + saved.size).await()
+        }
         saved
     }
 
@@ -1697,6 +2469,7 @@ class TaskRepository(
             batch.commit().await()
         }
         billsCol(uid).document(billId).delete().await()
+        localBillsRefreshTrigger.tryEmit(Unit)
     }
 
     // --- BILL CATEGORIES ---
@@ -2324,7 +3097,10 @@ class TaskRepository(
         boardRef.delete().await()
     }
 
-    suspend fun fetchSharedBillBundle(rawCodeOrUrl: String): Result<SharedBillBundle> = runCatching {
+    suspend fun fetchSharedBillBundle(
+        rawCodeOrUrl: String,
+        forceServer: Boolean = false
+    ): Result<SharedBillBundle> = runCatching {
         val user = auth.currentUser ?: throw IllegalStateException("Please sign in with Google to view this private Bills link")
         val code = extractBillShareCode(rawCodeOrUrl)
         require(code.isNotBlank()) { "Invalid Bills share code or link" }
@@ -2332,14 +3108,18 @@ class TaskRepository(
 
         val boardRef = sharedBillsCol().document(code)
         val snap = try {
-            boardRef.get().await()
+            boardRef.get(Source.DEFAULT).await()
         } catch (e: FirebaseFirestoreException) {
             if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                 throw SecurityException(
                     "Access denied: ${emailLower.ifBlank { "your Google account" }} is not authorized to view this Bills link."
                 )
             }
-            throw e
+            if (!forceServer && appContext != null && e.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
+                runCatching { boardRef.get(Source.CACHE).await() }.getOrNull() ?: throw e
+            } else {
+                throw e
+            }
         }
 
         if (!snap.exists()) {
@@ -2365,15 +3145,37 @@ class TaskRepository(
             boardRef.collection("articles").whereArrayContains("allowedEmails", emailLower)
         }
 
+        val wmKey = "shared_bill_$code"
+        val cachedTs = getWatermark(user.uid, "${wmKey}_ts")
+        val billsKnownEmpty = getKnownEmptyFlag(user.uid, "${wmKey}_bills")
+        val articlesKnownEmpty = getKnownEmptyFlag(user.uid, "${wmKey}_articles")
+        val canCheckCache = !forceServer && appContext != null && link.updatedAt > 0L && cachedTs == link.updatedAt
+
         coroutineScope {
             try {
                 val billsDeferred = async {
-                    billsQuery.get().await().documents.mapNotNull { doc ->
+                    val cached = if (canCheckCache) {
+                        runCatching { billsQuery.get(Source.CACHE).await() }.getOrNull()
+                    } else null
+                    val snapResult = if (cached != null && (!cached.isEmpty || billsKnownEmpty)) {
+                        cached
+                    } else {
+                        billsQuery.get(Source.DEFAULT).await()
+                    }
+                    snapResult to snapResult.documents.mapNotNull { doc ->
                         doc.toObjectSafe<ShopBill>()?.copy(id = doc.id)
                     }.sortedByDescending { it.createdAt }
                 }
                 val articlesDeferred = async {
-                    articlesQuery.get().await().documents.mapNotNull { doc ->
+                    val cached = if (canCheckCache) {
+                        runCatching { articlesQuery.get(Source.CACHE).await() }.getOrNull()
+                    } else null
+                    val snapResult = if (cached != null && (!cached.isEmpty || articlesKnownEmpty)) {
+                        cached
+                    } else {
+                        articlesQuery.get(Source.DEFAULT).await()
+                    }
+                    snapResult to snapResult.documents.mapNotNull { doc ->
                         doc.toObjectSafe<BillArticlePhoto>()?.copy(id = doc.id)
                     }.sortedWith(
                         compareBy<BillArticlePhoto>(
@@ -2382,8 +3184,14 @@ class TaskRepository(
                         )
                     )
                 }
-                val bills = billsDeferred.await()
-                val articles = articlesDeferred.await().groupBy { it.billId }
+                val (billsSnap, bills) = billsDeferred.await()
+                val (articlesSnap, articlesList) = articlesDeferred.await()
+                if (link.updatedAt > 0L) {
+                    setWatermark(user.uid, "${wmKey}_ts", link.updatedAt)
+                    setKnownEmptyFlag(user.uid, "${wmKey}_bills", billsSnap.isEmpty)
+                    setKnownEmptyFlag(user.uid, "${wmKey}_articles", articlesSnap.isEmpty)
+                }
+                val articles = articlesList.groupBy { it.billId }
                 SharedBillBundle(
                     link = link,
                     bills = bills,
@@ -2425,13 +3233,13 @@ class TaskRepository(
             }
         }
 
-        updateMatchingDocs(checklistItemsCol(uid).get().await().documents)
-        updateMatchingDocs(photosCol(uid).get().await().documents)
+        updateMatchingDocs(checklistItemsCol(uid).getPreferringNonEmptyCache().documents)
+        updateMatchingDocs(photosCol(uid).getPreferringNonEmptyCache().documents)
 
-        val billDocs = billsCol(uid).get().await().documents
+        val billDocs = billsCol(uid).getPreferringNonEmptyCache().documents
         updateMatchingDocs(billDocs)
         billDocs.forEach { billDoc ->
-            updateMatchingDocs(billArticlesCol(uid, billDoc.id).get().await().documents)
+            updateMatchingDocs(billArticlesCol(uid, billDoc.id).getPreferringNonEmptyCache().documents)
         }
 
         sharedCodes
@@ -2481,13 +3289,13 @@ class TaskRepository(
             }
         }
 
-        updateMatchingDocs(checklistItemsCol(uid).get().await().documents)
-        updateMatchingDocs(photosCol(uid).get().await().documents)
+        updateMatchingDocs(checklistItemsCol(uid).getPreferringNonEmptyCache().documents)
+        updateMatchingDocs(photosCol(uid).getPreferringNonEmptyCache().documents)
 
-        val billDocs = billsCol(uid).get().await().documents
+        val billDocs = billsCol(uid).getPreferringNonEmptyCache().documents
         updateMatchingDocs(billDocs)
         billDocs.forEach { billDoc ->
-            updateMatchingDocs(billArticlesCol(uid, billDoc.id).get().await().documents)
+            updateMatchingDocs(billArticlesCol(uid, billDoc.id).getPreferringNonEmptyCache().documents)
         }
 
         sharedCodes

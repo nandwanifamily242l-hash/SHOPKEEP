@@ -79,6 +79,7 @@ import java.util.UUID
 
 data class ImageMetadataDraft(
     val name: String = "",
+    val sharedName: String = "",
     val partyName: String = "",
     val price: String = "",
     val purchase: String = "",
@@ -302,6 +303,8 @@ fun ImageFooterDetails(
                                         text = badgeSummary,
                                         style = bodyStyle,
                                         fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 }
@@ -404,6 +407,8 @@ fun ImageFooterDetails(
                                 text = "#${tags.trim()}",
                                 style = bodyStyle,
                                 fontWeight = FontWeight.Medium,
+                                maxLines = if (compact) 1 else Int.MAX_VALUE,
+                                overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.secondary
                             )
                         }
@@ -412,6 +417,8 @@ fun ImageFooterDetails(
                             Text(
                                 text = notes.trim(),
                                 style = bodyStyle,
+                                maxLines = if (compact) 2 else Int.MAX_VALUE,
+                                overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -470,19 +477,36 @@ fun ImageMetadataFormFields(
     piecesLeftHistory: List<PiecesLeftEntry> = emptyList(),
     onPiecesLeftHistoryChange: ((List<PiecesLeftEntry>) -> Unit)? = null,
     nameTestTag: String = "photo_title_input",
-    categoryTestTag: String = "photo_category_input"
+    categoryTestTag: String = "photo_category_input",
+    sharedName: String = "",
+    onSharedNameChange: ((String) -> Unit)? = null,
+    sharedNameLabel: String = "Shared Name (for Shared Board)",
+    showNameField: Boolean = true,
+    sharedNameTestTag: String = "photo_shared_name_input"
 ) {
     var showDatePicker by remember { mutableStateOf(false) }
     var dateManuallyCleared by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = name,
-            onValueChange = onNameChange,
-            label = { Text(nameLabel) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag(nameTestTag)
-        )
+        if (showNameField) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = onNameChange,
+                label = { Text(nameLabel) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag(nameTestTag)
+            )
+        }
+        if (onSharedNameChange != null) {
+            OutlinedTextField(
+                value = sharedName,
+                onValueChange = onSharedNameChange,
+                label = { Text(sharedNameLabel) },
+                placeholder = { Text("Enter name to show in Shared Board") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag(sharedNameTestTag)
+            )
+        }
         EditableOptionDropdownField(
             value = partyName,
             onValueChange = onPartyNameChange,
@@ -1083,7 +1107,10 @@ fun ImageMetadataDetailCard(
     piecesLeftDate: String = "",
     piecesLeftHistory: List<PiecesLeftEntry> = emptyList(),
     onPiecesLeftHistoryChange: ((List<PiecesLeftEntry>) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sharedName: String = "",
+    showNameField: Boolean = true,
+    sharedNameLabel: String = "Shared Name"
 ) {
     val resolvedProfit = resolveDisplayProfitPercentage(profitPercentage, price, purchase)
     val effectiveHistory = remember(piecesLeftHistory, piecesLeft, piecesLeftDate) {
@@ -1093,7 +1120,14 @@ fun ImageMetadataDetailCard(
         latestPiecesSnapshot(effectiveHistory, piecesLeft, piecesLeftDate)
     }
     val rows = buildList {
-        add("1. Name" to name.ifBlank { "—" })
+        if (showNameField) {
+            add("1. Name" to name.ifBlank { "—" })
+        }
+        if (sharedName.isNotBlank()) {
+            add(sharedNameLabel to sharedName)
+        } else if (!showNameField) {
+            add(sharedNameLabel to "—")
+        }
         if (partyName.isNotBlank()) add("2. Party Name" to partyName)
         if (price.isNotBlank()) add("3. Price" to price)
         if (quantity.isNotBlank()) add("Quantity" to quantity)

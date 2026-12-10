@@ -19,6 +19,9 @@ data class SharedChecklist(
     @get:PropertyName("isPublicEditable")
     @PropertyName("isPublicEditable")
     val isPublicEditable: Boolean = true,
+    @get:PropertyName("hideItemName")
+    @PropertyName("hideItemName")
+    val hideItemName: Boolean = true,
     val sortOrder: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
@@ -29,6 +32,7 @@ data class SharedChecklist(
 data class SharedChecklistItem(
     @DocumentId val id: String = "",
     val title: String = "",
+    val sharedName: String = "",
     val partyName: String = "",
     val price: String = "",
     val purchase: String = "",
@@ -52,4 +56,15 @@ data class SharedChecklistItem(
 ) {
     fun allImagesBase64(): List<String> =
         (listOf(imageBase64) + extraImagesBase64).map { it.trim() }.filter { it.isNotBlank() }
+
+    fun displayTitle(hideItemName: Boolean = true): String {
+        val cleanShared = sharedName.trim()
+        if (hideItemName) {
+            if (cleanShared.isNotEmpty()) return cleanShared
+            return if (imageBase64.isNotBlank()) "Photo Note" else "Stock Item"
+        }
+        return title.trim().ifBlank { cleanShared }.ifBlank {
+            if (imageBase64.isNotBlank()) "Photo Note" else "Stock Item"
+        }
+    }
 }

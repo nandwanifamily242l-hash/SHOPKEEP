@@ -86,9 +86,12 @@ fun MultiPhotoUploadDialog(
     onAddTag: ((String) -> Unit)? = null,
     onEditTag: ((oldValue: String, newValue: String) -> Unit)? = null,
     onAddCategory: ((String) -> Unit)? = null,
-    onEditCategory: ((oldValue: String, newValue: String) -> Unit)? = null
+    onEditCategory: ((oldValue: String, newValue: String) -> Unit)? = null,
+    showNameField: Boolean = true,
+    showSharedNameField: Boolean = true
 ) {
     var baseTitle by remember { mutableStateOf("") }
+    var sharedName by remember { mutableStateOf("") }
     var partyName by remember { mutableStateOf("") }
     var price by remember { mutableStateOf("") }
     var purchase by remember { mutableStateOf("") }
@@ -330,7 +333,15 @@ fun MultiPhotoUploadDialog(
                     piecesLeftHistory = piecesLeftHistory,
                     onPiecesLeftHistoryChange = { piecesLeftHistory = it },
                     nameTestTag = "multi_photo_title_input",
-                    categoryTestTag = "multi_photo_category_input"
+                    categoryTestTag = "multi_photo_category_input",
+                    sharedName = sharedName,
+                    onSharedNameChange = if (showSharedNameField) {
+                        { sharedName = it }
+                    } else {
+                        null
+                    },
+                    sharedNameLabel = if (showNameField) "Shared Name (for Shared Board)" else "1. Shared Name",
+                    showNameField = showNameField
                 )
             }
         },
@@ -349,6 +360,7 @@ fun MultiPhotoUploadDialog(
                     val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
                     val draft = ImageMetadataDraft(
                         name = baseTitle,
+                        sharedName = sharedName,
                         partyName = partyName,
                         price = price,
                         purchase = purchase,

@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -60,7 +61,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -233,40 +236,85 @@ fun UploadedPhotoLibraryBrowser(
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
-        // Search + Sort row
+        // Compact single-line Search + Sort row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
-                        }
-                    }
-                },
-                label = { Text("Search name, party, price, category or tags") },
-                singleLine = true,
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
                 modifier = Modifier
                     .weight(1f)
-                    .testTag("library_search_input")
-            )
+                    .height(38.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search name, party, price, tags...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("library_search_input")
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
             Box {
                 OutlinedButton(
                     onClick = { showSortMenu = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.height(52.dp).testTag("library_sort_button")
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(38.dp).testTag("library_sort_button")
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort photos", modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort photos", modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(activeSortOrder.label, style = MaterialTheme.typography.labelMedium)
+                    Text(activeSortOrder.label, style = MaterialTheme.typography.labelSmall)
                 }
                 DropdownMenu(
                     expanded = showSortMenu,
@@ -286,43 +334,43 @@ fun UploadedPhotoLibraryBrowser(
             }
         }
 
-        // Source filter strip (All / My Stock / Shop Photos / Individual Live Boards)
+        // Compact source filter strip (All / My Stock / Shop Photos / Individual Live Boards)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+                .padding(horizontal = 12.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FilterChip(
+            LibrarySourceFilterPill(
+                label = "All (${allUniqueEntries.size})",
                 selected = selectedSourceKey == LibraryPhotoEntry.SOURCE_ALL,
                 onClick = { selectedSourceKey = LibraryPhotoEntry.SOURCE_ALL },
-                label = { Text("All (${allUniqueEntries.size})") },
-                modifier = Modifier.height(34.dp).testTag("library_source_${LibraryPhotoEntry.SOURCE_ALL}")
+                testTag = "library_source_${LibraryPhotoEntry.SOURCE_ALL}"
             )
             if (stockCount > 0) {
-                FilterChip(
+                LibrarySourceFilterPill(
+                    label = "My Stock ($stockCount)",
                     selected = selectedSourceKey == LibraryPhotoEntry.SOURCE_STOCK_LIST,
                     onClick = { selectedSourceKey = LibraryPhotoEntry.SOURCE_STOCK_LIST },
-                    label = { Text("My Stock ($stockCount)") },
-                    modifier = Modifier.height(34.dp).testTag("library_source_${LibraryPhotoEntry.SOURCE_STOCK_LIST}")
+                    testTag = "library_source_${LibraryPhotoEntry.SOURCE_STOCK_LIST}"
                 )
             }
             if (shopPhotosCount > 0) {
-                FilterChip(
+                LibrarySourceFilterPill(
+                    label = "Shop Photos ($shopPhotosCount)",
                     selected = selectedSourceKey == LibraryPhotoEntry.SOURCE_SHOP_PHOTOS,
                     onClick = { selectedSourceKey = LibraryPhotoEntry.SOURCE_SHOP_PHOTOS },
-                    label = { Text("Shop Photos ($shopPhotosCount)") },
-                    modifier = Modifier.height(34.dp).testTag("library_source_${LibraryPhotoEntry.SOURCE_SHOP_PHOTOS}")
+                    testTag = "library_source_${LibraryPhotoEntry.SOURCE_SHOP_PHOTOS}"
                 )
             }
             if (billsCount > 0) {
-                FilterChip(
+                LibrarySourceFilterPill(
+                    label = "Bills ($billsCount)",
                     selected = selectedSourceKey == LibraryPhotoEntry.SOURCE_BILLS,
                     onClick = { selectedSourceKey = LibraryPhotoEntry.SOURCE_BILLS },
-                    label = { Text("Bills ($billsCount)") },
-                    modifier = Modifier.height(34.dp).testTag("library_source_${LibraryPhotoEntry.SOURCE_BILLS}")
+                    testTag = "library_source_${LibraryPhotoEntry.SOURCE_BILLS}"
                 )
             }
             sharedBoards.forEach { board ->
@@ -331,11 +379,11 @@ fun UploadedPhotoLibraryBrowser(
                 if (count > 0) {
                     val key = "BOARD:$code"
                     val title = board.title.trim().ifBlank { code }
-                    FilterChip(
+                    LibrarySourceFilterPill(
+                        label = "$title ($count)",
                         selected = selectedSourceKey == key,
                         onClick = { selectedSourceKey = key },
-                        label = { Text("$title ($count)") },
-                        modifier = Modifier.height(34.dp).testTag("library_source_BOARD_$code")
+                        testTag = "library_source_BOARD_$code"
                     )
                 }
             }
@@ -378,10 +426,10 @@ fun UploadedPhotoLibraryBrowser(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 136.dp),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                columns = GridCells.Adaptive(minSize = 104.dp),
+                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -414,7 +462,7 @@ fun UploadedPhotoLibraryBrowser(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -425,8 +473,10 @@ fun UploadedPhotoLibraryBrowser(
                         } else {
                             "${selectedIds.size} photo(s) selected"
                         },
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (selectedIds.isNotEmpty()) {
                         Text(
@@ -435,7 +485,7 @@ fun UploadedPhotoLibraryBrowser(
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .clickable { selectedIds = emptyList() }
-                                .padding(top = 2.dp)
+                                .padding(top = 1.dp)
                                 .testTag("library_clear_selection_button")
                         )
                     }
@@ -448,11 +498,12 @@ fun UploadedPhotoLibraryBrowser(
                         }
                     },
                     enabled = selectedIds.isNotEmpty(),
-                    modifier = Modifier.height(48.dp).testTag("library_use_in_board_button")
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = Modifier.height(40.dp).testTag("library_use_in_board_button")
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Use in Board (${selectedIds.size})")
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Use in Board (${selectedIds.size})", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -482,6 +533,7 @@ fun UploadedPhotoLibraryBrowser(
                     }
                     ImageMetadataDetailCard(
                         name = entry.title,
+                        sharedName = entry.sharedName,
                         partyName = entry.partyName,
                         price = entry.price,
                         purchase = entry.purchase,
@@ -538,6 +590,50 @@ fun UploadedPhotoLibraryBrowser(
 }
 
 @Composable
+private fun LibrarySourceFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = Modifier
+            .height(28.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
 private fun LibraryPhotoGridCard(
     entry: LibraryPhotoEntry,
     isSelected: Boolean,
@@ -548,7 +644,7 @@ private fun LibraryPhotoGridCard(
         ImageUtils.decodeBitmapFromBase64(entry.imageBase64)
     }
     Card(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
         colors = CardDefaults.cardColors(
             containerColor = if (isSelected) {
@@ -566,7 +662,7 @@ private fun LibraryPhotoGridCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(112.dp)
+                    .height(84.dp)
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 if (bmp != null) {
@@ -584,8 +680,8 @@ private fun LibraryPhotoGridCard(
                     border = BorderStroke(1.5.dp, Color.White),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(6.dp)
-                        .size(26.dp)
+                        .padding(4.dp)
+                        .size(22.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         if (isSelected) {
@@ -593,7 +689,7 @@ private fun LibraryPhotoGridCard(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = "Selected",
                                 tint = Color.White,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                         }
                     }
@@ -604,8 +700,8 @@ private fun LibraryPhotoGridCard(
                     color = Color.Black.copy(alpha = 0.52f),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(28.dp)
+                        .padding(4.dp)
+                        .size(24.dp)
                         .clickable(onClick = onPreview)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -613,7 +709,7 @@ private fun LibraryPhotoGridCard(
                             imageVector = Icons.Rounded.ZoomIn,
                             contentDescription = "Preview ${entry.title}",
                             tint = Color.White,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }
@@ -638,6 +734,7 @@ private fun LibraryPhotoGridCard(
                 notes = entry.notes,
                 extraBadge = sourceBadge,
                 isSelected = isSelected,
+                compact = true,
                 footerTestTag = "library_photo_footer_${entry.id}"
             )
         }

@@ -29,6 +29,12 @@ sealed class FirestoreError(val message: String, val cause: Throwable? = null) {
     class NotFound(cause: Throwable? = null) :
         FirestoreError("Requested item or shared board could not be found.", cause)
 
+    class QuotaExceeded(cause: Throwable? = null) :
+        FirestoreError(
+            "Daily free cloud quota reached (resets at midnight Pacific / 1:30 PM IST). Using offline cached data.",
+            cause
+        )
+
     class Unknown(detail: String, cause: Throwable? = null) :
         FirestoreError(detail.ifBlank { "An unexpected cloud sync error occurred." }, cause)
 
@@ -95,15 +101,16 @@ sealed class FirestoreError(val message: String, val cause: Throwable? = null) {
                 FirebaseFirestoreException.Code.UNAVAILABLE,
                 FirebaseFirestoreException.Code.DEADLINE_EXCEEDED -> NetworkUnavailable(throwable)
                 FirebaseFirestoreException.Code.NOT_FOUND -> NotFound(throwable)
+                FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED -> QuotaExceeded(throwable)
                 else -> {
                     val msg = fsException?.localizedMessage ?: throwable.localizedMessage ?: ""
-                    if (currentUser == null &&
-                        (msg.contains("signed in", ignoreCase = true) ||
-                            msg.contains("authenticated", ignoreCase = true))
-                    ) {
-                        Unauthenticated(throwable)
-                    } else {
-                        Unknown(msg, throwable)
+                    when {
+                        msg.contains("quota", ignoreCase = true) ||
+                            msg.contains("resource_exhausted", ignoreCase = true) -> QuotaExceeded(throwable)
+                        currentUser == null &&
+                            (msg.contains("signed in", ignoreCase = true) ||
+                                msg.contains("authenticated", ignoreCase = true)) -> Unauthenticated(throwable)
+                        else -> Unknown(msg, throwable)
                     }
                 }
             }

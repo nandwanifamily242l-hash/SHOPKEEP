@@ -26,6 +26,7 @@ enum class LibrarySortOrder(val label: String) {
 data class LibraryPhotoEntry(
     val id: String,
     val title: String,
+    val sharedName: String = "",
     val category: String,
     val partyName: String = "",
     val price: String = "",
@@ -110,6 +111,7 @@ object UploadedPhotoLibrary {
                         LibraryPhotoEntry(
                             id = if (idx == 0) "board_${code}_${item.id}" else "board_${code}_${item.id}_extra_$idx",
                             title = item.title.trim().ifBlank { "Photo Note" },
+                            sharedName = item.sharedName.trim(),
                             category = item.category.trim().ifBlank { "Supplies" },
                             partyName = item.partyName.trim(),
                             price = item.price.trim(),
@@ -142,6 +144,7 @@ object UploadedPhotoLibrary {
                         LibraryPhotoEntry(
                             id = if (idx == 0) "stock_${item.id}" else "stock_${item.id}_extra_$idx",
                             title = item.title.trim().ifBlank { "Photo Note" },
+                            sharedName = item.sharedName.trim(),
                             category = item.category.trim().ifBlank { "General Stock" },
                             partyName = item.partyName.trim(),
                             price = item.price.trim(),
@@ -171,6 +174,7 @@ object UploadedPhotoLibrary {
                     LibraryPhotoEntry(
                         id = if (idx == 0) "shop_${photo.id}" else "shop_${photo.id}_extra_$idx",
                         title = photo.title.trim().ifBlank { "Shop Photo" },
+                        sharedName = photo.sharedName.trim(),
                         category = photo.category.trim().ifBlank { "Display Shelves" },
                         partyName = photo.partyName.trim(),
                         price = photo.price.trim(),
@@ -278,6 +282,7 @@ object UploadedPhotoLibrary {
                 ) ?: group.first()
                 val sources = group.map { it.sourceLabel }.distinct()
                 best.copy(
+                    sharedName = best.sharedName.ifBlank { group.firstNotNullOfOrNull { it.sharedName.takeIf(String::isNotBlank) } ?: "" },
                     partyName = best.partyName.ifBlank { group.firstNotNullOfOrNull { it.partyName.takeIf(String::isNotBlank) } ?: "" },
                     price = best.price.ifBlank { group.firstNotNullOfOrNull { it.price.takeIf(String::isNotBlank) } ?: "" },
                     purchase = best.purchase.ifBlank { group.firstNotNullOfOrNull { it.purchase.takeIf(String::isNotBlank) } ?: "" },
@@ -313,6 +318,7 @@ object UploadedPhotoLibrary {
         } else {
             base.filter { entry ->
                 entry.title.contains(q, ignoreCase = true) ||
+                    entry.sharedName.contains(q, ignoreCase = true) ||
                     entry.partyName.contains(q, ignoreCase = true) ||
                     entry.price.contains(q, ignoreCase = true) ||
                     entry.purchase.contains(q, ignoreCase = true) ||
