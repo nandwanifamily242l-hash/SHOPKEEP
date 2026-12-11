@@ -63,6 +63,7 @@ fun ConnectedAlbumsAutoSyncDialog(
     onConnectNewAlbumClick: () -> Unit,
     onQuickConfigureExistingFolder: (FolderInspectionInfo) -> Unit,
     onToggleAutoSync: (treeUri: String, enabled: Boolean) -> Unit,
+    onToggleSkipPreviouslyUploaded: (treeUri: String, skip: Boolean) -> Unit,
     onSyncAllNow: () -> Unit,
     onSyncSingleAlbum: (treeUri: String) -> Unit,
     onRemoveRule: (treeUri: String) -> Unit,
@@ -210,6 +211,38 @@ fun ConnectedAlbumsAutoSyncDialog(
                                         modifier = Modifier.testTag("toggle_album_sync_${rule.albumName}")
                                     )
                                 }
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = "Skip previously uploaded",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            text = if (rule.skipPreviouslyUploaded) {
+                                                "Won't re-upload pics already uploaded before"
+                                            } else {
+                                                "Will include previously uploaded pics on next sync"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = rule.skipPreviouslyUploaded,
+                                        onCheckedChange = { skip ->
+                                            onToggleSkipPreviouslyUploaded(rule.treeUri, skip)
+                                        },
+                                        modifier = Modifier.testTag("toggle_skip_uploaded_${rule.albumName}")
+                                    )
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.End,
@@ -338,7 +371,8 @@ fun ConfigureAlbumAutoSyncDialog(
         partyName: String,
         tags: String,
         autoSyncEnabled: Boolean,
-        uploadExistingPhotos: Boolean
+        uploadExistingPhotos: Boolean,
+        skipPreviouslyUploaded: Boolean
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -348,9 +382,8 @@ fun ConfigureAlbumAutoSyncDialog(
     var partyName by remember(folderInfo.treeUri) { mutableStateOf("") }
     var tags by remember(folderInfo.treeUri) { mutableStateOf("") }
     var autoSyncEnabled by remember(folderInfo.treeUri) { mutableStateOf(true) }
-    var uploadExistingPhotos by remember(folderInfo.treeUri) {
-        mutableStateOf(folderInfo.existingPhotoCount in 1..25)
-    }
+    var uploadExistingPhotos by remember(folderInfo.treeUri) { mutableStateOf(false) }
+    var skipPreviouslyUploaded by remember(folderInfo.treeUri) { mutableStateOf(true) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -475,6 +508,34 @@ fun ConfigureAlbumAutoSyncDialog(
                         onCheckedChange = { autoSyncEnabled = it }
                     )
                 }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Skip previously uploaded photos",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = if (skipPreviouslyUploaded) {
+                                "Default ON — never re-uploads pics already uploaded from this folder"
+                            } else {
+                                "OFF — re-uploads all photos on sync"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = skipPreviouslyUploaded,
+                        onCheckedChange = { skipPreviouslyUploaded = it },
+                        modifier = Modifier.testTag("configure_skip_uploaded_switch")
+                    )
+                }
             }
         },
         confirmButton = {
@@ -485,7 +546,8 @@ fun ConfigureAlbumAutoSyncDialog(
                         partyName,
                         tags,
                         autoSyncEnabled,
-                        uploadExistingPhotos
+                        uploadExistingPhotos,
+                        skipPreviouslyUploaded
                     )
                 },
                 modifier = Modifier.testTag("confirm_connect_album_autosync_button")

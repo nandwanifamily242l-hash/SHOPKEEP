@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ShopKeep Live Checklist</title>
-  <link rel="stylesheet" href="styles.css?v=29" />
+  <link rel="stylesheet" href="styles.css?v=32" />
 </head>
 <body>
   <header class="topbar">
@@ -76,7 +76,10 @@
           <h2 id="boardTitle">Shop Stock Checklist</h2>
           <p id="boardMeta" class="subtitle"></p>
         </div>
-        <span id="liveBadge" class="badge-live">LIVE SYNC</span>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <button id="refreshBoardBtn" type="button" class="btn-cat-reorder" title="Refresh all items from server">↻ Refresh</button>
+          <span id="liveBadge" class="badge-live">LIVE SYNC</span>
+        </div>
       </div>
 
       <div id="viewToolbar" class="view-toolbar">
@@ -276,6 +279,6 @@
     </div>
   </div>
 
-  <script type="module" src="app.js?v=29"></script>
+  <script type="module" src="app.js?v=32"></script>
 </body>
 </html>

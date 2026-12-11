@@ -1359,14 +1359,23 @@ fun ChecklistScreen(
                                 }
                             }
 
-                            if (uiState.sharedChecklists.isNotEmpty()) {
+                            val sortedSharedBoards = remember(
+                                uiState.sharedChecklists,
+                                uiState.sharedBoardSortOption
+                            ) {
+                                viewModel.sortedSharedBoards(
+                                    uiState.sharedChecklists,
+                                    uiState.sharedBoardSortOption
+                                )
+                            }
+                            if (sortedSharedBoards.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    uiState.sharedChecklists.forEach { board ->
+                                    sortedSharedBoards.forEach { board ->
                                         FilterChip(
                                             selected = uiState.activeSharedCode == board.shareCode,
                                             onClick = { viewModel.selectSharedChecklist(board.shareCode) },
@@ -1900,14 +1909,23 @@ fun ChecklistScreen(
     }
 
     if (showManageSharedBoards) {
+        val sortedSharedBoards = remember(uiState.sharedChecklists, uiState.sharedBoardSortOption) {
+            viewModel.sortedSharedBoards(
+                uiState.sharedChecklists,
+                uiState.sharedBoardSortOption
+            )
+        }
         ManageSharedBoardsDialog(
-            boards = uiState.sharedChecklists,
+            boards = sortedSharedBoards,
             activeShareCode = uiState.activeSharedCode,
             onSelectBoard = { code -> viewModel.selectSharedChecklist(code) },
             onCreateNewBoard = { showCreateBoardDialog = true },
             onMoveBoard = { code, dir -> viewModel.moveSharedBoard(code, dir) },
             onRenameBoard = { code, newTitle -> viewModel.renameSharedBoard(code, newTitle) },
             onDeleteBoard = { code -> viewModel.deleteSharedBoard(code) },
+            onSortBoardsAtoZ = {
+                viewModel.setSharedBoardSortOption(ChecklistSortOption.ALPHABETICAL_ASC)
+            },
             onDismiss = { showManageSharedBoards = false }
         )
     }
@@ -2556,10 +2574,13 @@ fun ChecklistScreen(
         } else {
             UploadedPhotoLibrary.TARGET_PERSONAL_STOCK
         }
-        val photoCategories = remember(uiState.photos) {
-            (viewModel.defaultPhotoCategories + uiState.photos.map { it.category })
-                .distinct()
-                .sortedWith { a, b -> CategorySortHelper.compareNaturally(a, b) }
+        val photoCategories = remember(
+            uiState.photos,
+            uiState.customPhotoCategories,
+            uiState.hiddenPhotoCategories,
+            uiState.photoCategorySortOption
+        ) {
+            viewModel.distinctPhotoCategories(uiState)
         }
         UploadedPhotoLibraryDialog(
             entries = uploadedLibraryEntries,

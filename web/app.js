@@ -12,9 +12,14 @@ import {
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
 import {
   initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  CACHE_SIZE_UNLIMITED,
   doc,
   getDoc,
+  getDocFromCache,
   getDocs,
+  getDocsFromCache,
   collection,
   onSnapshot,
   setDoc,
@@ -22,7 +27,8 @@ import {
   deleteDoc,
   writeBatch,
   query,
-  where
+  where,
+  orderBy
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -37,16 +43,49 @@ const firebaseConfig = {
 const DATABASE_ID = "ai-studio-android-homekeep-8502e84b-2339-4853-b108-eaf44e3bbe94";
 const PUBLIC_DEFAULT_DOC = "PUBLIC_DEFAULT";
 const KNOWN_BOARDS_STORAGE_KEY = "shopkeep_known_boards_v1";
-const FIRESTORE_REST_BASE =
-  `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${DATABASE_ID}/documents`;
+const WEB_WM_PREFIX = "shopkeep_web_wm_v1_";
+const BOARD_META_PREFIX = "shopkeep_web_board_meta_v1_";
+const PUBLIC_DIR_STORAGE_KEY = "shopkeep_web_public_dir_v1";
+const PUBLIC_DIR_CHECKED_AT_KEY = "shopkeep_web_public_dir_checked_at_v1";
+const OWNED_BOARDS_PREFIX = "shopkeep_web_owned_boards_v1_";
+const OWNED_BOARDS_CHECKED_PREFIX = "shopkeep_web_owned_checked_v1_";
+const DIRECTORY_SYNC_TTL_MS = 10 * 60 * 1000;
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
-const db = initializeFirestore(
-  app,
-  { experimentalForceLongPolling: true },
-  DATABASE_ID
-);
+let db;
+try {
+  db = initializeFirestore(
+    app,
+    {
+      experimentalForceLongPolling: true,
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+        cacheSizeBytes: CACHE_SIZE_UNLIMITED
+      })
+    },
+    DATABASE_ID
+  );
+} catch {
+  try {
+    db = initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager()
+        })
+      },
+      DATABASE_ID
+    );
+  } catch {
+    db = initializeFirestore(
+      app,
+      { experimentalForceLongPolling: true },
+      DATABASE_ID
+    );
+  }
+}
 const provider = new GoogleAuthProvider();
 
 const codeInput = document.getElementById("codeInput");
@@ -58,6 +97,8 @@ const emptyDesc = document.getElementById("emptyDesc");
 const retryLoadBtn = document.getElementById("retryLoadBtn");
 const boardTitle = document.getElementById("boardTitle");
 const boardMeta = document.getElementById("boardMeta");
+const liveBadge = document.getElementById("liveBadge");
+const refreshBoardBtn = document.getElementById("refreshBoardBtn");
 const boardSwitcherCard = document.getElementById("boardSwitcherCard");
 const boardSwitcherBar = document.getElementById("boardSwitcherBar");
 const boardSelect = document.getElementById("boardSelect");
@@ -134,7 +175,11 @@ const accessBadge = document.getElementById("accessBadge");
 let currentUser = null;
 let currentBoardData = null;
 let latestItemsList = [];
+let boardItemsMap = new Map();
 let hasItemsLoadedForBoard = false;
+let isOfflineCacheMode = false;
+let boardOpenSequence = 0;
+let openingCodeInFlight = null;
 let unsubDefault = null;
 let unsubOwned = null;
 let unsubBoard = null;
@@ -178,77 +223,268 @@ function normalizeShareCode(raw) {
     .toUpperCase();
 }
 
-function decodeFirestoreValue(val) {
-  if (!val || typeof val !== "object") return undefined;
-  if ("stringValue" in val) return val.stringValue;
-  if ("booleanValue" in val) return Boolean(val.booleanValue);
-  if ("integerValue" in val) return Number(val.integerValue);
-  if ("doubleValue" in val) return Number(val.doubleValue);
-  if ("timestampValue" in val) return Date.parse(val.timestampValue) || 0;
-  if ("nullValue" in val) return null;
-  if ("arrayValue" in val) {
-    const arr = val.arrayValue && Array.isArray(val.arrayValue.values) ? val.arrayValue.values : [];
-    return arr.map(decodeFirestoreValue);
-  }
-  if ("mapValue" in val) {
-    const fields = (val.mapValue && val.mapValue.fields) || {};
-    const out = {};
-    for (const [k, v] of Object.entries(fields)) {
-      out[k] = decodeFirestoreValue(v);
-    }
-    return out;
-  }
-  return undefined;
-}
-
-function decodeFirestoreDoc(docObj) {
-  if (!docObj || !docObj.fields) return null;
-  const id = String(docObj.name || "").split("/").pop() || "";
-  const data = decodeFirestoreValue({ mapValue: { fields: docObj.fields } }) || {};
-  return { id, ...data };
-}
-
-async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+function getWebWatermark(key) {
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
-  } finally {
-    window.clearTimeout(timer);
+    const raw = window.localStorage.getItem(`${WEB_WM_PREFIX}${key}`);
+    const num = Number(raw);
+    return Number.isFinite(num) && num > 0 ? num : 0;
+  } catch {
+    return 0;
   }
 }
 
-async function fetchFirestoreDocRest(path) {
-  const url = `${FIRESTORE_REST_BASE}/${path}?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
-  const res = await fetchWithTimeout(url, { method: "GET" });
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const json = await res.json();
-  return decodeFirestoreDoc(json);
-}
-
-async function fetchBoardItemsRest(code) {
-  const url = `${FIRESTORE_REST_BASE}/shared_checklists/${encodeURIComponent(code)}:runQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
-  const res = await fetchWithTimeout(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId: "items" }]
-      }
-    })
-  }, 15000);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const rows = await res.json();
-  if (!Array.isArray(rows)) return [];
-  const items = [];
-  for (const row of rows) {
-    if (row && row.document) {
-      const decoded = decodeFirestoreDoc(row.document);
-      if (decoded) items.push(decoded);
+function setWebWatermark(key, value) {
+  try {
+    if (Number.isFinite(value) && value > 0) {
+      window.localStorage.setItem(`${WEB_WM_PREFIX}${key}`, String(Math.floor(value)));
     }
+  } catch {
+    // Ignore storage quota / privacy mode errors
   }
-  return items;
+}
+
+function clearWebWatermark(key) {
+  try {
+    window.localStorage.removeItem(`${WEB_WM_PREFIX}${key}`);
+    window.localStorage.removeItem(`${WEB_WM_PREFIX}${key}_empty`);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function isWebKnownEmpty(key) {
+  try {
+    return window.localStorage.getItem(`${WEB_WM_PREFIX}${key}_empty`) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function setWebKnownEmpty(key, empty) {
+  try {
+    window.localStorage.setItem(`${WEB_WM_PREFIX}${key}_empty`, empty ? "1" : "0");
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function isQuotaOrOfflineError(err) {
+  const code = String(err?.code || "").toLowerCase();
+  const msg = String(err?.message || "").toLowerCase();
+  return (
+    code.includes("resource-exhausted") ||
+    code.includes("unavailable") ||
+    code.includes("deadline-exceeded") ||
+    msg.includes("quota") ||
+    msg.includes("resource_exhausted") ||
+    msg.includes("offline") ||
+    msg.includes("failed to get document because the client is offline") ||
+    msg.includes("network")
+  );
+}
+
+function formatQuotaFriendlyError(err) {
+  const msg = String(err?.message || "").toLowerCase();
+  if (isQuotaOrOfflineError(err) && (msg.includes("quota") || msg.includes("resource_exhausted"))) {
+    return "Daily free cloud read limit (50,000 reads/day) was reached for today. It resets automatically at midnight Pacific Time (1:30 PM IST). Any board you opened earlier still opens from browser cache.";
+  }
+  return err?.message || "Check your internet connection and tap Retry.";
+}
+
+function saveBoardMetaLocal(code, boardData) {
+  const cleanCode = normalizeShareCode(code);
+  if (!cleanCode || !boardData) return;
+  try {
+    const slim = {
+      shareCode: cleanCode,
+      title: boardData.title || "ShopKeep Checklist",
+      categories: Array.isArray(boardData.categories) ? boardData.categories : [],
+      hideItemName: boardData.hideItemName !== false,
+      isPublicEditable: boardData.isPublicEditable !== false,
+      ownerId: boardData.ownerId || "",
+      memberIds: Array.isArray(boardData.memberIds) ? boardData.memberIds : [],
+      sortOrder: typeof boardData.sortOrder === "number" ? boardData.sortOrder : 0,
+      updatedAt: toMillis(boardData.updatedAt)
+    };
+    window.localStorage.setItem(`${BOARD_META_PREFIX}${cleanCode}`, JSON.stringify(slim));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+function loadBoardMetaLocal(code) {
+  const cleanCode = normalizeShareCode(code);
+  if (!cleanCode) return null;
+  try {
+    const raw = window.localStorage.getItem(`${BOARD_META_PREFIX}${cleanCode}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePublicDirLocal(data) {
+  if (!data || typeof data !== "object") return;
+  try {
+    window.localStorage.setItem(PUBLIC_DIR_STORAGE_KEY, JSON.stringify(data));
+    window.localStorage.setItem(PUBLIC_DIR_CHECKED_AT_KEY, String(Date.now()));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadPublicDirLocal() {
+  try {
+    const raw = window.localStorage.getItem(PUBLIC_DIR_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function getLastPublicDirCheckAt() {
+  try {
+    const n = Number(window.localStorage.getItem(PUBLIC_DIR_CHECKED_AT_KEY));
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveOwnedBoardsLocal(uid, list) {
+  if (!uid || !Array.isArray(list)) return;
+  try {
+    window.localStorage.setItem(`${OWNED_BOARDS_PREFIX}${uid}`, JSON.stringify(list));
+    window.localStorage.setItem(`${OWNED_BOARDS_CHECKED_PREFIX}${uid}`, String(Date.now()));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadOwnedBoardsLocal(uid) {
+  if (!uid) return [];
+  try {
+    const raw = window.localStorage.getItem(`${OWNED_BOARDS_PREFIX}${uid}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function getLastOwnedCheckAt(uid) {
+  if (!uid) return 0;
+  try {
+    const n = Number(window.localStorage.getItem(`${OWNED_BOARDS_CHECKED_PREFIX}${uid}`));
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+let mirrorDbPromise = null;
+function openMirrorDb() {
+  if (mirrorDbPromise) return mirrorDbPromise;
+  if (typeof window === "undefined" || !("indexedDB" in window)) {
+    return Promise.resolve(null);
+  }
+  mirrorDbPromise = new Promise((resolve) => {
+    try {
+      const req = window.indexedDB.open("shopkeep_local_mirror_v1", 1);
+      req.onupgradeneeded = () => {
+        const dbInst = req.result;
+        if (!dbInst.objectStoreNames.contains("kv")) {
+          dbInst.createObjectStore("kv");
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return mirrorDbPromise;
+}
+
+async function idbMirrorGet(key) {
+  try {
+    const dbInst = await openMirrorDb();
+    if (!dbInst) return null;
+    return await new Promise((resolve) => {
+      try {
+        const tx = dbInst.transaction("kv", "readonly");
+        const store = tx.objectStore("kv");
+        const req = store.get(key);
+        req.onsuccess = () => resolve(req.result ?? null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function idbMirrorSet(key, value) {
+  try {
+    const dbInst = await openMirrorDb();
+    if (!dbInst) return false;
+    return await new Promise((resolve) => {
+      try {
+        const tx = dbInst.transaction("kv", "readwrite");
+        const store = tx.objectStore("kv");
+        const req = store.put(value, key);
+        req.onsuccess = () => resolve(true);
+        req.onerror = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+  } catch {
+    return false;
+  }
+}
+
+const mirrorSaveTimers = new Map();
+function scheduleMirrorBoardItems(code, items) {
+  const cleanCode = normalizeShareCode(code);
+  if (!cleanCode || !Array.isArray(items) || items.length === 0) return;
+  if (mirrorSaveTimers.has(cleanCode)) {
+    window.clearTimeout(mirrorSaveTimers.get(cleanCode));
+  }
+  const timerId = window.setTimeout(() => {
+    mirrorSaveTimers.delete(cleanCode);
+    const snapshot = items.map((it) => ({ ...it }));
+    idbMirrorSet(`board_items_${cleanCode}`, snapshot);
+  }, 250);
+  mirrorSaveTimers.set(cleanCode, timerId);
+}
+
+function setLiveBadgeState(offline, labelText) {
+  isOfflineCacheMode = Boolean(offline);
+  if (!liveBadge) return;
+  liveBadge.classList.toggle("offline", isOfflineCacheMode);
+  liveBadge.textContent = labelText || (isOfflineCacheMode ? "CACHED OFFLINE" : "LIVE SYNC");
+}
+
+function itemWatermarkTs(item) {
+  return Math.max(toMillis(item?.updatedAt), toMillis(item?.createdAt));
+}
+
+function maxItemsWatermark(items) {
+  let maxTs = 0;
+  items.forEach((it) => {
+    const ts = itemWatermarkTs(it);
+    if (ts > maxTs) maxTs = ts;
+  });
+  return maxTs;
 }
 
 function loadLocalBoards() {
@@ -794,7 +1030,7 @@ function refreshAccessUi() {
   }
 }
 
-function subscribeToOwnedBoards(uid) {
+async function subscribeToOwnedBoards(uid) {
   if (unsubOwned) {
     unsubOwned();
     unsubOwned = null;
@@ -804,31 +1040,51 @@ function subscribeToOwnedBoards(uid) {
     renderBoardSwitcher();
     return;
   }
+
+  const localList = loadOwnedBoardsLocal(uid);
+  if (localList.length > 0) {
+    ownedBoards = localList;
+    renderBoardSwitcher();
+  }
+
   const ownedQuery = query(
     collection(db, "shared_checklists"),
     where("memberIds", "array-contains", uid)
   );
-  unsubOwned = onSnapshot(
-    ownedQuery,
-    (snap) => {
-      const list = [];
-      snap.forEach((docSnap) => {
-        const data = docSnap.data() || {};
-        const code = normalizeShareCode(data.shareCode || docSnap.id);
-        if (!code || code === PUBLIC_DEFAULT_DOC) return;
-        list.push({
-          shareCode: code,
-          title: String(data.title || "Shop Checklist").trim(),
-          sortOrder: typeof data.sortOrder === "number" ? data.sortOrder : 0
-        });
+
+  const parseSnap = (snap) => {
+    const list = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() || {};
+      const code = normalizeShareCode(data.shareCode || docSnap.id);
+      if (!code || code === PUBLIC_DEFAULT_DOC) return;
+      list.push({
+        shareCode: code,
+        title: String(data.title || "Shop Checklist").trim(),
+        sortOrder: typeof data.sortOrder === "number" ? data.sortOrder : 0
       });
-      ownedBoards = list;
+    });
+    return list;
+  };
+
+  try {
+    const cachedSnap = await getDocsFromCache(ownedQuery).catch(() => null);
+    if (cachedSnap && !cachedSnap.empty) {
+      ownedBoards = parseSnap(cachedSnap);
+      saveOwnedBoardsLocal(uid, ownedBoards);
       renderBoardSwitcher();
-    },
-    () => {
-      // Ignore transient query errors; public directory still works
     }
-  );
+    const lastCheck = getLastOwnedCheckAt(uid);
+    if (ownedBoards.length > 0 && lastCheck > 0 && (Date.now() - lastCheck) < DIRECTORY_SYNC_TTL_MS) {
+      return;
+    }
+    const serverSnap = await getDocs(ownedQuery);
+    ownedBoards = parseSnap(serverSnap);
+    saveOwnedBoardsLocal(uid, ownedBoards);
+    renderBoardSwitcher();
+  } catch {
+    // Keep cached ownedBoards cleanly on quota/offline errors
+  }
 }
 
 onAuthStateChanged(auth, (user) => {
@@ -1205,6 +1461,8 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
         if (!canManageStock()) return;
         try {
           await deleteDoc(doc(db, "shared_checklists", activeCode, "items", item.id));
+          boardItemsMap.delete(item.id);
+          renderItems(Array.from(boardItemsMap.values()));
         } catch (err) {
           alert("Could not remove item: " + (err?.message || "Permission denied"));
         }
@@ -1295,6 +1553,8 @@ function buildTextItemRow(item, { canToggle, canManage, showCategoryTag = false 
       if (!canManageStock()) return;
       try {
         await deleteDoc(doc(db, "shared_checklists", activeCode, "items", item.id));
+        boardItemsMap.delete(item.id);
+        renderItems(Array.from(boardItemsMap.values()));
       } catch (err) {
         alert("Could not remove item: " + (err?.message || "Permission denied"));
       }
@@ -1359,8 +1619,12 @@ function normalizeSnapshotDocs(snapOrArray) {
 function renderItems(snapOrArray) {
   const rawItems = normalizeSnapshotDocs(snapOrArray);
   rawItems.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+  boardItemsMap = new Map(rawItems.map((it) => [it.id, { ...it }]));
   latestItemsList = rawItems;
   hasItemsLoadedForBoard = true;
+  if (activeCode && rawItems.length > 0) {
+    scheduleMirrorBoardItems(activeCode, rawItems);
+  }
 
   const allItems = [];
   const grouped = new Map();
@@ -1381,7 +1645,11 @@ function renderItems(snapOrArray) {
   if (currentBoardData) {
     const modeText = currentBoardData.isPublicEditable === false ? "View Only" : "View & Mark Only";
     const photoCount = allItems.filter(hasPhoto).length;
-    boardMeta.textContent = `${pendingCount} pending • ${totalCount} items (${photoCount} photos) • ${modeText}`;
+    const isQuotaBadge = liveBadge && liveBadge.textContent && liveBadge.textContent.includes("QUOTA");
+    const offlineNote = isOfflineCacheMode
+      ? (isQuotaBadge ? " • Cached copy (daily cloud quota reached — resets 1:30 PM IST)" : " • Cached offline")
+      : "";
+    boardMeta.textContent = `${pendingCount} pending • ${totalCount} items (${photoCount} photos) • ${modeText}${offlineNote}`;
   }
 
   const canToggle = canToggleChecklist();
@@ -1421,13 +1689,15 @@ function renderItems(snapOrArray) {
     }
 
     const unmarkedPhotos = visibleItems.filter((it) => hasPhoto(it) && !isItemChecked(it));
-    const markedPhotos = visibleItems
-      .filter((it) => hasPhoto(it) && isItemChecked(it))
-      .sort((a, b) => toMillis(a.updatedAt) - toMillis(b.updatedAt));
+    const markedPhotos = sortCategoryItems(
+      visibleItems.filter((it) => hasPhoto(it) && isItemChecked(it)),
+      itemSortMode
+    );
     const unmarkedText = visibleItems.filter((it) => !hasPhoto(it) && !isItemChecked(it));
-    const markedText = visibleItems
-      .filter((it) => !hasPhoto(it) && isItemChecked(it))
-      .sort((a, b) => toMillis(a.updatedAt) - toMillis(b.updatedAt));
+    const markedText = sortCategoryItems(
+      visibleItems.filter((it) => !hasPhoto(it) && isItemChecked(it)),
+      itemSortMode
+    );
 
     const wrapper = document.createElement("div");
     wrapper.className = "cat-card";
@@ -1528,12 +1798,14 @@ function renderItems(snapOrArray) {
 
     const unmarkedPhotos = catItems.filter((it) => hasPhoto(it) && !isItemChecked(it));
     const unmarkedText = catItems.filter((it) => !hasPhoto(it) && !isItemChecked(it));
-    const markedText = catItems
-      .filter((it) => !hasPhoto(it) && isItemChecked(it))
-      .sort((a, b) => toMillis(a.updatedAt) - toMillis(b.updatedAt));
-    const markedPhotos = catItems
-      .filter((it) => hasPhoto(it) && isItemChecked(it))
-      .sort((a, b) => toMillis(a.updatedAt) - toMillis(b.updatedAt));
+    const markedText = sortCategoryItems(
+      catItems.filter((it) => !hasPhoto(it) && isItemChecked(it)),
+      itemSortMode
+    );
+    const markedPhotos = sortCategoryItems(
+      catItems.filter((it) => hasPhoto(it) && isItemChecked(it)),
+      itemSortMode
+    );
 
     if (unmarkedPhotos.length > 0) {
       card.appendChild(buildPhotoGridElement(unmarkedPhotos, { canToggle, canManage }));
@@ -1567,9 +1839,25 @@ function applyBoardData(code, boardData) {
   }
   currentBoardData = boardData;
   boardTitle.textContent = currentBoardData.title || "ShopKeep Checklist";
+  saveBoardMetaLocal(code, currentBoardData);
   rememberBoardLocally(code, boardTitle.textContent);
   renderBoardSwitcher();
   refreshAccessUi();
+}
+
+function buildFallbackBoardMeta(code) {
+  const localMeta = loadBoardMetaLocal(code);
+  if (localMeta) return localMeta;
+  const known = [...publicDirectoryBoards, ...ownedBoards, ...localKnownBoards]
+    .find((b) => normalizeShareCode(b.shareCode) === code);
+  if (!known) return null;
+  return {
+    shareCode: code,
+    title: known.title || code,
+    categories: [],
+    hideItemName: true,
+    isPublicEditable: false
+  };
 }
 
 function isPermissionDeniedError(err) {
@@ -1582,13 +1870,26 @@ function isPermissionDeniedError(err) {
   );
 }
 
-async function openBoard(rawCode) {
+async function openBoard(rawCode, { forceServer = false } = {}) {
   let code = normalizeShareCode(rawCode);
   if (!code) return;
 
   if (code === PUBLIC_DEFAULT_DOC) {
+    const defaultRef = doc(db, "shared_checklists", PUBLIC_DEFAULT_DOC);
     try {
-      const defaultData = await fetchFirestoreDocRest(`shared_checklists/${PUBLIC_DEFAULT_DOC}`);
+      let defaultData = !forceServer ? loadPublicDirLocal() : null;
+      if (!defaultData && !forceServer) {
+        const defaultCacheSnap = await getDocFromCache(defaultRef).catch(() => null);
+        if (defaultCacheSnap && defaultCacheSnap.exists()) {
+          defaultData = defaultCacheSnap.data();
+          savePublicDirLocal(defaultData);
+        }
+      }
+      if (!defaultData || forceServer) {
+        const defaultServerSnap = await getDoc(defaultRef);
+        defaultData = defaultServerSnap && defaultServerSnap.exists() ? defaultServerSnap.data() : null;
+        if (defaultData) savePublicDirLocal(defaultData);
+      }
       const resolved = defaultData ? normalizeShareCode(defaultData.activeShareCode) : "";
       if (resolved && resolved !== PUBLIC_DEFAULT_DOC) {
         code = resolved;
@@ -1605,87 +1906,274 @@ async function openBoard(rawCode) {
     }
   }
 
-  if (activeCode === code && unsubBoard && unsubItems) return;
+  if (!forceServer && activeCode === code && ((unsubBoard && unsubItems) || openingCodeInFlight === code)) return;
 
+  const seq = ++boardOpenSequence;
+  openingCodeInFlight = code;
   activeCode = code;
+  currentBoardData = null;
   latestItemsList = [];
+  boardItemsMap = new Map();
   hasItemsLoadedForBoard = false;
+  setLiveBadgeState(false, forceServer ? "REFRESHING..." : "LIVE SYNC");
   customAlbumOrder = loadCustomAlbumOrder(code);
   if (codeInput) codeInput.value = code;
   renderBoardSwitcher();
 
-  if (unsubBoard) unsubBoard();
-  if (unsubItems) unsubItems();
+  if (unsubBoard) {
+    unsubBoard();
+    unsubBoard = null;
+  }
+  if (unsubItems) {
+    unsubItems();
+    unsubItems = null;
+  }
 
   boardSection.classList.remove("hidden");
   emptyState.classList.add("hidden");
   if (retryLoadBtn) retryLoadBtn.classList.add("hidden");
   boardTitle.textContent = "Loading Live Checklist...";
   boardMeta.textContent = `Connecting to board ${code}...`;
-  categoriesContainer.innerHTML = '<p class="subtitle">Loading items and photos...</p>';
+  categoriesContainer.innerHTML = '<p class="subtitle">Loading items...</p>';
 
-  // Fast REST bootstrap so the board and photos render immediately on mobile networks
-  fetchFirestoreDocRest(`shared_checklists/${encodeURIComponent(code)}`)
-    .then((data) => applyBoardData(code, data))
-    .catch((err) => {
-      if (activeCode === code && !currentBoardData) {
-        boardMeta.textContent = `Syncing (${err?.message || "network"})...`;
-      }
-    });
+  try {
+    const boardRef = doc(db, "shared_checklists", code);
+    const itemsColRef = collection(db, "shared_checklists", code, "items");
+    const wmKey = `items_${code}`;
 
-  fetchBoardItemsRest(code)
-    .then((items) => {
-      if (activeCode === code && !hasItemsLoadedForBoard) {
-        renderItems(items);
+    // 1. Instant local cache bootstrap (0 server reads) — Firestore cache + localStorage/IndexedDB mirror
+    try {
+      const localMeta = loadBoardMetaLocal(code);
+      if (localMeta) {
+        applyBoardData(code, localMeta);
       }
-    })
-    .catch((err) => {
-      if (activeCode === code && !hasItemsLoadedForBoard) {
-        categoriesContainer.innerHTML = `<p class="subtitle">Loading live stream (${err?.message || "retrying"})...</p>`;
+      const cachedBoardSnap = await getDocFromCache(boardRef).catch(() => null);
+      if (boardOpenSequence !== seq || activeCode !== code) return;
+      if (cachedBoardSnap && cachedBoardSnap.exists()) {
+        applyBoardData(code, cachedBoardSnap.data());
+      } else if (!currentBoardData) {
+        const fallbackMeta = buildFallbackBoardMeta(code);
+        if (fallbackMeta) {
+          currentBoardData = fallbackMeta;
+          boardTitle.textContent = fallbackMeta.title || code;
+          refreshAccessUi();
+        }
       }
-    });
+    } catch {
+      // Ignore cache miss
+    }
 
-  // Real-time SDK listeners for live mark/unmark & stock updates
-  const boardRef = doc(db, "shared_checklists", code);
-  unsubBoard = onSnapshot(
-    boardRef,
-    (snap) => {
-      if (activeCode !== code) return;
-      applyBoardData(code, snap.exists() ? snap.data() : null);
-    },
-    (err) => {
-      if (activeCode === code && !currentBoardData) {
-        if (isPermissionDeniedError(err)) {
-          boardTitle.textContent = "Permission Required";
-          boardMeta.textContent = "Permission denied for this checklist link. Ask the owner to update Firestore rules or sign in with Google.";
-          if (signInBtn && !currentUser) signInBtn.classList.remove("hidden");
+    try {
+      const [cachedItemsSnap, mirroredItems] = await Promise.all([
+        getDocsFromCache(itemsColRef).catch(() => null),
+        idbMirrorGet(`board_items_${code}`)
+      ]);
+      if (boardOpenSequence !== seq || activeCode !== code) return;
+      if (Array.isArray(mirroredItems) && mirroredItems.length > 0) {
+        mirroredItems.forEach((it) => {
+          if (it && it.id) boardItemsMap.set(it.id, it);
+        });
+      }
+      if (cachedItemsSnap && !cachedItemsSnap.empty) {
+        cachedItemsSnap.docs.forEach((d) => {
+          boardItemsMap.set(d.id, { id: d.id, ...d.data() });
+        });
+      }
+      if (boardItemsMap.size > 0) {
+        renderItems(Array.from(boardItemsMap.values()));
+      }
+    } catch {
+      // Ignore cache miss
+    }
+
+    if (boardOpenSequence !== seq || activeCode !== code) return;
+
+    // 2. Single board metadata listener
+    unsubBoard = onSnapshot(
+      boardRef,
+      (snap) => {
+        if (boardOpenSequence !== seq || activeCode !== code) return;
+        setLiveBadgeState(false, "LIVE SYNC");
+        applyBoardData(code, snap.exists() ? snap.data() : null);
+      },
+      (err) => {
+        if (boardOpenSequence !== seq || activeCode !== code) return;
+        if (isQuotaOrOfflineError(err)) {
+          if (!currentBoardData) {
+            const fallbackMeta = buildFallbackBoardMeta(code);
+            if (fallbackMeta) {
+              currentBoardData = fallbackMeta;
+              boardTitle.textContent = fallbackMeta.title || code;
+              refreshAccessUi();
+            }
+          }
+          if (currentBoardData || boardItemsMap.size > 0 || hasItemsLoadedForBoard) {
+            setLiveBadgeState(true, "CACHED • QUOTA");
+            renderItems(Array.from(boardItemsMap.values()));
+            return;
+          }
+        }
+        if (!currentBoardData) {
+          if (isPermissionDeniedError(err)) {
+            boardTitle.textContent = "Permission Required";
+            boardMeta.textContent = "Permission denied for this checklist link. Ask the owner to update Firestore rules or sign in with Google.";
+            if (signInBtn && !currentUser) signInBtn.classList.remove("hidden");
+          } else {
+            boardTitle.textContent = isQuotaOrOfflineError(err)
+              ? "Daily Cloud Read Limit Reached"
+              : "Unable to connect to live board";
+            boardMeta.textContent = formatQuotaFriendlyError(err);
+          }
+        }
+      }
+    );
+
+    // 3. Initial full read ONLY on truly cold cache; Refresh uses delta query when cache exists!
+    let watermark = getWebWatermark(wmKey);
+    const knownEmpty = !forceServer && isWebKnownEmpty(wmKey);
+
+    if (boardItemsMap.size > 0) {
+      const cacheMaxTs = maxItemsWatermark(Array.from(boardItemsMap.values()));
+      if (cacheMaxTs > watermark) {
+        watermark = cacheMaxTs;
+        setWebWatermark(wmKey, watermark);
+      } else if (watermark <= 0) {
+        watermark = 1;
+        setWebWatermark(wmKey, watermark);
+      }
+      setWebKnownEmpty(wmKey, false);
+    }
+
+    if (forceServer && boardItemsMap.size > 0 && watermark > 0) {
+      try {
+        const [freshBoardSnap, deltaSnap] = await Promise.all([
+          getDoc(boardRef),
+          getDocs(query(itemsColRef, where("updatedAt", ">", watermark)))
+        ]);
+        if (boardOpenSequence !== seq || activeCode !== code) return;
+        if (freshBoardSnap && freshBoardSnap.exists()) {
+          applyBoardData(code, freshBoardSnap.data());
+        }
+        if (deltaSnap && !deltaSnap.empty) {
+          let maxSeen = watermark;
+          deltaSnap.docs.forEach((docSnap) => {
+            const item = { id: docSnap.id, ...docSnap.data() };
+            boardItemsMap.set(docSnap.id, item);
+            const ts = itemWatermarkTs(item);
+            if (ts > maxSeen) maxSeen = ts;
+          });
+          if (maxSeen > watermark) {
+            watermark = maxSeen;
+            setWebWatermark(wmKey, watermark);
+          }
+        }
+        setLiveBadgeState(false, "LIVE SYNC");
+        renderItems(Array.from(boardItemsMap.values()));
+      } catch (err) {
+        if (boardOpenSequence !== seq || activeCode !== code) return;
+        if (isQuotaOrOfflineError(err)) {
+          setLiveBadgeState(true, "CACHED • QUOTA");
+          renderItems(Array.from(boardItemsMap.values()));
+        }
+      }
+    } else if ((watermark <= 0 && !knownEmpty) || (boardItemsMap.size === 0 && !knownEmpty)) {
+      try {
+        const initialSnap = await getDocs(itemsColRef);
+        if (boardOpenSequence !== seq || activeCode !== code) return;
+        boardItemsMap.clear();
+        initialSnap.docs.forEach((d) => {
+          boardItemsMap.set(d.id, { id: d.id, ...d.data() });
+        });
+        if (initialSnap.empty) {
+          watermark = 0;
+          clearWebWatermark(wmKey);
+          setWebKnownEmpty(wmKey, true);
         } else {
-          boardTitle.textContent = "Unable to connect to live board";
-          boardMeta.textContent = err?.message || "Check internet connection.";
+          watermark = maxItemsWatermark(Array.from(boardItemsMap.values())) || Date.now();
+          setWebWatermark(wmKey, watermark);
+          setWebKnownEmpty(wmKey, false);
+        }
+        setLiveBadgeState(false, "LIVE SYNC");
+        renderItems(Array.from(boardItemsMap.values()));
+      } catch (err) {
+        if (boardOpenSequence !== seq || activeCode !== code) return;
+        if (boardItemsMap.size > 0 && isQuotaOrOfflineError(err)) {
+          setLiveBadgeState(true, "CACHED • QUOTA");
+          renderItems(Array.from(boardItemsMap.values()));
+        } else {
+          const friendly = isPermissionDeniedError(err)
+            ? "Permission denied reading items for this checklist. Sign in with the board owner's Google account or refresh after the owner shares an updated link."
+            : formatQuotaFriendlyError(err);
+          setLiveBadgeState(true, isQuotaOrOfflineError(err) ? "QUOTA LIMIT" : "OFFLINE");
+          categoriesContainer.innerHTML = `<p class="subtitle">${friendly}</p>`;
+          if (isPermissionDeniedError(err) && signInBtn && !currentUser) {
+            signInBtn.classList.remove("hidden");
+          }
+          return;
         }
       }
     }
-  );
 
-  const itemsColRef = collection(db, "shared_checklists", code, "items");
-  unsubItems = onSnapshot(
-    itemsColRef,
-    (snap) => {
-      if (activeCode !== code) return;
-      renderItems(snap);
-    },
-    (err) => {
-      if (activeCode === code && !hasItemsLoadedForBoard) {
-        const friendly = isPermissionDeniedError(err)
-          ? "Permission denied reading items for this checklist. Sign in with the board owner's Google account or refresh after the owner shares an updated link."
-          : (err?.message || "Connection error");
-        categoriesContainer.innerHTML = `<p class="subtitle">Unable to load items: ${friendly}</p>`;
-        if (isPermissionDeniedError(err) && signInBtn && !currentUser) {
-          signInBtn.classList.remove("hidden");
+    if (boardOpenSequence !== seq || activeCode !== code) return;
+
+    // 4. Delta-only real-time listener (reads only newly added/edited/marked items)
+    const deltaQuery = query(itemsColRef, where("updatedAt", ">", watermark));
+    unsubItems = onSnapshot(
+      deltaQuery,
+      (snap) => {
+        if (boardOpenSequence !== seq || activeCode !== code) return;
+        setLiveBadgeState(false, "LIVE SYNC");
+        if (snap.empty) {
+          if (!hasItemsLoadedForBoard) {
+            renderItems(Array.from(boardItemsMap.values()));
+          }
+          return;
+        }
+        let maxSeen = watermark;
+        snap.docs.forEach((docSnap) => {
+          const item = { id: docSnap.id, ...docSnap.data() };
+          boardItemsMap.set(docSnap.id, item);
+          const ts = itemWatermarkTs(item);
+          if (ts > maxSeen) maxSeen = ts;
+        });
+        if (maxSeen > watermark) {
+          watermark = maxSeen;
+          setWebWatermark(wmKey, watermark);
+        }
+        setWebKnownEmpty(wmKey, false);
+        renderItems(Array.from(boardItemsMap.values()));
+      },
+      (err) => {
+        if (boardOpenSequence !== seq || activeCode !== code) return;
+        if ((boardItemsMap.size > 0 || hasItemsLoadedForBoard || currentBoardData) && isQuotaOrOfflineError(err)) {
+          setLiveBadgeState(true, "CACHED • QUOTA");
+          renderItems(Array.from(boardItemsMap.values()));
+          return;
+        }
+        if (!hasItemsLoadedForBoard) {
+          const friendly = isPermissionDeniedError(err)
+            ? "Permission denied reading items for this checklist. Sign in with the board owner's Google account or refresh after the owner shares an updated link."
+            : formatQuotaFriendlyError(err);
+          setLiveBadgeState(true, isQuotaOrOfflineError(err) ? "QUOTA LIMIT" : "OFFLINE");
+          categoriesContainer.innerHTML = `<p class="subtitle">${friendly}</p>`;
+          if (isPermissionDeniedError(err) && signInBtn && !currentUser) {
+            signInBtn.classList.remove("hidden");
+          }
         }
       }
+    );
+  } finally {
+    if (openingCodeInFlight === code && boardOpenSequence === seq) {
+      openingCodeInFlight = null;
     }
-  );
+  }
+}
+
+if (refreshBoardBtn) {
+  refreshBoardBtn.addEventListener("click", () => {
+    if (!activeCode) return;
+    openBoard(activeCode, { forceServer: true });
+  });
 }
 
 function handlePublicDirectoryData(data, autoOpenDefault) {
@@ -1701,6 +2189,8 @@ function handlePublicDirectoryData(data, autoOpenDefault) {
     }
     return;
   }
+
+  savePublicDirLocal(data);
 
   const dirRaw = Array.isArray(data.boardsDirectory) ? data.boardsDirectory : [];
   publicDirectoryBoards = dirRaw
@@ -1728,41 +2218,68 @@ function handlePublicDirectoryData(data, autoOpenDefault) {
   }
 }
 
-function subscribeToPublicDirectory(autoOpenDefault = true) {
+async function subscribeToPublicDirectory(autoOpenDefault = true, { bypassThrottle = false } = {}) {
   if (retryLoadBtn) retryLoadBtn.classList.add("hidden");
-  if (unsubDefault) unsubDefault();
+  if (unsubDefault) {
+    unsubDefault();
+    unsubDefault = null;
+  }
 
-  // Fast REST bootstrap so dropdown + default board load immediately without waiting on WebChannel
-  fetchFirestoreDocRest(`shared_checklists/${PUBLIC_DEFAULT_DOC}`)
-    .then((data) => handlePublicDirectoryData(data, autoOpenDefault))
-    .catch((err) => {
-      if (autoOpenDefault && !activeCode) {
-        emptyTitle.textContent = isPermissionDeniedError(err) ? "Permission Required" : "Connection Issue";
-        emptyDesc.textContent = isPermissionDeniedError(err)
-          ? "Permission denied loading ShopKeep Live directory. Sign in with Google or retry in a moment."
-          : `Could not reach ShopKeep server (${err?.message || "network error"}). Check internet and tap Retry.`;
-        if (isPermissionDeniedError(err) && signInBtn && !currentUser) signInBtn.classList.remove("hidden");
-        if (retryLoadBtn) retryLoadBtn.classList.remove("hidden");
-      }
-    });
+  // 1. Synchronous localStorage bootstrap (0ms, 0 Firestore reads)
+  const localDir = loadPublicDirLocal();
+  if (localDir) {
+    handlePublicDirectoryData(localDir, autoOpenDefault);
+  }
 
   const defaultRef = doc(db, "shared_checklists", PUBLIC_DEFAULT_DOC);
-  unsubDefault = onSnapshot(
-    defaultRef,
-    (snap) => {
-      handlePublicDirectoryData(snap.exists() ? snap.data() : null, autoOpenDefault);
-    },
-    (err) => {
-      if (autoOpenDefault && !activeCode) {
-        emptyTitle.textContent = isPermissionDeniedError(err) ? "Permission Required" : "Connection Issue";
-        emptyDesc.textContent = isPermissionDeniedError(err)
-          ? "Permission denied reading ShopKeep Live directory. Sign in with Google or ask the shop owner for a direct checklist link."
-          : (err?.message || "Unable to connect to Firebase Firestore.");
-        if (isPermissionDeniedError(err) && signInBtn && !currentUser) signInBtn.classList.remove("hidden");
-        if (retryLoadBtn) retryLoadBtn.classList.remove("hidden");
+  // 2. Firestore local cache bootstrap if localStorage had nothing
+  if (!localDir) {
+    const cachedSnap = await getDocFromCache(defaultRef).catch(() => null);
+    if (cachedSnap && cachedSnap.exists()) {
+      handlePublicDirectoryData(cachedSnap.data(), autoOpenDefault);
+    }
+  }
+
+  // 3. Throttle server check to once every 10 minutes unless Retry clicked or cache empty
+  const lastCheck = getLastPublicDirCheckAt();
+  const cachePopulated = Boolean(localDir || publicDirectoryBoards.length > 0 || activeCode);
+  if (!bypassThrottle && cachePopulated && lastCheck > 0 && (Date.now() - lastCheck) < DIRECTORY_SYNC_TTL_MS) {
+    return;
+  }
+
+  try {
+    const serverSnap = await getDoc(defaultRef);
+    if (serverSnap.exists()) {
+      handlePublicDirectoryData(serverSnap.data(), autoOpenDefault);
+    } else if (!cachePopulated) {
+      handlePublicDirectoryData(null, autoOpenDefault);
+    }
+  } catch (err) {
+    if (isQuotaOrOfflineError(err)) {
+      const fallbackCode = activeCode ||
+        normalizeShareCode(localDir?.activeShareCode) ||
+        publicDirectoryBoards[0]?.shareCode ||
+        localKnownBoards[0]?.shareCode ||
+        "";
+      if (fallbackCode) {
+        if (!activeCode && autoOpenDefault) {
+          await openBoard(fallbackCode);
+        }
+        setLiveBadgeState(true, "CACHED • QUOTA");
+        return;
       }
     }
-  );
+    if (autoOpenDefault && !activeCode) {
+      emptyTitle.textContent = isPermissionDeniedError(err)
+        ? "Permission Required"
+        : (isQuotaOrOfflineError(err) ? "Daily Cloud Read Limit Reached" : "Connection Issue");
+      emptyDesc.textContent = isPermissionDeniedError(err)
+        ? "Permission denied reading ShopKeep Live directory. Sign in with Google or ask the shop owner for a direct checklist link."
+        : formatQuotaFriendlyError(err);
+      if (isPermissionDeniedError(err) && signInBtn && !currentUser) signInBtn.classList.remove("hidden");
+      if (retryLoadBtn) retryLoadBtn.classList.remove("hidden");
+    }
+  }
 }
 
 if (retryLoadBtn) {
@@ -1772,10 +2289,10 @@ if (retryLoadBtn) {
     retryLoadBtn.classList.add("hidden");
     const code = extractInitialShareCodeFromUrl();
     if (code) {
-      openBoard(code);
-      subscribeToPublicDirectory(false);
+      openBoard(code, { forceServer: true });
+      subscribeToPublicDirectory(false, { bypassThrottle: true });
     } else {
-      subscribeToPublicDirectory(true);
+      subscribeToPublicDirectory(true, { bypassThrottle: true });
     }
   });
 }
@@ -3019,9 +3536,52 @@ async function loadPrivateSharedBills(code) {
     showRetry: false
   });
 
+  const billsMirrorKey = `private_bills_${code}_${userEmail}`;
   try {
     const linkRef = doc(db, "shared_bills", code);
-    const linkSnap = await getDoc(linkRef);
+    let linkSnap = null;
+    let mirroredFallback = null;
+    let isCachedQuotaMode = false;
+    try {
+      linkSnap = await getDoc(linkRef);
+    } catch (err) {
+      if (isQuotaOrOfflineError(err)) {
+        linkSnap = await getDocFromCache(linkRef).catch(() => null);
+        if (!linkSnap) {
+          mirroredFallback = await idbMirrorGet(billsMirrorKey);
+        }
+        if (mirroredFallback && mirroredFallback.linkData) {
+          isCachedQuotaMode = true;
+        } else if (!linkSnap) {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
+
+    if (mirroredFallback && mirroredFallback.linkData) {
+      const bills = Array.isArray(mirroredFallback.bills) ? mirroredFallback.bills : [];
+      const articlesArr = Array.isArray(mirroredFallback.articles) ? mirroredFallback.articles : [];
+      const articlesMap = new Map();
+      articlesArr.forEach((art) => {
+        const bId = String(art?.billId || "").trim();
+        if (!bId) return;
+        if (!articlesMap.has(bId)) articlesMap.set(bId, []);
+        articlesMap.get(bId).push(art);
+      });
+      currentBillsLink = mirroredFallback.linkData;
+      currentBillsList = bills;
+      currentArticlesByBillId = articlesMap;
+      if (privateBillsAuthCard) privateBillsAuthCard.classList.add("hidden");
+      if (privateBillsSection) privateBillsSection.classList.remove("hidden");
+      renderSharedBills();
+      if (billsBoardMeta && isCachedQuotaMode) {
+        billsBoardMeta.textContent = `${billsBoardMeta.textContent} • Cached offline (daily quota reached — resets 1:30 PM IST)`;
+      }
+      return;
+    }
+
     if (!linkSnap.exists()) {
       showBillsAuthState({
         badgeText: `Not Found • ${code}`,
@@ -3044,30 +3604,111 @@ async function loadPrivateSharedBills(code) {
       ? query(collection(db, "shared_bills", code, "articles"), where("ownerId", "==", currentUser.uid))
       : query(collection(db, "shared_bills", code, "articles"), where("allowedEmails", "array-contains", userEmail));
 
-    const [billsSnap, articlesSnap] = await Promise.all([getDocs(billsQuery), getDocs(articlesQuery)]);
+    const billsWmKey = `bills_${code}_${userEmail}`;
+    const linkUpdatedAt = Number(linkData.updatedAt || 0);
+    const cachedTs = getWebWatermark(billsWmKey);
+    let billsSnap = null;
+    let articlesSnap = null;
+    let billsRawList = null;
+    let articlesRawList = null;
+
+    if (linkUpdatedAt > 0 && cachedTs === linkUpdatedAt) {
+      const [cBills, cArticles] = await Promise.all([
+        getDocsFromCache(billsQuery).catch(() => null),
+        getDocsFromCache(articlesQuery).catch(() => null)
+      ]);
+      if (cBills && cArticles && (!cBills.empty || isWebKnownEmpty(billsWmKey))) {
+        billsSnap = cBills;
+        articlesSnap = cArticles;
+      } else {
+        const mirrored = await idbMirrorGet(billsMirrorKey);
+        if (mirrored && Number(mirrored.updatedAt || 0) === linkUpdatedAt) {
+          billsRawList = Array.isArray(mirrored.bills) ? mirrored.bills : [];
+          articlesRawList = Array.isArray(mirrored.articles) ? mirrored.articles : [];
+        }
+      }
+    }
+
+    if (!billsSnap && !billsRawList) {
+      try {
+        [billsSnap, articlesSnap] = await Promise.all([getDocs(billsQuery), getDocs(articlesQuery)]);
+        if (linkUpdatedAt > 0) {
+          setWebWatermark(billsWmKey, linkUpdatedAt);
+          setWebKnownEmpty(billsWmKey, billsSnap.empty);
+        }
+      } catch (err) {
+        if (isQuotaOrOfflineError(err)) {
+          const [cBills, cArticles, mirrored] = await Promise.all([
+            getDocsFromCache(billsQuery).catch(() => null),
+            getDocsFromCache(articlesQuery).catch(() => null),
+            idbMirrorGet(billsMirrorKey)
+          ]);
+          if (cBills && cArticles && !cBills.empty) {
+            billsSnap = cBills;
+            articlesSnap = cArticles;
+            isCachedQuotaMode = true;
+          } else if (mirrored && Array.isArray(mirrored.bills)) {
+            billsRawList = mirrored.bills;
+            articlesRawList = Array.isArray(mirrored.articles) ? mirrored.articles : [];
+            isCachedQuotaMode = true;
+          } else {
+            throw err;
+          }
+        } else {
+          throw err;
+        }
+      }
+    }
     const bills = [];
-    billsSnap.forEach((docSnap) => bills.push({ id: docSnap.id, ...docSnap.data() }));
+    if (billsRawList) {
+      billsRawList.forEach((b) => bills.push(b));
+    } else {
+      billsSnap.forEach((docSnap) => bills.push({ id: docSnap.id, ...docSnap.data() }));
+    }
     bills.sort((a, b) => {
       const cmp = compareCategoriesNatural(a.title || "", b.title || "");
       return cmp !== 0 ? cmp : toMillis(b.createdAt) - toMillis(a.createdAt);
     });
 
+    const flatArticles = [];
     const articlesMap = new Map();
-    articlesSnap.forEach((docSnap) => {
-      const art = { id: docSnap.id, ...docSnap.data() };
-      const bId = String(art.billId || "").trim();
-      if (!bId) return;
-      if (!articlesMap.has(bId)) articlesMap.set(bId, []);
-      articlesMap.get(bId).push(art);
-    });
+    if (articlesRawList) {
+      articlesRawList.forEach((art) => {
+        flatArticles.push(art);
+        const bId = String(art?.billId || "").trim();
+        if (!bId) return;
+        if (!articlesMap.has(bId)) articlesMap.set(bId, []);
+        articlesMap.get(bId).push(art);
+      });
+    } else {
+      articlesSnap.forEach((docSnap) => {
+        const art = { id: docSnap.id, ...docSnap.data() };
+        flatArticles.push(art);
+        const bId = String(art.billId || "").trim();
+        if (!bId) return;
+        if (!articlesMap.has(bId)) articlesMap.set(bId, []);
+        articlesMap.get(bId).push(art);
+      });
+    }
     articlesMap.forEach((list) => {
       list.sort((a, b) => {
+        const cmp = compareCategoriesNatural(a.title || "", b.title || "");
+        if (cmp !== 0) return cmp;
         const orderA = Number(a.sortOrder) > 0 ? Number(a.sortOrder) : Number.MAX_SAFE_INTEGER;
         const orderB = Number(b.sortOrder) > 0 ? Number(b.sortOrder) : Number.MAX_SAFE_INTEGER;
         if (orderA !== orderB) return orderA - orderB;
         return toMillis(a.createdAt) - toMillis(b.createdAt);
       });
     });
+
+    if (!isCachedQuotaMode) {
+      idbMirrorSet(billsMirrorKey, {
+        updatedAt: linkUpdatedAt,
+        linkData,
+        bills,
+        articles: flatArticles
+      });
+    }
 
     currentBillsLink = linkData;
     currentBillsList = bills;
@@ -3076,6 +3717,9 @@ async function loadPrivateSharedBills(code) {
     if (privateBillsAuthCard) privateBillsAuthCard.classList.add("hidden");
     if (privateBillsSection) privateBillsSection.classList.remove("hidden");
     renderSharedBills();
+    if (billsBoardMeta && isCachedQuotaMode) {
+      billsBoardMeta.textContent = `${billsBoardMeta.textContent} • Cached offline (daily quota reached — resets 1:30 PM IST)`;
+    }
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       showBillsAuthState({
@@ -3089,10 +3733,10 @@ async function loadPrivateSharedBills(code) {
       });
     } else {
       showBillsAuthState({
-        badgeText: "Connection Issue",
+        badgeText: isQuotaOrOfflineError(err) ? "Daily Quota Reached" : "Connection Issue",
         isDenied: true,
-        title: "Unable to Load Shared Bills",
-        desc: err?.message || "Check your internet connection and tap Retry.",
+        title: isQuotaOrOfflineError(err) ? "Daily Cloud Read Limit Reached" : "Unable to Load Shared Bills",
+        desc: formatQuotaFriendlyError(err),
         showSignIn: false,
         showSwitch: true,
         showRetry: true
@@ -3109,7 +3753,11 @@ if (billsClubByPartyBtn) {
 }
 if (billsRefreshBtn) {
   billsRefreshBtn.addEventListener("click", () => {
-    if (activeBillsCode) loadPrivateSharedBills(activeBillsCode);
+    if (activeBillsCode) {
+      const userEmail = String(currentUser?.email || "").trim().toLowerCase();
+      clearWebWatermark(`bills_${activeBillsCode}_${userEmail}`);
+      loadPrivateSharedBills(activeBillsCode);
+    }
   });
 }
 if (billsRetryBtn) {

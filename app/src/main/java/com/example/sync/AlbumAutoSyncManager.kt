@@ -9,11 +9,13 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.data.model.AreaPhoto
+import com.example.data.model.CategorySortHelper
 import com.example.data.repository.FirestoreError
 import com.example.data.repository.OperationType
 import com.example.data.repository.TaskRepository
 import com.example.ui.components.DeviceAlbumBrowser
 import com.example.ui.components.ImageUtils
+import com.example.ui.components.PickerPhotoItem
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -33,6 +35,7 @@ data class AlbumSyncRule(
     val partyName: String = "",
     val tags: String = "",
     val autoSyncEnabled: Boolean = true,
+    val skipPreviouslyUploaded: Boolean = true,
     val lastSyncedAt: Long = 0L,
     val lastUploadedCount: Int = 0,
     val totalUploadedCount: Int = 0
@@ -56,6 +59,7 @@ object AlbumAutoSyncManager {
     private const val PREFS_NAME = "shopkeep_album_auto_sync_prefs"
     private const val KEY_RULES_JSON = "album_sync_rules_json"
     private const val KEY_SYNCED_URIS_PREFIX = "synced_photo_uris_"
+    private const val KEY_SYNCED_FINGERPRINTS_PREFIX = "synced_photo_fps_"
     private const val KEY_LAST_ERROR_PREFIX = "album_sync_last_error_"
     private const val WORK_NAME = "shopkeep_album_auto_sync_periodic"
     private const val MAX_UPLOADS_PER_RUN = 60
@@ -71,6 +75,9 @@ object AlbumAutoSyncManager {
         if (uid.isBlank()) KEY_RULES_JSON else "${KEY_RULES_JSON}_$uid"
 
     private fun syncedSetKeyForUser(uid: String): String = "${KEY_SYNCED_URIS_PREFIX}${uid.ifBlank { "default" }}"
+
+    private fun syncedFingerprintsKeyForUser(uid: String): String =
+        "${KEY_SYNCED_FINGERPRINTS_PREFIX}${uid.ifBlank { "default" }}"
 
     private fun errorKeyForUser(uid: String): String = "${KEY_LAST_ERROR_PREFIX}${uid.ifBlank { "default" }}"
 
@@ -96,12 +103,19 @@ object AlbumAutoSyncManager {
         val raw = prefs(context).getString(rulesKeyForUser(targetUid), null)
             ?: prefs(context).getString(KEY_RULES_JSON, null)
             ?: return emptyList()
-        return parseRulesJson(raw)
+        return sortRulesAlphabetically(parseRulesJson(raw))
     }
 
+    internal fun sortRulesAlphabetically(rules: List<AlbumSyncRule>): List<AlbumSyncRule> =
+        rules.sortedWith { a, b ->
+            val cmp = CategorySortHelper.compareNaturally(a.albumName, b.albumName)
+            if (cmp != 0) cmp else a.treeUri.compareTo(b.treeUri)
+        }
+
     private fun saveRules(context: Context, uid: String, rules: List<AlbumSyncRule>) {
+        val sorted = sortRulesAlphabetically(rules)
         val array = JSONArray()
-        rules.forEach { rule ->
+        sorted.forEach { rule ->
             array.put(
                 JSONObject().apply {
                     put("treeUri", rule.treeUri)
@@ -110,6 +124,7 @@ object AlbumAutoSyncManager {
                     put("partyName", rule.partyName)
                     put("tags", rule.tags)
                     put("autoSyncEnabled", rule.autoSyncEnabled)
+                    put("skipPreviouslyUploaded", rule.skipPreviouslyUploaded)
                     put("lastSyncedAt", rule.lastSyncedAt)
                     put("lastUploadedCount", rule.lastUploadedCount)
                     put("totalUploadedCount", rule.totalUploadedCount)
@@ -119,10 +134,10 @@ object AlbumAutoSyncManager {
         prefs(context).edit()
             .putString(rulesKeyForUser(uid), array.toString())
             .apply()
-        updateWorkSchedule(context, rules)
+        updateWorkSchedule(context, sorted)
     }
 
-    private fun parseRulesJson(raw: String): List<AlbumSyncRule> {
+    internal fun parseRulesJson(raw: String): List<AlbumSyncRule> {
         return try {
             val array = JSONArray(raw)
             buildList {
@@ -138,6 +153,7 @@ object AlbumAutoSyncManager {
                             partyName = obj.optString("partyName"),
                             tags = obj.optString("tags"),
                             autoSyncEnabled = obj.optBoolean("autoSyncEnabled", true),
+                            skipPreviouslyUploaded = obj.optBoolean("skipPreviouslyUploaded", true),
                             lastSyncedAt = obj.optLong("lastSyncedAt", 0L),
                             lastUploadedCount = obj.optInt("lastUploadedCount", 0),
                             totalUploadedCount = obj.optInt("totalUploadedCount", 0)
@@ -161,12 +177,129 @@ object AlbumAutoSyncManager {
             .commit()
     }
 
+    fun getSyncedFingerprints(context: Context, uid: String): MutableSet<String> {
+        val stored = prefs(context).getStringSet(syncedFingerprintsKeyForUser(uid), emptySet()) ?: emptySet()
+        return stored.toMutableSet()
+    }
+
+    private fun saveSyncedFingerprints(context: Context, uid: String, fingerprints: Set<String>) {
+        prefs(context).edit()
+            .putStringSet(syncedFingerprintsKeyForUser(uid), fingerprints.toSet())
+            .commit()
+    }
+
+    internal fun buildFolderPhotoFingerprint(
+        treeUri: String,
+        displayName: String,
+        lastModified: Long,
+        sizeBytes: Long
+    ): String =
+        "${treeUri.trim()}|${displayName.trim().lowercase()}|$lastModified|$sizeBytes"
+
+    internal fun buildAlbumPhotoFingerprint(
+        albumName: String,
+        displayName: String,
+        lastModified: Long,
+        sizeBytes: Long
+    ): String =
+        "album:${albumName.trim().lowercase()}|${displayName.trim().lowercase()}|$lastModified|$sizeBytes"
+
+    internal fun deterministicAutoSyncId(uid: String, uriStr: String): String =
+        "autosync_${UUID.nameUUIDFromBytes("${uid}_$uriStr".toByteArray())}"
+
+    internal fun resolveSyncCategory(rule: AlbumSyncRule, photoAlbumName: String): String =
+        when {
+            rule.targetCategory.isBlank() || rule.targetCategory == USE_ALBUM_NAME_CATEGORY ->
+                rule.albumName.trim().ifBlank { photoAlbumName.trim() }.ifBlank { "Display Shelves" }
+            else -> rule.targetCategory.trim()
+        }
+
+    internal fun shouldSkipPreviouslyUploaded(
+        rule: AlbumSyncRule,
+        uriStr: String,
+        displayName: String,
+        lastModified: Long,
+        sizeBytes: Long,
+        syncedUris: Set<String>,
+        syncedFingerprints: Set<String>,
+        cachedIds: Set<String>,
+        cachedImageUris: Set<String>,
+        uid: String
+    ): Boolean {
+        if (uriStr.isBlank()) return true
+        if (!rule.skipPreviouslyUploaded) return false
+        if (uriStr in syncedUris) return true
+        if (buildFolderPhotoFingerprint(rule.treeUri, displayName, lastModified, sizeBytes) in syncedFingerprints) {
+            return true
+        }
+        if (buildAlbumPhotoFingerprint(rule.albumName, displayName, lastModified, sizeBytes) in syncedFingerprints) {
+            return true
+        }
+        if (deterministicAutoSyncId(uid, uriStr) in cachedIds) return true
+        if (uriStr in cachedImageUris) return true
+        return false
+    }
+
+    private fun recordSyncedPhoto(
+        syncedUris: MutableSet<String>,
+        syncedFingerprints: MutableSet<String>,
+        treeUri: String,
+        albumName: String,
+        photo: PickerPhotoItem
+    ) {
+        val uriStr = photo.uri?.toString()?.trim().orEmpty()
+        if (uriStr.isNotBlank()) {
+            syncedUris.add(uriStr)
+        }
+        val fpFolder = buildFolderPhotoFingerprint(treeUri, photo.displayName, photo.lastModified, photo.sizeBytes)
+        val fpAlbum = buildAlbumPhotoFingerprint(albumName, photo.displayName, photo.lastModified, photo.sizeBytes)
+        if (photo.displayName.isNotBlank()) {
+            syncedFingerprints.add(fpFolder)
+            syncedFingerprints.add(fpAlbum)
+        }
+    }
+
+    internal fun filterPhotosForRule(
+        rule: AlbumSyncRule,
+        scannedPhotos: List<PickerPhotoItem>,
+        syncedUris: Set<String>,
+        syncedFingerprints: Set<String>,
+        cachedPhotos: List<AreaPhoto>,
+        uid: String
+    ): List<PickerPhotoItem> {
+        val cachedIds = cachedPhotos.map { it.id }.toSet()
+        val cachedImageUris = cachedPhotos.mapNotNull { it.imageUri.trim().takeIf { u -> u.isNotBlank() } }.toSet()
+
+        val filtered = scannedPhotos.filterNot { photo ->
+            shouldSkipPreviouslyUploaded(
+                rule = rule,
+                uriStr = photo.uri?.toString()?.trim().orEmpty(),
+                displayName = photo.displayName,
+                lastModified = photo.lastModified,
+                sizeBytes = photo.sizeBytes,
+                syncedUris = syncedUris,
+                syncedFingerprints = syncedFingerprints,
+                cachedIds = cachedIds,
+                cachedImageUris = cachedImageUris,
+                uid = uid
+            )
+        }
+
+        return filtered.sortedWith(
+            Comparator<PickerPhotoItem> { a, b ->
+                val titleCmp = CategorySortHelper.compareNaturally(a.displayName, b.displayName)
+                if (titleCmp != 0) titleCmp else a.lastModified.compareTo(b.lastModified)
+            }
+        )
+    }
+
     suspend fun inspectFolder(context: Context, treeUri: Uri): FolderInspectionInfo = withContext(Dispatchers.IO) {
         DeviceAlbumBrowser.savePersistedTreeUri(context, treeUri)
         val scanned = DeviceAlbumBrowser.scanLinkedFolders(context, listOf(treeUri), maxPhotos = 2000)
-        val folderName = scanned.albums.firstOrNull()?.name
-            ?.takeIf { it.isNotBlank() }
-            ?: treeUri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')?.ifBlank { null }
+        val resolvedRoot = DeviceAlbumBrowser.resolveRootAlbumName(context, treeUri)
+        val folderName = resolvedRoot
+            .takeIf { it.isNotBlank() && it != "Selected Album" }
+            ?: scanned.albums.firstOrNull()?.name?.takeIf { it.isNotBlank() }
             ?: "Phone Album"
         FolderInspectionInfo(
             treeUri = treeUri.toString(),
@@ -192,10 +325,12 @@ object AlbumAutoSyncManager {
                 maxPhotos = 2000
             )
             val synced = getSyncedUris(context, targetUid)
+            val syncedFps = getSyncedFingerprints(context, targetUid)
             scanned.photos.forEach { photo ->
-                photo.uri?.toString()?.let { synced.add(it) }
+                recordSyncedPhoto(synced, syncedFps, rule.treeUri, rule.albumName, photo)
             }
             saveSyncedUris(context, targetUid, synced)
+            saveSyncedFingerprints(context, targetUid, syncedFps)
         }
         val current = getRules(context, targetUid).toMutableList()
         val existingIdx = current.indexOfFirst { it.treeUri == rule.treeUri }
@@ -210,7 +345,21 @@ object AlbumAutoSyncManager {
             current.add(rule)
         }
         saveRules(context, targetUid, current)
-        current
+        sortRulesAlphabetically(current)
+    }
+
+    fun toggleSkipPreviouslyUploaded(
+        context: Context,
+        treeUri: String,
+        skip: Boolean,
+        uid: String? = currentUserId()
+    ): List<AlbumSyncRule> {
+        val targetUid = uid ?: return emptyList()
+        val updated = getRules(context, targetUid).map { rule ->
+            if (rule.treeUri == treeUri) rule.copy(skipPreviouslyUploaded = skip) else rule
+        }
+        saveRules(context, targetUid, updated)
+        return sortRulesAlphabetically(updated)
     }
 
     fun removeRule(
@@ -221,7 +370,7 @@ object AlbumAutoSyncManager {
         val targetUid = uid ?: return emptyList()
         val updated = getRules(context, targetUid).filterNot { it.treeUri == treeUri }
         saveRules(context, targetUid, updated)
-        return updated
+        return sortRulesAlphabetically(updated)
     }
 
     fun updateWorkSchedule(context: Context, rules: List<AlbumSyncRule>? = null) {
@@ -262,6 +411,8 @@ object AlbumAutoSyncManager {
 
         withContext(Dispatchers.IO) {
             val syncedUris = getSyncedUris(context, uid)
+            val syncedFingerprints = getSyncedFingerprints(context, uid)
+            val cachedPhotos = repository.getCachedAreaPhotosSnapshot()
             val updatedRules = rules.toMutableList()
             var totalUploaded = 0
             var totalRemaining = 0
@@ -280,16 +431,14 @@ object AlbumAutoSyncManager {
                     treeUris = listOf(treeUri),
                     maxPhotos = 2000
                 )
-                val unseen = scanned.photos
-                    .filter { photo ->
-                        val uriStr = photo.uri?.toString()
-                        !uriStr.isNullOrBlank() && uriStr !in syncedUris
-                    }
-                    .sortedWith(
-                        compareBy<com.example.ui.components.PickerPhotoItem> {
-                            if (it.lastModified > 0L) it.lastModified else Long.MAX_VALUE
-                        }.thenBy { it.displayName.lowercase() }
-                    )
+                val unseen = filterPhotosForRule(
+                    rule = rule,
+                    scannedPhotos = scanned.photos,
+                    syncedUris = syncedUris,
+                    syncedFingerprints = syncedFingerprints,
+                    cachedPhotos = cachedPhotos,
+                    uid = uid
+                )
 
                 if (unseen.isEmpty()) {
                     val idx = updatedRules.indexOfFirst { it.treeUri == rule.treeUri }
@@ -335,13 +484,9 @@ object AlbumAutoSyncManager {
                     ).firstOrNull().orEmpty()
                     if (fitted.isBlank()) continue
 
-                    val resolvedCategory = when {
-                        rule.targetCategory.isBlank() || rule.targetCategory == USE_ALBUM_NAME_CATEGORY ->
-                            photo.albumName.ifBlank { rule.albumName }.ifBlank { "Display Shelves" }
-                        else -> rule.targetCategory.trim()
-                    }
+                    val resolvedCategory = resolveSyncCategory(rule, photo.albumName)
                     val resolvedTitle = photo.displayName.ifBlank { "${rule.albumName} Photo" }
-                    val deterministicId = "autosync_${UUID.nameUUIDFromBytes("${uid}_$uriStr".toByteArray())}"
+                    val deterministicId = deterministicAutoSyncId(uid, uriStr)
                     val createdTs = if (photo.lastModified > 0L) photo.lastModified else System.currentTimeMillis()
                     val areaPhoto = AreaPhoto(
                         id = deterministicId,
@@ -359,8 +504,9 @@ object AlbumAutoSyncManager {
                     )
                     val saveResult = repository.upsertPhoto(areaPhoto)
                     if (saveResult.isSuccess) {
-                        syncedUris.add(uriStr)
+                        recordSyncedPhoto(syncedUris, syncedFingerprints, rule.treeUri, rule.albumName, photo)
                         saveSyncedUris(context, uid, syncedUris)
+                        saveSyncedFingerprints(context, uid, syncedFingerprints)
                         ruleUploaded += 1
                         totalUploaded += 1
                         consecutiveFailures = 0

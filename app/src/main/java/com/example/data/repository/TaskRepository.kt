@@ -23,6 +23,7 @@ import com.example.data.model.normalizeEmailAddress
 import com.example.data.model.piecesLeftHistoryToMaps
 import com.example.data.model.resolvePiecesLeftHistory
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -106,6 +107,16 @@ class TaskRepository(
         return get(Source.DEFAULT).await()
     }
 
+    private suspend fun DocumentReference.getPreferringCache(): DocumentSnapshot {
+        if (appContext != null) {
+            val cached = runCatching { get(Source.CACHE).await() }.getOrNull()
+            if (cached != null && cached.exists()) {
+                return cached
+            }
+        }
+        return get(Source.DEFAULT).await()
+    }
+
     private inline fun <reified T : Any> DocumentSnapshot.toObjectSafe(): T? =
         runCatching { toObject(T::class.java) }
             .onFailure { e ->
@@ -181,16 +192,22 @@ class TaskRepository(
             close(IllegalStateException("Unauthenticated"))
             return@callbackFlow
         }
+        var hasEmitted = false
         val listener = tasksCol(uid)
             .orderBy("createdAt", Query.Direction.DESCENDING)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    if (hasEmitted && isQuotaOrOfflineError(error)) {
+                        Log.w(REPO_TAG, "Tasks listener paused (${error.code}); keeping cached data")
+                        return@addSnapshotListener
+                    }
                     close(error)
                     return@addSnapshotListener
                 }
                 val list = snapshot?.documents?.mapNotNull { doc ->
                     doc.toObjectSafe<HouseholdTask>()?.copy(id = doc.id)
                 } ?: emptyList()
+                hasEmitted = true
                 trySend(list)
             }
         awaitClose { listener.remove() }
@@ -229,7 +246,7 @@ class TaskRepository(
 
     suspend fun getTaskById(taskId: String): Result<HouseholdTask?> = runCatching {
         val uid = requireUid()
-        val snap = tasksCol(uid).document(taskId).get().await()
+        val snap = tasksCol(uid).document(taskId).getPreferringCache()
         snap.toObjectSafe<HouseholdTask>()?.copy(id = snap.id)
     }
 
@@ -272,16 +289,22 @@ class TaskRepository(
             close(IllegalStateException("Unauthenticated"))
             return@callbackFlow
         }
+        var hasEmitted = false
         val listener = areasCol(uid)
             .orderBy("createdAt", Query.Direction.ASCENDING)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    if (hasEmitted && isQuotaOrOfflineError(error)) {
+                        Log.w(REPO_TAG, "Areas listener paused (${error.code}); keeping cached data")
+                        return@addSnapshotListener
+                    }
                     close(error)
                     return@addSnapshotListener
                 }
                 val list = snapshot?.documents?.mapNotNull { doc ->
                     doc.toObjectSafe<HouseArea>()?.copy(id = doc.id)
                 } ?: emptyList()
+                hasEmitted = true
                 trySend(list)
             }
         awaitClose { listener.remove() }
@@ -313,16 +336,22 @@ class TaskRepository(
             close(IllegalStateException("Unauthenticated"))
             return@callbackFlow
         }
+        var hasEmitted = false
         val listener = habitsCol(uid)
             .orderBy("createdAt", Query.Direction.ASCENDING)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    if (hasEmitted && isQuotaOrOfflineError(error)) {
+                        Log.w(REPO_TAG, "Habits listener paused (${error.code}); keeping cached data")
+                        return@addSnapshotListener
+                    }
                     close(error)
                     return@addSnapshotListener
                 }
                 val list = snapshot?.documents?.mapNotNull { doc ->
                     doc.toObjectSafe<HouseholdHabit>()?.copy(id = doc.id)
                 } ?: emptyList()
+                hasEmitted = true
                 trySend(list)
             }
         awaitClose { listener.remove() }
@@ -467,18 +496,46 @@ class TaskRepository(
         }
     }
 
+    suspend fun getCachedAreaPhotosSnapshot(): List<AreaPhoto> {
+        val uid = auth.currentUser?.uid ?: return emptyList()
+        return runCatching {
+            photosCol(uid)
+                .get(Source.CACHE)
+                .await()
+                .documents
+                .mapNotNull { doc -> doc.toObjectSafe<AreaPhoto>()?.copy(id = doc.id) }
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun refreshPhotosFromCloud(): Result<Int> = runCatching {
         val uid = requireUid()
-        val snap = photosCol(uid)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .get(Source.DEFAULT)
-            .await()
-        val maxTs = snap.documents.mapNotNull { doc ->
-            doc.toObjectSafe<AreaPhoto>()?.let { maxOf(it.updatedAt, it.createdAt) }
-        }.maxOrNull() ?: System.currentTimeMillis()
-        setWatermark(uid, "photos_watermark", maxTs.coerceAtLeast(1L))
-        localPhotosRefreshTrigger.tryEmit(Unit)
-        snap.size()
+        val watermark = getWatermark(uid, "photos_watermark")
+        val cachedSnap = if (appContext != null) {
+            runCatching { photosCol(uid).get(Source.CACHE).await() }.getOrNull()
+        } else null
+        if (watermark > 0L && cachedSnap != null && !cachedSnap.isEmpty) {
+            val deltaSnap = photosCol(uid)
+                .whereGreaterThan("updatedAt", watermark)
+                .get(Source.DEFAULT)
+                .await()
+            val maxNewTs = deltaSnap.documents.mapNotNull { doc ->
+                doc.toObjectSafe<AreaPhoto>()?.let { maxOf(it.updatedAt, it.createdAt) }
+            }.maxOrNull() ?: watermark
+            setWatermark(uid, "photos_watermark", maxOf(watermark, maxNewTs).coerceAtLeast(1L))
+            localPhotosRefreshTrigger.tryEmit(Unit)
+            runCatching { photosCol(uid).get(Source.CACHE).await().size() }.getOrElse { cachedSnap.size() }
+        } else {
+            val snap = photosCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .get(Source.DEFAULT)
+                .await()
+            val maxTs = snap.documents.mapNotNull { doc ->
+                doc.toObjectSafe<AreaPhoto>()?.let { maxOf(it.updatedAt, it.createdAt) }
+            }.maxOrNull() ?: System.currentTimeMillis()
+            setWatermark(uid, "photos_watermark", maxTs.coerceAtLeast(1L))
+            localPhotosRefreshTrigger.tryEmit(Unit)
+            snap.size()
+        }
     }
 
     suspend fun upsertPhoto(photo: AreaPhoto): Result<String> {
@@ -605,6 +662,26 @@ class TaskRepository(
             }
             batch.commit().await()
         }
+        localPhotosRefreshTrigger.tryEmit(Unit)
+    }
+
+    suspend fun deletePhotosInCategory(categoryName: String): Result<Int> = runCatching {
+        val uid = requireUid()
+        val trimmed = categoryName.trim()
+        require(trimmed.isNotEmpty()) { "Category name cannot be empty" }
+        val allPhotos = photosCol(uid).getPreferringNonEmptyCache()
+        val matching = allPhotos.documents.filter { doc ->
+            doc.getString("category")?.trim()?.equals(trimmed, ignoreCase = true) == true
+        }
+        matching.chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { doc ->
+                batch.delete(doc.reference)
+            }
+            batch.commit().await()
+        }
+        localPhotosRefreshTrigger.tryEmit(Unit)
+        matching.size
     }
 
     // --- PERSONAL CHECKLIST ITEMS & CATEGORIES ---
@@ -727,16 +804,33 @@ class TaskRepository(
 
     suspend fun refreshChecklistFromCloud(): Result<Int> = runCatching {
         val uid = requireUid()
-        val snap = checklistItemsCol(uid)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .get(Source.DEFAULT)
-            .await()
-        val maxTs = snap.documents.mapNotNull { doc ->
-            doc.toObjectSafe<ChecklistItem>()?.let { maxOf(it.updatedAt, it.createdAt) }
-        }.maxOrNull() ?: System.currentTimeMillis()
-        setWatermark(uid, "checklist_watermark", maxTs.coerceAtLeast(1L))
-        localChecklistRefreshTrigger.tryEmit(Unit)
-        snap.size()
+        val watermark = getWatermark(uid, "checklist_watermark")
+        val cachedSnap = if (appContext != null) {
+            runCatching { checklistItemsCol(uid).get(Source.CACHE).await() }.getOrNull()
+        } else null
+        if (watermark > 0L && cachedSnap != null && !cachedSnap.isEmpty) {
+            val deltaSnap = checklistItemsCol(uid)
+                .whereGreaterThan("updatedAt", watermark)
+                .get(Source.DEFAULT)
+                .await()
+            val maxNewTs = deltaSnap.documents.mapNotNull { doc ->
+                doc.toObjectSafe<ChecklistItem>()?.let { maxOf(it.updatedAt, it.createdAt) }
+            }.maxOrNull() ?: watermark
+            setWatermark(uid, "checklist_watermark", maxOf(watermark, maxNewTs).coerceAtLeast(1L))
+            localChecklistRefreshTrigger.tryEmit(Unit)
+            runCatching { checklistItemsCol(uid).get(Source.CACHE).await().size() }.getOrElse { cachedSnap.size() }
+        } else {
+            val snap = checklistItemsCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .get(Source.DEFAULT)
+                .await()
+            val maxTs = snap.documents.mapNotNull { doc ->
+                doc.toObjectSafe<ChecklistItem>()?.let { maxOf(it.updatedAt, it.createdAt) }
+            }.maxOrNull() ?: System.currentTimeMillis()
+            setWatermark(uid, "checklist_watermark", maxTs.coerceAtLeast(1L))
+            localChecklistRefreshTrigger.tryEmit(Unit)
+            snap.size()
+        }
     }
 
     suspend fun upsertChecklistItem(item: ChecklistItem): Result<String> = runCatching {
@@ -861,16 +955,22 @@ class TaskRepository(
             close(IllegalStateException("Unauthenticated"))
             return@callbackFlow
         }
+        var hasEmitted = false
         val listener = checklistCatsCol(uid)
             .orderBy("createdAt", Query.Direction.ASCENDING)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    if (hasEmitted && isQuotaOrOfflineError(error)) {
+                        Log.w(REPO_TAG, "Checklist categories listener paused (${error.code}); keeping cached data")
+                        return@addSnapshotListener
+                    }
                     close(error)
                     return@addSnapshotListener
                 }
                 val list = snapshot?.documents?.mapNotNull { doc ->
                     doc.toObjectSafe<ChecklistCategory>()?.copy(id = doc.id)
                 } ?: emptyList()
+                hasEmitted = true
                 trySend(list)
             }
         awaitClose { listener.remove() }
@@ -1096,10 +1196,15 @@ class TaskRepository(
             close(IllegalStateException("Unauthenticated"))
             return@callbackFlow
         }
+        var hasEmitted = false
         val listener = sharedChecklistsCol()
             .whereArrayContains("memberIds", uid)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    if (hasEmitted && isQuotaOrOfflineError(error)) {
+                        Log.w(REPO_TAG, "Shared checklists listener paused (${error.code}); keeping cached data")
+                        return@addSnapshotListener
+                    }
                     close(error)
                     return@addSnapshotListener
                 }
@@ -1112,6 +1217,7 @@ class TaskRepository(
                         .thenComparator { a, b -> CategorySortHelper.compareNaturally(a.title, b.title) }
                         .thenByDescending { it.updatedAt }
                 ) ?: emptyList()
+                hasEmitted = true
                 trySend(list)
             }
         awaitClose { listener.remove() }
@@ -1124,13 +1230,29 @@ class TaskRepository(
             awaitClose { }
             return@callbackFlow
         }
-        val listener = sharedChecklistsCol().document(normalized)
+        val docRef = sharedChecklistsCol().document(normalized)
+        var hasEmitted = false
+        if (appContext != null) {
+            val cached = runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
+            if (cached != null && cached.exists()) {
+                cached.toObjectSafe<SharedChecklist>()?.copy(id = cached.id)?.let {
+                    hasEmitted = true
+                    trySend(it)
+                }
+            }
+        }
+        val listener = docRef
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    if (hasEmitted && isQuotaOrOfflineError(error)) {
+                        Log.w(REPO_TAG, "Shared board listener paused for $normalized (${error.code}); keeping cached board")
+                        return@addSnapshotListener
+                    }
                     close(error)
                     return@addSnapshotListener
                 }
                 val board = snapshot?.toObjectSafe<SharedChecklist>()?.copy(id = snapshot.id)
+                hasEmitted = true
                 trySend(board)
             }
         awaitClose { listener.remove() }
@@ -1264,19 +1386,37 @@ class TaskRepository(
         val uid = auth.currentUser?.uid ?: "anon"
         val normalized = shareCode.trim().uppercase()
         require(normalized.isNotBlank()) { "Share code cannot be blank" }
-        val snap = sharedChecklistsCol().document(normalized)
-            .collection("items")
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .get(Source.DEFAULT)
-            .await()
-        val maxTs = snap.documents.mapNotNull { doc ->
-            doc.toObjectSafe<SharedChecklistItem>()?.let { maxOf(it.updatedAt, it.createdAt) }
-        }.maxOrNull() ?: System.currentTimeMillis()
+        val itemsCol = sharedChecklistsCol().document(normalized).collection("items")
         val wmKey = "shared_items_wm_$normalized"
-        setWatermark(uid, wmKey, maxTs.coerceAtLeast(1L))
-        setKnownEmptyFlag(uid, wmKey, snap.isEmpty)
-        localSharedItemsRefreshTrigger.tryEmit(normalized)
-        snap.size()
+        val watermark = getWatermark(uid, wmKey)
+        val cachedSnap = if (appContext != null) {
+            runCatching { itemsCol.get(Source.CACHE).await() }.getOrNull()
+        } else null
+        if (watermark > 0L && cachedSnap != null && !cachedSnap.isEmpty) {
+            val deltaSnap = itemsCol
+                .whereGreaterThan("updatedAt", watermark)
+                .get(Source.DEFAULT)
+                .await()
+            val maxNewTs = deltaSnap.documents.mapNotNull { doc ->
+                doc.toObjectSafe<SharedChecklistItem>()?.let { maxOf(it.updatedAt, it.createdAt) }
+            }.maxOrNull() ?: watermark
+            setWatermark(uid, wmKey, maxOf(watermark, maxNewTs).coerceAtLeast(1L))
+            setKnownEmptyFlag(uid, wmKey, false)
+            localSharedItemsRefreshTrigger.tryEmit(normalized)
+            runCatching { itemsCol.get(Source.CACHE).await().size() }.getOrElse { cachedSnap.size() }
+        } else {
+            val snap = itemsCol
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .get(Source.DEFAULT)
+                .await()
+            val maxTs = snap.documents.mapNotNull { doc ->
+                doc.toObjectSafe<SharedChecklistItem>()?.let { maxOf(it.updatedAt, it.createdAt) }
+            }.maxOrNull() ?: System.currentTimeMillis()
+            setWatermark(uid, wmKey, maxTs.coerceAtLeast(1L))
+            setKnownEmptyFlag(uid, wmKey, snap.isEmpty)
+            localSharedItemsRefreshTrigger.tryEmit(normalized)
+            snap.size()
+        }
     }
 
     suspend fun createSharedChecklist(
@@ -1328,7 +1468,7 @@ class TaskRepository(
         val now = System.currentTimeMillis()
         val safeTitle = title.trim().ifBlank { "Shop Stock Checklist" }.take(120)
         val pointerRef = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID)
-        val existingSnap = pointerRef.get().await()
+        val existingSnap = pointerRef.getPreferringCache()
         if (existingSnap.exists()) {
             if (!canWriteBoardSnapshot(existingSnap, user.uid)) {
                 throw IllegalStateException(
@@ -1370,7 +1510,7 @@ class TaskRepository(
             mapOf("isPublicEditable" to isPublicEditable, "updatedAt" to now)
         ).await()
         val pointerRef = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID)
-        val pointerSnap = pointerRef.get().await()
+        val pointerSnap = pointerRef.getPreferringCache()
         if (pointerSnap.exists() &&
             pointerSnap.getString("activeShareCode") == code &&
             canWriteBoardSnapshot(pointerSnap, uid)
@@ -1525,7 +1665,7 @@ class TaskRepository(
         val code = rawCode.trim().uppercase()
         require(code.isNotBlank()) { "Share board code cannot be blank" }
         if (code != PUBLIC_DEFAULT_BOARD_ID) return code
-        val pointerSnap = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID).get().await()
+        val pointerSnap = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID).getPreferringCache()
         val activeCode = pointerSnap.getString("activeShareCode")?.trim()?.uppercase().orEmpty()
         if (activeCode.isBlank()) {
             throw NoSuchElementException("No public live board has been published yet")
@@ -1534,6 +1674,14 @@ class TaskRepository(
     }
 
     private suspend fun ensureBoardMembershipForWrite(boardRef: com.google.firebase.firestore.DocumentReference, uid: String) {
+        if (appContext != null) {
+            val cached = runCatching { boardRef.get(Source.CACHE).await() }.getOrNull()
+            if (cached != null && cached.exists()) {
+                val cachedOwner = cached.getString("ownerId").orEmpty()
+                val cachedMembers = (cached.get("memberIds") as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
+                if (cachedOwner == uid || uid in cachedMembers) return
+            }
+        }
         val snap = boardRef.get().await()
         if (!snap.exists()) {
             throw NoSuchElementException("Shared checklist '${boardRef.id}' not found")
@@ -1672,17 +1820,69 @@ class TaskRepository(
                         val wmKey = "board_items_$code"
                         val cachedTs = if (uid.isNotBlank()) getWatermark(uid, "${wmKey}_ts") else 0L
                         val knownEmpty = uid.isNotBlank() && getKnownEmptyFlag(uid, wmKey)
-                        val cachedSnap = if (!forceServer && appContext != null) {
+                        val cachedSnap = if (appContext != null) {
                             runCatching { query.get(Source.CACHE).await() }.getOrNull()
                         } else null
-                        val cacheValid = cachedSnap != null && (
-                            (board.updatedAt > 0L && cachedTs == board.updatedAt && (!cachedSnap.isEmpty || knownEmpty)) ||
-                                (cachedTs == 0L && !cachedSnap.isEmpty)
+                        val cachedItems = cachedSnap?.documents?.mapNotNull { doc ->
+                            doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)
+                        }.orEmpty()
+                        val cacheValid = !forceServer && cachedSnap != null && (
+                            (board.updatedAt > 0L && cachedTs == board.updatedAt && (cachedItems.isNotEmpty() || knownEmpty)) ||
+                                (cachedTs == 0L && cachedItems.isNotEmpty())
                             )
-                        val snap = if (cacheValid) {
-                            cachedSnap!!
+                        if (cacheValid) {
+                            cachedItems
+                        } else if (cachedItems.isNotEmpty()) {
+                            val maxCachedItemTs = cachedItems.maxOf { maxOf(it.updatedAt, it.createdAt) }
+                            val itemWm = if (uid.isNotBlank()) getWatermark(uid, "${wmKey}_item_wm") else 0L
+                            val deltaCutoff = maxOf(itemWm, maxCachedItemTs, if (cachedTs > 0L) cachedTs else 0L)
+                            if (deltaCutoff > 0L) {
+                                val deltaSnap = runCatching {
+                                    query.whereGreaterThan("updatedAt", deltaCutoff)
+                                        .get(Source.DEFAULT)
+                                        .await()
+                                }.getOrElse { err ->
+                                    if (isQuotaOrOfflineError(err)) null else throw err
+                                }
+                                if (deltaSnap == null) {
+                                    cachedItems
+                                } else {
+                                    val merged = LinkedHashMap<String, SharedChecklistItem>(cachedItems.size + deltaSnap.size())
+                                    cachedItems.forEach { merged[it.id] = it }
+                                    var maxDeltaTs = deltaCutoff
+                                    deltaSnap.documents.forEach { doc ->
+                                        doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)?.let { item ->
+                                            merged[doc.id] = item
+                                            maxDeltaTs = maxOf(maxDeltaTs, item.updatedAt, item.createdAt)
+                                        }
+                                    }
+                                    if (uid.isNotBlank()) {
+                                        setWatermark(uid, "${wmKey}_item_wm", maxDeltaTs.coerceAtLeast(1L))
+                                        if (board.updatedAt > 0L) {
+                                            setWatermark(uid, "${wmKey}_ts", board.updatedAt)
+                                        }
+                                        setKnownEmptyFlag(uid, wmKey, merged.isEmpty())
+                                    }
+                                    merged.values.toList()
+                                }
+                            } else {
+                                val fullSnap = runCatching { query.get(Source.DEFAULT).await() }
+                                    .getOrElse { err ->
+                                        if (isQuotaOrOfflineError(err)) cachedSnap!! else throw err
+                                    }
+                                val fullItems = fullSnap.documents.mapNotNull { doc ->
+                                    doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)
+                                }
+                                if (uid.isNotBlank()) {
+                                    val maxItemTs = fullItems.maxOfOrNull { maxOf(it.updatedAt, it.createdAt) } ?: 0L
+                                    if (maxItemTs > 0L) setWatermark(uid, "${wmKey}_item_wm", maxItemTs)
+                                    if (board.updatedAt > 0L) setWatermark(uid, "${wmKey}_ts", board.updatedAt)
+                                    setKnownEmptyFlag(uid, wmKey, fullItems.isEmpty())
+                                }
+                                fullItems
+                            }
                         } else {
-                            runCatching { query.get(Source.DEFAULT).await() }
+                            val snap = runCatching { query.get(Source.DEFAULT).await() }
                                 .getOrElse { err ->
                                     if (!forceServer && cachedSnap != null && isQuotaOrOfflineError(err)) {
                                         cachedSnap
@@ -1690,13 +1890,16 @@ class TaskRepository(
                                         throw err
                                     }
                                 }
-                        }
-                        if (uid.isNotBlank() && board.updatedAt > 0L) {
-                            setWatermark(uid, "${wmKey}_ts", board.updatedAt)
-                            setKnownEmptyFlag(uid, wmKey, snap.isEmpty)
-                        }
-                        snap.documents.mapNotNull { doc ->
-                            doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)
+                            val fetched = snap.documents.mapNotNull { doc ->
+                                doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)
+                            }
+                            if (uid.isNotBlank()) {
+                                val maxItemTs = fetched.maxOfOrNull { maxOf(it.updatedAt, it.createdAt) } ?: 0L
+                                if (maxItemTs > 0L) setWatermark(uid, "${wmKey}_item_wm", maxItemTs)
+                                if (board.updatedAt > 0L) setWatermark(uid, "${wmKey}_ts", board.updatedAt)
+                                setKnownEmptyFlag(uid, wmKey, fetched.isEmpty())
+                            }
+                            fetched
                         }
                     }.getOrElse { emptyList() }
                     code to items
@@ -1789,7 +1992,7 @@ class TaskRepository(
         val trimmedNew = newName.trim().take(100)
         require(trimmedNew.isNotEmpty()) { "Category name cannot be empty" }
         val boardRef = sharedChecklistsCol().document(code)
-        val boardSnap = boardRef.get().await()
+        val boardSnap = boardRef.getPreferringCache()
         val board = boardSnap.toObjectSafe<SharedChecklist>()
             ?: throw NoSuchElementException("Shared checklist not found")
         val updatedCats = board.categories
@@ -1797,7 +2000,7 @@ class TaskRepository(
             .let { if (it.none { c -> c.equals(trimmedNew, ignoreCase = true) }) it + trimmedNew else it }
             .filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }
-        val allItemsSnap = boardRef.collection("items").get().await()
+        val allItemsSnap = boardRef.collection("items").getPreferringNonEmptyCache()
         val matchingItems = allItemsSnap.documents.filter { doc ->
             doc.getString("category")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
         }
@@ -1822,7 +2025,7 @@ class TaskRepository(
         val trimmed = categoryName.trim()
         require(trimmed.isNotEmpty()) { "Category name cannot be empty" }
         val boardRef = sharedChecklistsCol().document(code)
-        val boardSnap = boardRef.get().await()
+        val boardSnap = boardRef.getPreferringCache()
         val board = boardSnap.toObjectSafe<SharedChecklist>()
             ?: throw NoSuchElementException("Shared checklist not found")
         val targetCategory = moveItemsTo?.trim()?.takeIf { it.isNotEmpty() }
@@ -1837,7 +2040,7 @@ class TaskRepository(
             }
             .distinctBy { it.lowercase() }
 
-        val allItemsSnap = boardRef.collection("items").get().await()
+        val allItemsSnap = boardRef.collection("items").getPreferringNonEmptyCache()
         val matchingItems = allItemsSnap.documents.filter { doc ->
             doc.getString("category")?.trim()?.equals(trimmed, ignoreCase = true) == true
         }
@@ -1876,7 +2079,7 @@ class TaskRepository(
             mapOf("title" to cleanTitle, "updatedAt" to now)
         ).await()
         val pointerRef = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID)
-        val pointerSnap = pointerRef.get().await()
+        val pointerSnap = pointerRef.getPreferringCache()
         if (pointerSnap.exists() &&
             pointerSnap.getString("activeShareCode") == code &&
             canWriteBoardSnapshot(pointerSnap, uid)
@@ -2175,16 +2378,33 @@ class TaskRepository(
 
     suspend fun refreshBillsFromCloud(): Result<Int> = runCatching {
         val uid = requireUid()
-        val snap = billsCol(uid)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .get(Source.DEFAULT)
-            .await()
-        val maxTs = snap.documents.mapNotNull { doc ->
-            doc.toObjectSafe<ShopBill>()?.let { maxOf(it.updatedAt, it.createdAt) }
-        }.maxOrNull() ?: System.currentTimeMillis()
-        setWatermark(uid, "bills_watermark", maxTs.coerceAtLeast(1L))
-        localBillsRefreshTrigger.tryEmit(Unit)
-        snap.size()
+        val watermark = getWatermark(uid, "bills_watermark")
+        val cachedSnap = if (appContext != null) {
+            runCatching { billsCol(uid).get(Source.CACHE).await() }.getOrNull()
+        } else null
+        if (watermark > 0L && cachedSnap != null && !cachedSnap.isEmpty) {
+            val deltaSnap = billsCol(uid)
+                .whereGreaterThan("updatedAt", watermark)
+                .get(Source.DEFAULT)
+                .await()
+            val maxNewTs = deltaSnap.documents.mapNotNull { doc ->
+                doc.toObjectSafe<ShopBill>()?.let { maxOf(it.updatedAt, it.createdAt) }
+            }.maxOrNull() ?: watermark
+            setWatermark(uid, "bills_watermark", maxOf(watermark, maxNewTs).coerceAtLeast(1L))
+            localBillsRefreshTrigger.tryEmit(Unit)
+            runCatching { billsCol(uid).get(Source.CACHE).await().size() }.getOrElse { cachedSnap.size() }
+        } else {
+            val snap = billsCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .get(Source.DEFAULT)
+                .await()
+            val maxTs = snap.documents.mapNotNull { doc ->
+                doc.toObjectSafe<ShopBill>()?.let { maxOf(it.updatedAt, it.createdAt) }
+            }.maxOrNull() ?: System.currentTimeMillis()
+            setWatermark(uid, "bills_watermark", maxTs.coerceAtLeast(1L))
+            localBillsRefreshTrigger.tryEmit(Unit)
+            snap.size()
+        }
     }
 
     suspend fun fetchAllBillArticles(
@@ -2193,26 +2413,82 @@ class TaskRepository(
     ): Result<Map<String, List<BillArticlePhoto>>> = runCatching {
         val uid = requireUid()
         if (bills.isEmpty()) return@runCatching emptyMap()
+        val sortComparator = Comparator<BillArticlePhoto> { a, b ->
+            val oa = if (a.sortOrder > 0) a.sortOrder else Int.MAX_VALUE
+            val ob = if (b.sortOrder > 0) b.sortOrder else Int.MAX_VALUE
+            val orderCmp = oa.compareTo(ob)
+            if (orderCmp != 0) return@Comparator orderCmp
+            val titleCmp = CategorySortHelper.compareNaturally(a.title, b.title)
+            if (titleCmp != 0) titleCmp else a.createdAt.compareTo(b.createdAt)
+        }
         coroutineScope {
             val results = bills.map { bill ->
                 async {
                     val outcome = runCatching {
-                        val query = billArticlesCol(uid, bill.id)
-                            .orderBy("createdAt", Query.Direction.ASCENDING)
+                        val articlesCol = billArticlesCol(uid, bill.id)
+                        val query = articlesCol.orderBy("createdAt", Query.Direction.ASCENDING)
                         val wmKey = "bill_art_${bill.id}"
                         val cachedTs = getWatermark(uid, "${wmKey}_ts")
                         val knownEmpty = getKnownEmptyFlag(uid, wmKey)
-                        val cachedSnap = if (!forceServer && appContext != null) {
+                        val cachedSnap = if (appContext != null) {
                             runCatching { query.get(Source.CACHE).await() }.getOrNull()
                         } else null
-                        val cacheValid = cachedSnap != null && (
-                            (bill.updatedAt > 0L && cachedTs == bill.updatedAt && (!cachedSnap.isEmpty || knownEmpty)) ||
-                                (cachedTs == 0L && !cachedSnap.isEmpty)
+                        val cachedArticles = cachedSnap?.documents?.mapNotNull { doc ->
+                            doc.toObjectSafe<BillArticlePhoto>()?.copy(id = doc.id, billId = bill.id)
+                        }.orEmpty()
+                        val cacheValid = !forceServer && cachedSnap != null && (
+                            (bill.updatedAt > 0L && cachedTs == bill.updatedAt && (cachedArticles.isNotEmpty() || knownEmpty)) ||
+                                (cachedTs == 0L && cachedArticles.isNotEmpty())
                             )
-                        val snap = if (cacheValid) {
-                            cachedSnap!!
+                        val articlesList = if (cacheValid) {
+                            cachedArticles
+                        } else if (cachedArticles.isNotEmpty()) {
+                            val maxCachedItemTs = cachedArticles.maxOf { maxOf(it.updatedAt, it.createdAt) }
+                            val itemWm = getWatermark(uid, "${wmKey}_item_wm")
+                            val deltaCutoff = maxOf(itemWm, maxCachedItemTs, if (cachedTs > 0L) cachedTs else 0L)
+                            if (deltaCutoff > 0L) {
+                                val deltaSnap = runCatching {
+                                    articlesCol.whereGreaterThan("updatedAt", deltaCutoff)
+                                        .get(Source.DEFAULT)
+                                        .await()
+                                }.getOrElse { err ->
+                                    if (isQuotaOrOfflineError(err)) null else throw err
+                                }
+                                if (deltaSnap == null) {
+                                    cachedArticles
+                                } else {
+                                    val merged = LinkedHashMap<String, BillArticlePhoto>(cachedArticles.size + deltaSnap.size())
+                                    cachedArticles.forEach { merged[it.id] = it }
+                                    var maxDeltaTs = deltaCutoff
+                                    deltaSnap.documents.forEach { doc ->
+                                        doc.toObjectSafe<BillArticlePhoto>()?.copy(id = doc.id, billId = bill.id)?.let { item ->
+                                            merged[doc.id] = item
+                                            maxDeltaTs = maxOf(maxDeltaTs, item.updatedAt, item.createdAt)
+                                        }
+                                    }
+                                    setWatermark(uid, "${wmKey}_item_wm", maxDeltaTs.coerceAtLeast(1L))
+                                    if (bill.updatedAt > 0L) {
+                                        setWatermark(uid, "${wmKey}_ts", bill.updatedAt)
+                                    }
+                                    setKnownEmptyFlag(uid, wmKey, merged.isEmpty())
+                                    merged.values.toList()
+                                }
+                            } else {
+                                val fullSnap = runCatching { query.get(Source.DEFAULT).await() }
+                                    .getOrElse { err ->
+                                        if (isQuotaOrOfflineError(err)) cachedSnap!! else throw err
+                                    }
+                                val fullItems = fullSnap.documents.mapNotNull { doc ->
+                                    doc.toObjectSafe<BillArticlePhoto>()?.copy(id = doc.id, billId = bill.id)
+                                }
+                                val maxItemTs = fullItems.maxOfOrNull { maxOf(it.updatedAt, it.createdAt) } ?: 0L
+                                if (maxItemTs > 0L) setWatermark(uid, "${wmKey}_item_wm", maxItemTs)
+                                if (bill.updatedAt > 0L) setWatermark(uid, "${wmKey}_ts", bill.updatedAt)
+                                setKnownEmptyFlag(uid, wmKey, fullItems.isEmpty())
+                                fullItems
+                            }
                         } else {
-                            runCatching { query.get(Source.DEFAULT).await() }
+                            val snap = runCatching { query.get(Source.DEFAULT).await() }
                                 .getOrElse { err ->
                                     if (!forceServer && cachedSnap != null && isQuotaOrOfflineError(err)) {
                                         cachedSnap
@@ -2220,21 +2496,16 @@ class TaskRepository(
                                         throw err
                                     }
                                 }
-                        }
-                        if (bill.updatedAt > 0L) {
-                            setWatermark(uid, "${wmKey}_ts", bill.updatedAt)
-                            setKnownEmptyFlag(uid, wmKey, snap.isEmpty)
-                        }
-                        snap.documents
-                            .mapNotNull { doc ->
+                            val fetched = snap.documents.mapNotNull { doc ->
                                 doc.toObjectSafe<BillArticlePhoto>()?.copy(id = doc.id, billId = bill.id)
                             }
-                            .sortedWith(
-                                compareBy<BillArticlePhoto>(
-                                    { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE },
-                                    { it.createdAt }
-                                )
-                            )
+                            val maxItemTs = fetched.maxOfOrNull { maxOf(it.updatedAt, it.createdAt) } ?: 0L
+                            if (maxItemTs > 0L) setWatermark(uid, "${wmKey}_item_wm", maxItemTs)
+                            if (bill.updatedAt > 0L) setWatermark(uid, "${wmKey}_ts", bill.updatedAt)
+                            setKnownEmptyFlag(uid, wmKey, fetched.isEmpty())
+                            fetched
+                        }
+                        articlesList.sortedWith(sortComparator)
                     }
                     bill.id to outcome
                 }
@@ -2479,16 +2750,22 @@ class TaskRepository(
             close(IllegalStateException("Unauthenticated"))
             return@callbackFlow
         }
+        var hasEmitted = false
         val listener = billCategoriesCol(uid)
             .orderBy("createdAt", Query.Direction.ASCENDING)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    if (hasEmitted && isQuotaOrOfflineError(error)) {
+                        Log.w(REPO_TAG, "Bill categories listener paused (${error.code}); keeping cached data")
+                        return@addSnapshotListener
+                    }
                     close(error)
                     return@addSnapshotListener
                 }
                 val list = snapshot?.documents?.mapNotNull { doc ->
                     doc.toObjectSafe<BillCategory>()?.copy(id = doc.id)
                 } ?: emptyList()
+                hasEmitted = true
                 trySend(list)
             }
         awaitClose { listener.remove() }
@@ -2520,12 +2797,12 @@ class TaskRepository(
         val trimmedNew = newCategory.trim()
         require(billId.isNotBlank() && trimmedNew.isNotEmpty()) { "Bill ID and category cannot be blank" }
         val billRef = billsCol(uid).document(billId)
-        val snap = billRef.get().await()
+        val snap = billRef.getPreferringCache()
         val oldCategory = snap.getString("category")?.trim().orEmpty()
         val now = System.currentTimeMillis()
         billRef.update(mapOf("category" to trimmedNew.take(100), "updatedAt" to now)).await()
 
-        val articleDocs = billArticlesCol(uid, billId).get().await().documents
+        val articleDocs = billArticlesCol(uid, billId).getPreferringNonEmptyCache().documents
         val matchingArticles = articleDocs.filter { doc ->
             val artCat = doc.getString("category")?.trim().orEmpty()
             artCat.isEmpty() || (oldCategory.isNotEmpty() && artCat.equals(oldCategory, ignoreCase = true))
@@ -2552,11 +2829,11 @@ class TaskRepository(
         val trimmedNew = newName.trim().take(100)
         require(trimmedNew.isNotEmpty()) { "Category name cannot be empty" }
 
-        val allBillsSnap = billsCol(uid).get().await()
+        val allBillsSnap = billsCol(uid).getPreferringNonEmptyCache()
         val matchingBills = allBillsSnap.documents.filter { doc ->
             doc.getString("category")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
         }
-        val allCatsSnap = billCategoriesCol(uid).get().await()
+        val allCatsSnap = billCategoriesCol(uid).getPreferringNonEmptyCache()
         val matchingCats = allCatsSnap.documents.filter { doc ->
             val catName = doc.getString("name")?.trim() ?: ""
             val isHiddenFlag = doc.getBoolean("isHidden") == true
@@ -2572,7 +2849,7 @@ class TaskRepository(
             batch.commit().await()
         }
         matchingBills.forEach { billDoc ->
-            val artDocs = billArticlesCol(uid, billDoc.id).get().await().documents.filter { artDoc ->
+            val artDocs = billArticlesCol(uid, billDoc.id).getPreferringNonEmptyCache().documents.filter { artDoc ->
                 artDoc.getString("category")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
             }
             artDocs.chunked(350).forEach { chunk ->
@@ -2627,7 +2904,7 @@ class TaskRepository(
         val trimmed = categoryName.trim()
         require(trimmed.isNotEmpty()) { "Category name cannot be empty" }
 
-        val allBillsSnap = billsCol(uid).get().await()
+        val allBillsSnap = billsCol(uid).getPreferringNonEmptyCache()
         val matchingBills = allBillsSnap.documents.filter { doc ->
             doc.getString("category")?.trim()?.equals(trimmed, ignoreCase = true) == true
         }
@@ -2643,7 +2920,7 @@ class TaskRepository(
                 batch.commit().await()
             }
             matchingBills.forEach { billDoc ->
-                val artDocs = billArticlesCol(uid, billDoc.id).get().await().documents.filter { artDoc ->
+                val artDocs = billArticlesCol(uid, billDoc.id).getPreferringNonEmptyCache().documents.filter { artDoc ->
                     artDoc.getString("category")?.trim()?.equals(trimmed, ignoreCase = true) == true
                 }
                 artDocs.chunked(350).forEach { chunk ->
@@ -2660,7 +2937,7 @@ class TaskRepository(
             }
         }
 
-        val allCatsSnap = billCategoriesCol(uid).get().await()
+        val allCatsSnap = billCategoriesCol(uid).getPreferringNonEmptyCache()
         val matchingCats = allCatsSnap.documents.filter { doc ->
             doc.getString("name")?.trim()?.equals(trimmed, ignoreCase = true) == true &&
                 doc.getBoolean("isHidden") != true
@@ -2693,7 +2970,7 @@ class TaskRepository(
             .filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }
         if (cleaned.isEmpty()) return@runCatching
-        val existingSnap = billCategoriesCol(uid).get().await()
+        val existingSnap = billCategoriesCol(uid).getPreferringNonEmptyCache()
         val createdAtByDocId = existingSnap.documents.associate { doc ->
             doc.id to (doc.getLong("createdAt") ?: System.currentTimeMillis())
         }
@@ -2725,12 +3002,12 @@ class TaskRepository(
         require(billId.isNotBlank()) { "Bill ID cannot be blank" }
         val trimmedParty = newPartyName.trim().take(150)
         val billRef = billsCol(uid).document(billId)
-        val snap = billRef.get().await()
+        val snap = billRef.getPreferringCache()
         val oldParty = snap.getString("partyName")?.trim().orEmpty()
         val now = System.currentTimeMillis()
         billRef.update(mapOf("partyName" to trimmedParty, "updatedAt" to now)).await()
 
-        val articleDocs = billArticlesCol(uid, billId).get().await().documents
+        val articleDocs = billArticlesCol(uid, billId).getPreferringNonEmptyCache().documents
         val matchingArticles = articleDocs.filter { doc ->
             val artParty = doc.getString("partyName")?.trim().orEmpty()
             artParty.isEmpty() || (oldParty.isNotEmpty() && artParty.equals(oldParty, ignoreCase = true))
@@ -2755,7 +3032,7 @@ class TaskRepository(
         require(trimmedOld.isNotEmpty() && trimmedNew.isNotEmpty()) { "Party names cannot be blank" }
 
         val cleanScope = scopeCategory?.trim()?.takeIf { it.isNotEmpty() && !it.equals("All", ignoreCase = true) }
-        val allBillsSnap = billsCol(uid).get().await()
+        val allBillsSnap = billsCol(uid).getPreferringNonEmptyCache()
         val matchingBills = allBillsSnap.documents.filter { doc ->
             val partyMatches = doc.getString("partyName")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
             val categoryMatches = cleanScope == null ||
@@ -2772,7 +3049,7 @@ class TaskRepository(
             batch.commit().await()
         }
         matchingBills.forEach { billDoc ->
-            val artDocs = billArticlesCol(uid, billDoc.id).get().await().documents.filter { artDoc ->
+            val artDocs = billArticlesCol(uid, billDoc.id).getPreferringNonEmptyCache().documents.filter { artDoc ->
                 val artParty = artDoc.getString("partyName")?.trim().orEmpty()
                 artParty.isEmpty() || artParty.equals(trimmedOld, ignoreCase = true)
             }
@@ -2811,20 +3088,27 @@ class TaskRepository(
             close(IllegalStateException("Unauthenticated"))
             return@callbackFlow
         }
+        var hasEmittedMine = false
         val listener = sharedBillsCol()
             .whereEqualTo("ownerId", uid)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    if (hasEmittedMine && isQuotaOrOfflineError(error)) {
+                        Log.w(REPO_TAG, "My shared bill links listener paused (${error.code}); keeping cached data")
+                        return@addSnapshotListener
+                    }
                     close(error)
                     return@addSnapshotListener
                 }
                 val list = snapshot?.documents?.mapNotNull { doc ->
                     doc.toObjectSafe<SharedBillLink>()?.copy(id = doc.id)
                 }?.sortedWith(
-                    compareBy<SharedBillLink> { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE }
-                        .thenComparator { a, b -> CategorySortHelper.compareNaturally(a.title, b.title) }
-                        .thenByDescending { it.updatedAt }
+                    Comparator<SharedBillLink> { a, b ->
+                        val cmp = CategorySortHelper.compareNaturally(a.title, b.title)
+                        if (cmp != 0) cmp else b.updatedAt.compareTo(a.updatedAt)
+                    }
                 ) ?: emptyList()
+                hasEmittedMine = true
                 trySend(list)
             }
         awaitClose { listener.remove() }
@@ -2837,10 +3121,15 @@ class TaskRepository(
             awaitClose { }
             return@callbackFlow
         }
+        var hasEmittedIncoming = false
         val listener = sharedBillsCol()
             .whereArrayContains("allowedEmails", emailLower)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    if (hasEmittedIncoming && isQuotaOrOfflineError(error)) {
+                        Log.w(REPO_TAG, "Incoming shared bill links listener paused (${error.code}); keeping cached data")
+                        return@addSnapshotListener
+                    }
                     close(error)
                     return@addSnapshotListener
                 }
@@ -2852,6 +3141,7 @@ class TaskRepository(
                         if (cmp != 0) cmp else b.updatedAt.compareTo(a.updatedAt)
                     }
                 ) ?: emptyList()
+                hasEmittedIncoming = true
                 trySend(list)
             }
         awaitClose { listener.remove() }
@@ -3115,7 +3405,7 @@ class TaskRepository(
                     "Access denied: ${emailLower.ifBlank { "your Google account" }} is not authorized to view this Bills link."
                 )
             }
-            if (!forceServer && appContext != null && e.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
+            if (!forceServer && appContext != null && isQuotaOrOfflineError(e)) {
                 runCatching { boardRef.get(Source.CACHE).await() }.getOrNull() ?: throw e
             } else {
                 throw e
@@ -3154,34 +3444,50 @@ class TaskRepository(
         coroutineScope {
             try {
                 val billsDeferred = async {
-                    val cached = if (canCheckCache) {
+                    val cached = if (!forceServer && appContext != null) {
                         runCatching { billsQuery.get(Source.CACHE).await() }.getOrNull()
                     } else null
-                    val snapResult = if (cached != null && (!cached.isEmpty || billsKnownEmpty)) {
+                    val snapResult = if (canCheckCache && cached != null && (!cached.isEmpty || billsKnownEmpty)) {
                         cached
                     } else {
-                        billsQuery.get(Source.DEFAULT).await()
+                        runCatching { billsQuery.get(Source.DEFAULT).await() }.getOrElse { err ->
+                            if (!forceServer && cached != null && (!cached.isEmpty || billsKnownEmpty) && isQuotaOrOfflineError(err)) {
+                                cached
+                            } else {
+                                throw err
+                            }
+                        }
                     }
                     snapResult to snapResult.documents.mapNotNull { doc ->
                         doc.toObjectSafe<ShopBill>()?.copy(id = doc.id)
                     }.sortedByDescending { it.createdAt }
                 }
                 val articlesDeferred = async {
-                    val cached = if (canCheckCache) {
+                    val cached = if (!forceServer && appContext != null) {
                         runCatching { articlesQuery.get(Source.CACHE).await() }.getOrNull()
                     } else null
-                    val snapResult = if (cached != null && (!cached.isEmpty || articlesKnownEmpty)) {
+                    val snapResult = if (canCheckCache && cached != null && (!cached.isEmpty || articlesKnownEmpty)) {
                         cached
                     } else {
-                        articlesQuery.get(Source.DEFAULT).await()
+                        runCatching { articlesQuery.get(Source.DEFAULT).await() }.getOrElse { err ->
+                            if (!forceServer && cached != null && (!cached.isEmpty || articlesKnownEmpty) && isQuotaOrOfflineError(err)) {
+                                cached
+                            } else {
+                                throw err
+                            }
+                        }
                     }
                     snapResult to snapResult.documents.mapNotNull { doc ->
                         doc.toObjectSafe<BillArticlePhoto>()?.copy(id = doc.id)
                     }.sortedWith(
-                        compareBy<BillArticlePhoto>(
-                            { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE },
-                            { it.createdAt }
-                        )
+                        Comparator<BillArticlePhoto> { a, b ->
+                            val oa = if (a.sortOrder > 0) a.sortOrder else Int.MAX_VALUE
+                            val ob = if (b.sortOrder > 0) b.sortOrder else Int.MAX_VALUE
+                            val orderCmp = oa.compareTo(ob)
+                            if (orderCmp != 0) return@Comparator orderCmp
+                            val titleCmp = CategorySortHelper.compareNaturally(a.title, b.title)
+                            if (titleCmp != 0) titleCmp else a.createdAt.compareTo(b.createdAt)
+                        }
                     )
                 }
                 val (billsSnap, bills) = billsDeferred.await()
@@ -3248,7 +3554,9 @@ class TaskRepository(
             .distinct()
             .forEach { code ->
                 runCatching {
-                    updateMatchingDocs(sharedChecklistsCol().document(code).collection("items").get().await().documents)
+                    updateMatchingDocs(
+                        sharedChecklistsCol().document(code).collection("items").getPreferringNonEmptyCache().documents
+                    )
                 }
             }
     }
@@ -3304,7 +3612,9 @@ class TaskRepository(
             .distinct()
             .forEach { code ->
                 runCatching {
-                    updateMatchingDocs(sharedChecklistsCol().document(code).collection("items").get().await().documents)
+                    updateMatchingDocs(
+                        sharedChecklistsCol().document(code).collection("items").getPreferringNonEmptyCache().documents
+                    )
                 }
             }
     }

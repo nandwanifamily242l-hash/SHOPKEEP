@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import com.example.data.model.CategorySortHelper
 import com.example.data.model.ChecklistItem
 import com.example.data.model.PiecesLeftEntry
 import com.example.data.model.SharedBillLink
@@ -36,7 +37,10 @@ data class HtmlChecklistItem(
     val piecesLeft: String = "",
     val piecesLeftDate: String = "",
     val piecesLeftHistory: List<PiecesLeftEntry> = emptyList()
-)
+) {
+    fun resolvedDisplayTitle(): String =
+        if (hideNameInExport) sharedName.trim() else title
+}
 
 object ShareUtils {
     const val DEFAULT_WEB_BASE_URL = "https://nandwanifamily242l-hash.github.io/SHOPKEEP"
@@ -170,18 +174,21 @@ object ShareUtils {
     }
 
     fun buildPersonalChecklistText(items: List<ChecklistItem>): String {
-        val grouped = items.filter { !it.isDeleted }.groupBy { it.category }.toSortedMap(String.CASE_INSENSITIVE_ORDER)
+        val grouped = items.filter { !it.isDeleted }
+            .groupBy { it.category }
+            .toSortedMap { a, b -> CategorySortHelper.compareNaturally(a, b) }
         return buildString {
             appendLine("ShopKeep Restock Checklist")
             appendLine("========================")
             grouped.forEach { (cat, list) ->
                 appendLine()
                 appendLine("[$cat]")
-                list.forEach { item ->
-                    val mark = if (item.isChecked) "[x]" else "[ ]"
-                    val qty = if (item.quantity.isNotBlank()) " (${item.quantity})" else ""
-                    appendLine("$mark ${item.title}$qty")
-                }
+                list.sortedWith { a, b -> CategorySortHelper.compareNaturally(a.title, b.title) }
+                    .forEach { item ->
+                        val mark = if (item.isChecked) "[x]" else "[ ]"
+                        val qty = if (item.quantity.isNotBlank()) " (${item.quantity})" else ""
+                        appendLine("$mark ${item.title}$qty")
+                    }
             }
         }
     }
@@ -343,8 +350,14 @@ object ShareUtils {
             sections.forEach { (category, list) ->
                 val unmarkedPhotos = list.filter { it.imageBase64.isNotBlank() && !it.isChecked }
                 val unmarkedText = list.filter { it.imageBase64.isBlank() && !it.isChecked }
-                val markedText = list.filter { it.imageBase64.isBlank() && it.isChecked }.sortedBy { it.updatedAt }
-                val markedPhotos = list.filter { it.imageBase64.isNotBlank() && it.isChecked }.sortedBy { it.updatedAt }
+                val markedText = list.filter { it.imageBase64.isBlank() && it.isChecked }
+                    .sortedWith { a, b ->
+                        CategorySortHelper.compareNaturally(a.resolvedDisplayTitle(), b.resolvedDisplayTitle())
+                    }
+                val markedPhotos = list.filter { it.imageBase64.isNotBlank() && it.isChecked }
+                    .sortedWith { a, b ->
+                        CategorySortHelper.compareNaturally(a.resolvedDisplayTitle(), b.resolvedDisplayTitle())
+                    }
                 val catPending = list.count { !it.isChecked }
 
                 append("<section class=\"cat-card\">")

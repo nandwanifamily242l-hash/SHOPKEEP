@@ -33,7 +33,10 @@ data class SortPreferences(
     val photoPickerSortOrder: PhotoPickerSortOrder = PhotoPickerSortOrder.NAME_ASC,
     val customParties: List<String> = emptyList(),
     val customTags: List<String> = emptyList(),
-    val customPhotoCategories: List<String> = emptyList()
+    val customPhotoCategories: List<String> = emptyList(),
+    val hiddenPhotoCategories: List<String> = emptyList(),
+    val sharedBoardSortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
+    val billArticleSortOption: ChecklistItemSortOption = ChecklistItemSortOption.NAME_ASC
 )
 
 class SortPreferencesStore(context: Context) {
@@ -60,6 +63,9 @@ class SortPreferencesStore(context: Context) {
             prefs[KEY_CUSTOM_PARTIES] = cleanOptions(updated.customParties).toSet()
             prefs[KEY_CUSTOM_TAGS] = cleanOptions(updated.customTags).toSet()
             prefs[KEY_CUSTOM_PHOTO_CATEGORIES] = cleanOptions(updated.customPhotoCategories).toSet()
+            prefs[KEY_HIDDEN_PHOTO_CATEGORIES] = cleanOptions(updated.hiddenPhotoCategories).toSet()
+            prefs[KEY_SHARED_BOARD_SORT] = updated.sharedBoardSortOption.name
+            prefs[KEY_BILL_ARTICLE_SORT] = updated.billArticleSortOption.name
         }
     }
 
@@ -99,7 +105,16 @@ class SortPreferencesStore(context: Context) {
             ),
             customParties = cleanOptions(prefs[KEY_CUSTOM_PARTIES]?.toList().orEmpty()),
             customTags = cleanOptions(prefs[KEY_CUSTOM_TAGS]?.toList().orEmpty()),
-            customPhotoCategories = cleanOptions(prefs[KEY_CUSTOM_PHOTO_CATEGORIES]?.toList().orEmpty())
+            customPhotoCategories = cleanOptions(prefs[KEY_CUSTOM_PHOTO_CATEGORIES]?.toList().orEmpty()),
+            hiddenPhotoCategories = cleanOptions(prefs[KEY_HIDDEN_PHOTO_CATEGORIES]?.toList().orEmpty()),
+            sharedBoardSortOption = parseEnum(
+                prefs[KEY_SHARED_BOARD_SORT],
+                ChecklistSortOption.ALPHABETICAL_ASC
+            ),
+            billArticleSortOption = parseEnum(
+                prefs[KEY_BILL_ARTICLE_SORT],
+                ChecklistItemSortOption.NAME_ASC
+            )
         )
 
     private fun cleanOptions(raw: List<String>): List<String> =
@@ -125,5 +140,8 @@ class SortPreferencesStore(context: Context) {
         val KEY_CUSTOM_PARTIES = stringSetPreferencesKey("custom_parties")
         val KEY_CUSTOM_TAGS = stringSetPreferencesKey("custom_tags")
         val KEY_CUSTOM_PHOTO_CATEGORIES = stringSetPreferencesKey("custom_photo_categories")
+        val KEY_HIDDEN_PHOTO_CATEGORIES = stringSetPreferencesKey("hidden_photo_categories")
+        val KEY_SHARED_BOARD_SORT = stringPreferencesKey("shared_board_sort")
+        val KEY_BILL_ARTICLE_SORT = stringPreferencesKey("bill_article_sort")
     }
 }

@@ -56,6 +56,7 @@ fun ManageCategoriesDialog(
     categories: List<EditableCategoryEntry>,
     fallbackMoveTarget: String,
     currentSortOption: ChecklistSortOption? = null,
+    sortOptions: List<ChecklistSortOption> = ChecklistSortOption.entries,
     onSelectSortOption: ((ChecklistSortOption) -> Unit)? = null,
     onMoveCategory: ((name: String, direction: Int) -> Unit)? = null,
     onAddCategory: (String) -> Unit,
@@ -100,7 +101,7 @@ fun ManageCategoriesDialog(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            ChecklistSortOption.entries.forEach { option ->
+                            sortOptions.forEach { option ->
                                 FilterChip(
                                     selected = currentSortOption == option,
                                     onClick = { onSelectSortOption(option) },

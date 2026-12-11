@@ -53,6 +53,7 @@ fun ManageSharedBoardsDialog(
     onMoveBoard: (shareCode: String, direction: Int) -> Unit,
     onRenameBoard: (shareCode: String, newTitle: String) -> Unit,
     onDeleteBoard: (shareCode: String) -> Unit,
+    onSortBoardsAtoZ: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var renameTarget by remember { mutableStateOf<SharedChecklist?>(null) }
@@ -74,16 +75,29 @@ fun ManageSharedBoardsDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                OutlinedButton(
-                    onClick = {
-                        onDismiss()
-                        onCreateNewBoard()
-                    },
-                    modifier = Modifier.fillMaxWidth().testTag("manage_boards_create_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Create New Board")
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onCreateNewBoard()
+                        },
+                        modifier = Modifier.weight(1f).testTag("manage_boards_create_button")
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Create New Board")
+                    }
+                    if (onSortBoardsAtoZ != null && boards.size > 1) {
+                        OutlinedButton(
+                            onClick = onSortBoardsAtoZ,
+                            modifier = Modifier.testTag("manage_boards_sort_az_button")
+                        ) {
+                            Text("A → Z")
+                        }
+                    }
                 }
 
                 if (boards.isEmpty()) {

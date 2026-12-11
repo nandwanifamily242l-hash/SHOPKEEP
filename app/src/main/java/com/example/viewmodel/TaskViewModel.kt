@@ -83,6 +83,9 @@ data class ShopKeepUiState(
     val customPartyNames: List<String> = emptyList(),
     val customTags: List<String> = emptyList(),
     val customPhotoCategories: List<String> = emptyList(),
+    val hiddenPhotoCategories: List<String> = emptyList(),
+    val sharedBoardSortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
+    val billArticleSortOption: ChecklistItemSortOption = ChecklistItemSortOption.NAME_ASC,
     val isLoadingBills: Boolean = false,
     val mySharedBillLinks: List<SharedBillLink> = emptyList(),
     val sharedWithMeBillLinks: List<SharedBillLink> = emptyList(),
@@ -111,7 +114,10 @@ private enum class SortFieldKey {
     PICKER_SORT,
     CUSTOM_PARTIES,
     CUSTOM_TAGS,
-    CUSTOM_PHOTO_CATEGORIES
+    CUSTOM_PHOTO_CATEGORIES,
+    HIDDEN_PHOTO_CATEGORIES,
+    SHARED_BOARD,
+    BILL_ARTICLE
 }
 
 class TaskViewModel(
@@ -194,6 +200,21 @@ class TaskViewModel(
                         persistedSortPrefs.customPhotoCategories
                     } else {
                         loaded.customPhotoCategories
+                    },
+                    hiddenPhotoCategories = if (SortFieldKey.HIDDEN_PHOTO_CATEGORIES in touchedSortFields) {
+                        persistedSortPrefs.hiddenPhotoCategories
+                    } else {
+                        loaded.hiddenPhotoCategories
+                    },
+                    sharedBoardSortOption = if (SortFieldKey.SHARED_BOARD in touchedSortFields) {
+                        persistedSortPrefs.sharedBoardSortOption
+                    } else {
+                        loaded.sharedBoardSortOption
+                    },
+                    billArticleSortOption = if (SortFieldKey.BILL_ARTICLE in touchedSortFields) {
+                        persistedSortPrefs.billArticleSortOption
+                    } else {
+                        loaded.billArticleSortOption
                     }
                 )
                 persistedSortPrefs = merged
@@ -214,7 +235,10 @@ class TaskViewModel(
             photoPickerSortOrder = prefs.photoPickerSortOrder,
             customPartyNames = prefs.customParties,
             customTags = prefs.customTags,
-            customPhotoCategories = prefs.customPhotoCategories
+            customPhotoCategories = prefs.customPhotoCategories,
+            hiddenPhotoCategories = prefs.hiddenPhotoCategories,
+            sharedBoardSortOption = prefs.sharedBoardSortOption,
+            billArticleSortOption = prefs.billArticleSortOption
         )
 
     private fun updateSortPreference(
@@ -307,9 +331,10 @@ class TaskViewModel(
                         val activeCode = _uiState.value.activeSharedCode
                         val activeStillExists = activeCode != null &&
                             boards.any { it.shareCode.equals(activeCode, ignoreCase = true) }
+                        val orderedBoards = sortedSharedBoards(boards, _uiState.value.sharedBoardSortOption)
                         _uiState.update { it.copy(sharedChecklists = boards) }
-                        if (!activeStillExists && boards.isNotEmpty()) {
-                            selectSharedChecklist(boards.first().shareCode)
+                        if (!activeStillExists && orderedBoards.isNotEmpty()) {
+                            selectSharedChecklist(orderedBoards.first().shareCode)
                         } else if (!activeStillExists && boards.isEmpty()) {
                             selectSharedChecklist(null)
                         }
@@ -745,22 +770,38 @@ class TaskViewModel(
         if (trimmed.isEmpty()) return
         updateSortPreference(SortFieldKey.CUSTOM_PHOTO_CATEGORIES) { prefs ->
             prefs.copy(
-                customPhotoCategories = cleanDistinctOptions(prefs.customPhotoCategories + trimmed)
+                customPhotoCategories = cleanDistinctOptions(prefs.customPhotoCategories + trimmed),
+                hiddenPhotoCategories = prefs.hiddenPhotoCategories.filterNot { it.equals(trimmed, ignoreCase = true) }
             )
         }
+        touchedSortFields.add(SortFieldKey.HIDDEN_PHOTO_CATEGORIES)
         _uiState.update { it.copy(statusBanner = "Category \"$trimmed\" added") }
     }
 
     fun renamePhotoCategory(oldName: String, newName: String) {
         val trimmedOld = oldName.trim()
         val trimmedNew = newName.trim().take(100)
-        if (trimmedNew.isEmpty() || trimmedOld == trimmedNew) return
+        if (trimmedOld.isEmpty() || trimmedNew.isEmpty() || trimmedOld == trimmedNew) return
+        val isOldDefault = defaultPhotoCategories.any { it.equals(trimmedOld, ignoreCase = true) }
         updateSortPreference(SortFieldKey.CUSTOM_PHOTO_CATEGORIES) { prefs ->
             val updatedCustom = prefs.customPhotoCategories
-                .map { if (it.equals(trimmedOld, ignoreCase = true)) trimmedNew else it }
+                .filterNot { it.equals(trimmedOld, ignoreCase = true) }
                 .plus(trimmedNew)
-            prefs.copy(customPhotoCategories = cleanDistinctOptions(updatedCustom))
+            val updatedHidden = prefs.hiddenPhotoCategories
+                .filterNot { it.equals(trimmedNew, ignoreCase = true) }
+                .let { list ->
+                    if (isOldDefault && !trimmedOld.equals(trimmedNew, ignoreCase = true)) {
+                        list + trimmedOld
+                    } else {
+                        list
+                    }
+                }
+            prefs.copy(
+                customPhotoCategories = cleanDistinctOptions(updatedCustom),
+                hiddenPhotoCategories = cleanDistinctOptions(updatedHidden)
+            )
         }
+        touchedSortFields.add(SortFieldKey.HIDDEN_PHOTO_CATEGORIES)
         _uiState.update { state ->
             state.copy(
                 photos = state.photos.map { photo ->
@@ -777,6 +818,68 @@ class TaskViewModel(
                     .onFailure { t ->
                         _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
                     }
+            }
+        }
+    }
+
+    fun deletePhotoCategory(categoryName: String, movePhotosTo: String? = null) {
+        val trimmed = categoryName.trim()
+        if (trimmed.isEmpty()) return
+        val moveTarget = movePhotosTo?.trim()?.takeIf { it.isNotEmpty() }
+        val isDefault = defaultPhotoCategories.any { it.equals(trimmed, ignoreCase = true) }
+
+        updateSortPreference(SortFieldKey.CUSTOM_PHOTO_CATEGORIES) { prefs ->
+            val updatedCustom = prefs.customPhotoCategories
+                .filterNot { it.equals(trimmed, ignoreCase = true) }
+                .let { list ->
+                    if (moveTarget != null) list + moveTarget else list
+                }
+            val updatedHidden = prefs.hiddenPhotoCategories
+                .filterNot { moveTarget != null && it.equals(moveTarget, ignoreCase = true) }
+                .let { list ->
+                    if (isDefault && (moveTarget == null || !moveTarget.equals(trimmed, ignoreCase = true))) {
+                        list + trimmed
+                    } else {
+                        list
+                    }
+                }
+            prefs.copy(
+                customPhotoCategories = cleanDistinctOptions(updatedCustom),
+                hiddenPhotoCategories = cleanDistinctOptions(updatedHidden)
+            )
+        }
+        touchedSortFields.add(SortFieldKey.HIDDEN_PHOTO_CATEGORIES)
+
+        _uiState.update { state ->
+            val nextPhotos = if (moveTarget != null) {
+                state.photos.map { photo ->
+                    if (photo.category.trim().equals(trimmed, ignoreCase = true)) {
+                        photo.copy(category = moveTarget)
+                    } else photo
+                }
+            } else {
+                state.photos.filterNot { photo ->
+                    photo.category.trim().equals(trimmed, ignoreCase = true)
+                }
+            }
+            val msg = if (moveTarget != null) {
+                "Removed \"$trimmed\" (photos moved to \"$moveTarget\")"
+            } else {
+                "Photo category \"$trimmed\" removed"
+            }
+            state.copy(photos = nextPhotos, statusBanner = msg)
+        }
+
+        if (FirebaseAuth.getInstance().currentUser != null) {
+            viewModelScope.launch {
+                val result = if (moveTarget != null) {
+                    repository.renamePhotoCategory(trimmed, moveTarget)
+                } else {
+                    repository.deletePhotosInCategory(trimmed).map { Unit }
+                }
+                result.onFailure { t ->
+                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                }
             }
         }
     }
@@ -800,6 +903,32 @@ class TaskViewModel(
 
     fun setPhotoPickerSortOrder(order: PhotoPickerSortOrder) {
         updateSortPreference(SortFieldKey.PICKER_SORT) { it.copy(photoPickerSortOrder = order) }
+    }
+
+    fun setSharedBoardSortOption(option: ChecklistSortOption) {
+        updateSortPreference(SortFieldKey.SHARED_BOARD) { it.copy(sharedBoardSortOption = option) }
+    }
+
+    fun setBillArticleSortOption(option: ChecklistItemSortOption) {
+        updateSortPreference(SortFieldKey.BILL_ARTICLE) { it.copy(billArticleSortOption = option) }
+    }
+
+    fun sortedSharedBoards(
+        boards: List<SharedChecklist> = _uiState.value.sharedChecklists,
+        sortOption: ChecklistSortOption = _uiState.value.sharedBoardSortOption
+    ): List<SharedChecklist> = when (sortOption) {
+        ChecklistSortOption.CUSTOM_ORDER -> boards.sortedWith(
+            compareBy<SharedChecklist> { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE }
+                .thenComparator { a, b -> CategorySortHelper.compareNaturally(a.title, b.title) }
+        )
+        ChecklistSortOption.ALPHABETICAL_DESC -> boards.sortedWith { a, b ->
+            val cmp = CategorySortHelper.compareNaturally(b.title, a.title)
+            if (cmp != 0) cmp else b.updatedAt.compareTo(a.updatedAt)
+        }
+        else -> boards.sortedWith { a, b ->
+            val cmp = CategorySortHelper.compareNaturally(a.title, b.title)
+            if (cmp != 0) cmp else b.updatedAt.compareTo(a.updatedAt)
+        }
     }
 
     fun reorderPersonalCategoryItems(categoryName: String, orderedItems: List<ChecklistItem>) {
@@ -1370,20 +1499,29 @@ class TaskViewModel(
         if (FirebaseAuth.getInstance().currentUser == null) return
         val boards = _uiState.value.sharedChecklists
         if (boards.isEmpty()) return
-        val currentCache = _uiState.value.sharedBoardItemsCache
-        val hasMissingBoard = boards.any { !currentCache.containsKey(it.shareCode.trim().uppercase()) }
-        if (!force && !hasMissingBoard) return
+        val activeCode = _uiState.value.activeSharedCode?.trim()?.uppercase()
+        val boardsToFetch = if (force) {
+            boards
+        } else {
+            val currentCache = _uiState.value.sharedBoardItemsCache
+            boards.filter { board ->
+                val code = board.shareCode.trim().uppercase()
+                code != activeCode && !currentCache.containsKey(code)
+            }
+        }
+        if (boardsToFetch.isEmpty()) return
         if (_uiState.value.isLoadingLibrary) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingLibrary = true) }
-            repository.fetchAllSharedBoardItems(boards, forceServer = force)
+            repository.fetchAllSharedBoardItems(boardsToFetch, forceServer = force)
                 .onSuccess { fetchedMap ->
                     _uiState.update { state ->
-                        val activeCode = state.activeSharedCode?.trim()?.uppercase()
-                        val merged = fetchedMap.toMutableMap()
-                        if (!activeCode.isNullOrBlank()) {
-                            merged[activeCode] = state.activeSharedItems
+                        val curActiveCode = state.activeSharedCode?.trim()?.uppercase()
+                        val merged = state.sharedBoardItemsCache.toMutableMap()
+                        merged.putAll(fetchedMap)
+                        if (!curActiveCode.isNullOrBlank()) {
+                            merged[curActiveCode] = state.activeSharedItems
                         }
                         state.copy(
                             sharedBoardItemsCache = merged,
@@ -2045,7 +2183,8 @@ class TaskViewModel(
     }
 
     fun moveSharedBoard(shareCode: String, direction: Int) {
-        val currentList = _uiState.value.sharedChecklists.toMutableList()
+        val currentList = sortedSharedBoards(_uiState.value.sharedChecklists, _uiState.value.sharedBoardSortOption)
+            .toMutableList()
         val index = currentList.indexOfFirst { it.shareCode.equals(shareCode, ignoreCase = true) }
         if (index == -1) return
         val targetIndex = (index + direction).coerceIn(0, currentList.lastIndex)
@@ -2055,7 +2194,15 @@ class TaskViewModel(
         val reindexed = currentList.mapIndexed { idx, board ->
             board.copy(sortOrder = idx + 1)
         }
-        _uiState.update { it.copy(sharedChecklists = reindexed) }
+        updateSortPreference(SortFieldKey.SHARED_BOARD) {
+            it.copy(sharedBoardSortOption = ChecklistSortOption.CUSTOM_ORDER)
+        }
+        _uiState.update {
+            it.copy(
+                sharedChecklists = reindexed,
+                sharedBoardSortOption = ChecklistSortOption.CUSTOM_ORDER
+            )
+        }
         viewModelScope.launch {
             repository.reorderSharedChecklists(reindexed.map { it.shareCode })
                 .onSuccess {
@@ -2182,11 +2329,11 @@ class TaskViewModel(
                 }
             }
         }
-        return expanded.mapIndexed { idx, art ->
+        return expanded.map { art ->
             val order = if (expanded.size == articles.size && art.sortOrder > 0) {
                 art.sortOrder
             } else {
-                baseSort + idx + 1
+                0
             }
             art.copy(sortOrder = order)
         }
@@ -2329,9 +2476,13 @@ class TaskViewModel(
         val updatedList = orderedArticles.mapIndexed { idx, art ->
             art.copy(billId = billId, sortOrder = idx + 1)
         }
+        updateSortPreference(SortFieldKey.BILL_ARTICLE) {
+            it.copy(billArticleSortOption = ChecklistItemSortOption.SAVED_ORDER)
+        }
         _uiState.update { state ->
             state.copy(
                 billArticlesByBillId = state.billArticlesByBillId + (billId to updatedList),
+                billArticleSortOption = ChecklistItemSortOption.SAVED_ORDER,
                 statusBanner = "Article order updated"
             )
         }
@@ -2905,17 +3056,42 @@ class TaskViewModel(
         return cleanDistinctOptions(collected)
     }
 
-    fun distinctPhotoCategories(state: ShopKeepUiState = _uiState.value): List<String> {
-        val rawCats = (defaultPhotoCategories + state.customPhotoCategories + state.photos.map { it.category })
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase(Locale.getDefault()) }
-        return CategorySortHelper.sortCategories(
-            categories = rawCats,
-            sortOption = state.photoCategorySortOption,
-            totalCountOf = { cat -> state.photos.count { it.category.equals(cat, ignoreCase = true) } },
-            pendingCountOf = { cat -> state.photos.count { it.category.equals(cat, ignoreCase = true) } }
+    fun distinctPhotoCategories(state: ShopKeepUiState = _uiState.value): List<String> =
+        computeVisiblePhotoCategories(
+            defaultCategories = defaultPhotoCategories,
+            customCategories = state.customPhotoCategories,
+            hiddenCategories = state.hiddenPhotoCategories,
+            photos = state.photos,
+            sortOption = state.photoCategorySortOption
         )
+
+    companion object {
+        internal fun computeVisiblePhotoCategories(
+            defaultCategories: List<String>,
+            customCategories: List<String>,
+            hiddenCategories: List<String>,
+            photos: List<AreaPhoto>,
+            sortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC
+        ): List<String> {
+            val hiddenKeys = hiddenCategories
+                .map { it.trim().lowercase(Locale.getDefault()) }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            val visibleDefaultsAndCustom = (defaultCategories + customCategories)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it.lowercase(Locale.getDefault()) !in hiddenKeys }
+            val photoCategories = photos
+                .map { it.category.trim() }
+                .filter { it.isNotEmpty() }
+            val rawCats = (visibleDefaultsAndCustom + photoCategories)
+                .distinctBy { it.lowercase(Locale.getDefault()) }
+            return CategorySortHelper.sortCategories(
+                categories = rawCats,
+                sortOption = sortOption,
+                totalCountOf = { cat -> photos.count { it.category.equals(cat, ignoreCase = true) } },
+                pendingCountOf = { cat -> photos.count { it.category.equals(cat, ignoreCase = true) } }
+            )
+        }
     }
 
     fun addCustomPartyName(name: String) {
@@ -3072,7 +3248,8 @@ class TaskViewModel(
         partyName: String = "",
         tags: String = "",
         autoSyncEnabled: Boolean = true,
-        uploadExistingPhotos: Boolean = true
+        uploadExistingPhotos: Boolean = false,
+        skipPreviouslyUploaded: Boolean = true
     ) {
         if (treeUri.isBlank()) return
         viewModelScope.launch {
@@ -3083,7 +3260,8 @@ class TaskViewModel(
                 targetCategory = cleanCat,
                 partyName = partyName.trim(),
                 tags = tags.trim(),
-                autoSyncEnabled = autoSyncEnabled
+                autoSyncEnabled = autoSyncEnabled,
+                skipPreviouslyUploaded = skipPreviouslyUploaded
             )
             val updatedRules = AlbumAutoSyncManager.addOrUpdateRule(
                 context = appContext,
@@ -3127,6 +3305,25 @@ class TaskViewModel(
             if (enabled) {
                 runAlbumAutoSync(targetTreeUri = treeUri, silent = true)
             }
+        }
+    }
+
+    fun toggleAlbumSkipPreviouslyUploaded(treeUri: String, skip: Boolean) {
+        val existing = AlbumAutoSyncManager.getRules(appContext).firstOrNull { it.treeUri == treeUri } ?: return
+        val updated = AlbumAutoSyncManager.toggleSkipPreviouslyUploaded(
+            context = appContext,
+            treeUri = treeUri,
+            skip = skip
+        )
+        _uiState.update {
+            it.copy(
+                albumSyncRules = updated,
+                statusBanner = if (skip) {
+                    "\"${existing.albumName}\": Skipping previously uploaded photos"
+                } else {
+                    "\"${existing.albumName}\": Will re-upload previously uploaded photos on sync"
+                }
+            )
         }
     }
 

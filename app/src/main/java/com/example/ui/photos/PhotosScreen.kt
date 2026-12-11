@@ -88,8 +88,10 @@ import com.example.sync.FolderInspectionInfo
 import com.example.ui.ai.ShopAiAssistantDialog
 import com.example.ui.checklist.ChecklistPhotoNotePreviewDialog
 import com.example.ui.checklist.DraftMultiPhoto
+import com.example.ui.checklist.EditableCategoryEntry
 import com.example.ui.checklist.ImageFooterDetails
 import com.example.ui.checklist.ImageMetadataFormFields
+import com.example.ui.checklist.ManageCategoriesDialog
 import com.example.ui.checklist.MultiPhotoUploadDialog
 import com.example.ui.checklist.ProductPhotosEditorSection
 import com.example.ui.checklist.SmartPhotoSourceDialog
@@ -128,7 +130,7 @@ fun PhotosScreen(
     var showSmartPhotoSourceDialog by remember { mutableStateOf(false) }
     var albumRefreshKey by remember { mutableIntStateOf(0) }
     var aiPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var renamingPhotoCategory by remember { mutableStateOf<String?>(null) }
+    var showManagePhotoCategoriesDialog by remember { mutableStateOf(false) }
     val photoCategorySortOption = uiState.photoCategorySortOption
     var showPhotoCategorySortMenu by remember { mutableStateOf(false) }
     var showAlbumAutoSyncDialog by remember { mutableStateOf(false) }
@@ -300,15 +302,16 @@ fun PhotosScreen(
             val configuredUris = AlbumAutoSyncManager.getRules(context).map { it.treeUri }.toSet()
             val persisted = DeviceAlbumBrowser.getPersistedTreeUris(context)
                 .filterNot { it.toString() in configuredUris }
-            unconfiguredPersistedFolders = persisted.map { uri ->
-                AlbumAutoSyncManager.inspectFolder(context, uri)
-            }
+            unconfiguredPersistedFolders = persisted
+                .map { uri -> AlbumAutoSyncManager.inspectFolder(context, uri) }
+                .sortedWith { a, b -> CategorySortHelper.compareNaturally(a.albumName, b.albumName) }
         }
     }
 
     val availableCategories = remember(
         uiState.photos,
         uiState.customPhotoCategories,
+        uiState.hiddenPhotoCategories,
         photoCategorySortOption
     ) {
         viewModel.distinctPhotoCategories(uiState)
@@ -713,6 +716,36 @@ fun PhotosScreen(
                         }
                     }
                 }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showManagePhotoCategoriesDialog = true }
+                        .testTag("photos_edit_categories_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Edit,
+                            contentDescription = "Edit categories",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Edit",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
             Row(
@@ -760,19 +793,13 @@ fun PhotosScreen(
                     }
                 }
                 TextButton(
-                    onClick = {
-                        renamingPhotoCategory = if (selectedCategoryFilter == "All") {
-                            availableCategories.firstOrNull()
-                        } else {
-                            selectedCategoryFilter
-                        }
-                    },
+                    onClick = { showManagePhotoCategoriesDialog = true },
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                     modifier = Modifier.height(30.dp).testTag("rename_photo_category_button")
                 ) {
                     Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(3.dp))
-                    Text("Edit Category", style = MaterialTheme.typography.labelSmall)
+                    Text("Edit Categories", style = MaterialTheme.typography.labelSmall)
                 }
             }
 
@@ -1073,7 +1100,11 @@ fun PhotosScreen(
         var category by remember(existing?.id, selectedCategoryFilter) {
             mutableStateOf(
                 existing?.category
-                    ?: if (selectedCategoryFilter != "All") selectedCategoryFilter else availableCategories.first()
+                    ?: if (selectedCategoryFilter != "All") {
+                        selectedCategoryFilter
+                    } else {
+                        availableCategories.firstOrNull() ?: "Display Shelves"
+                    }
             )
         }
         var tags by remember(existing?.id) { mutableStateOf(existing?.tags ?: "") }
@@ -1219,34 +1250,37 @@ fun PhotosScreen(
         )
     }
 
-    renamingPhotoCategory?.let { oldCat ->
-        var newCat by remember(oldCat) { mutableStateOf(oldCat) }
-        AlertDialog(
-            onDismissRequest = { renamingPhotoCategory = null },
-            title = { Text("Rename Photo Category") },
-            text = {
-                OutlinedTextField(
-                    value = newCat,
-                    onValueChange = { newCat = it },
-                    label = { Text("Category Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+    if (showManagePhotoCategoriesDialog) {
+        ManageCategoriesDialog(
+            title = "Edit Photo Categories",
+            categories = availableCategories.map { cat ->
+                EditableCategoryEntry(
+                    name = cat,
+                    itemCount = uiState.photos.count { it.category.equals(cat, ignoreCase = true) }
                 )
             },
-            confirmButton = {
-                Button(onClick = {
-                    if (newCat.isNotBlank()) {
-                        viewModel.renamePhotoCategory(oldCat, newCat)
-                        if (selectedCategoryFilter == oldCat) {
-                            selectedCategoryFilter = newCat.trim()
-                        }
-                        renamingPhotoCategory = null
-                    }
-                }) { Text("Rename") }
+            fallbackMoveTarget = "Display Shelves",
+            currentSortOption = photoCategorySortOption,
+            sortOptions = listOf(
+                ChecklistSortOption.ALPHABETICAL_ASC,
+                ChecklistSortOption.ALPHABETICAL_DESC,
+                ChecklistSortOption.ITEM_COUNT_DESC
+            ),
+            onSelectSortOption = { viewModel.setPhotoCategorySortOption(it) },
+            onAddCategory = { viewModel.addPhotoCategory(it) },
+            onRenameCategory = { oldCat, newCat ->
+                viewModel.renamePhotoCategory(oldCat, newCat)
+                if (selectedCategoryFilter.equals(oldCat, ignoreCase = true)) {
+                    selectedCategoryFilter = newCat.trim()
+                }
             },
-            dismissButton = {
-                TextButton(onClick = { renamingPhotoCategory = null }) { Text("Cancel") }
-            }
+            onDeleteCategory = { catName, moveTo ->
+                viewModel.deletePhotoCategory(catName, moveTo)
+                if (selectedCategoryFilter.equals(catName, ignoreCase = true)) {
+                    selectedCategoryFilter = moveTo?.trim()?.takeIf { it.isNotEmpty() } ?: "All"
+                }
+            },
+            onDismiss = { showManagePhotoCategoriesDialog = false }
         )
     }
 
@@ -1417,6 +1451,9 @@ fun PhotosScreen(
             onToggleAutoSync = { treeUri, enabled ->
                 viewModel.toggleAlbumAutoSync(treeUri, enabled)
             },
+            onToggleSkipPreviouslyUploaded = { treeUri, skip ->
+                viewModel.toggleAlbumSkipPreviouslyUploaded(treeUri, skip)
+            },
             onSyncAllNow = {
                 viewModel.runAlbumAutoSync(silent = false)
             },
@@ -1434,7 +1471,7 @@ fun PhotosScreen(
         ConfigureAlbumAutoSyncDialog(
             folderInfo = folderInfo,
             availableCategories = availableCategories,
-            onConfirm = { targetCategory, partyName, tags, autoSyncEnabled, uploadExistingPhotos ->
+            onConfirm = { targetCategory, partyName, tags, autoSyncEnabled, uploadExistingPhotos, skipPreviouslyUploaded ->
                 viewModel.connectAlbumForAutoSync(
                     treeUri = folderInfo.treeUri,
                     albumName = folderInfo.albumName,
@@ -1442,7 +1479,8 @@ fun PhotosScreen(
                     partyName = partyName,
                     tags = tags,
                     autoSyncEnabled = autoSyncEnabled,
-                    uploadExistingPhotos = uploadExistingPhotos
+                    uploadExistingPhotos = uploadExistingPhotos,
+                    skipPreviouslyUploaded = skipPreviouslyUploaded
                 )
                 unconfiguredPersistedFolders = unconfiguredPersistedFolders.filterNot {
                     it.treeUri == folderInfo.treeUri

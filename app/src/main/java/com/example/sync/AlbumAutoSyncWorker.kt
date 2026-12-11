@@ -38,7 +38,10 @@ class AlbumAutoSyncWorker(
             showSyncNotification(outcome.uploadedCount, outcome.syncedAlbumNames)
         }
 
-        return if (outcome.errorMessage != null && outcome.uploadedCount == 0) {
+        val err = outcome.errorMessage.orEmpty()
+        val isQuotaError = err.contains("quota", ignoreCase = true) ||
+            err.contains("resource_exhausted", ignoreCase = true)
+        return if (outcome.errorMessage != null && outcome.uploadedCount == 0 && !isQuotaError) {
             Result.retry()
         } else {
             Result.success()

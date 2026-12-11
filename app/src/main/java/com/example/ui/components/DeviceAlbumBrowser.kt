@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import com.example.data.model.CategorySortHelper
 import java.util.UUID
 
 enum class PhotoPickerSortOrder(val label: String) {
@@ -19,7 +20,8 @@ data class PickerPhotoItem(
     val albumName: String,
     val uri: Uri? = null,
     val base64: String = "",
-    val lastModified: Long = 0L
+    val lastModified: Long = 0L,
+    val sizeBytes: Long = 0L
 )
 
 data class PickerAlbumSummary(
@@ -136,9 +138,7 @@ object DeviceAlbumBrowser {
             } catch (_: Exception) {
                 continue
             }
-            val rootAlbumName = querySingleDocumentName(context, treeUri, rootDocId)
-                ?: treeUri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')
-                ?: "Selected Album"
+            val rootAlbumName = resolveRootAlbumName(context, treeUri)
 
             val queue = ArrayDeque<Triple<String, String, Int>>()
             queue.add(Triple(rootDocId, rootAlbumName, 0))
@@ -157,7 +157,8 @@ object DeviceAlbumBrowser {
                     DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                     DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                     DocumentsContract.Document.COLUMN_MIME_TYPE,
-                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                    DocumentsContract.Document.COLUMN_SIZE
                 )
 
                 try {
@@ -166,12 +167,14 @@ object DeviceAlbumBrowser {
                         val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                         val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
                         val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                        val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
 
                         while (cursor.moveToNext() && collectedPhotos.size < maxPhotos) {
                             val childId = if (idIdx >= 0) cursor.getString(idIdx) else continue
                             val childName = (if (nameIdx >= 0) cursor.getString(nameIdx) else null) ?: continue
                             val mime = (if (mimeIdx >= 0) cursor.getString(mimeIdx) else null) ?: ""
                             val modified = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                            val sizeBytes = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
 
                             if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                                 if (!childName.startsWith(".") && depth < maxDepth) {
@@ -188,7 +191,8 @@ object DeviceAlbumBrowser {
                                             displayName = cleanTitle,
                                             albumName = albumLabel.ifBlank { "Selected Album" },
                                             uri = docUri,
-                                            lastModified = modified
+                                            lastModified = modified,
+                                            sizeBytes = sizeBytes
                                         )
                                     )
                                 }
@@ -210,6 +214,27 @@ object DeviceAlbumBrowser {
         )
         val sortedAlbums = buildSortedAlbumSummaries(sortedPhotos)
         return LinkedAlbumScanResult(albums = sortedAlbums, photos = sortedPhotos)
+    }
+
+    fun resolveRootAlbumName(context: Context, treeUri: Uri): String {
+        val rootDocId = try {
+            DocumentsContract.getTreeDocumentId(treeUri)
+        } catch (_: Exception) {
+            null
+        }
+        val queriedName = if (rootDocId != null) {
+            querySingleDocumentName(context, treeUri, rootDocId)
+        } else {
+            null
+        }
+        return queriedName
+            ?.takeIf { it.isNotBlank() }
+            ?: treeUri.lastPathSegment
+                ?.substringAfterLast(':')
+                ?.substringAfterLast('/')
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+            ?: "Selected Album"
     }
 
     private fun querySingleDocumentName(context: Context, treeUri: Uri, docId: String): String? {
@@ -244,7 +269,7 @@ object DeviceAlbumBrowser {
             .filter { summary ->
                 q.isBlank() || summary.name.contains(q, ignoreCase = true)
             }
-            .sortedBy { it.name.lowercase() }
+            .sortedWith { a, b -> CategorySortHelper.compareNaturally(a.name, b.name) }
     }
 
     fun filterAndSortPickerPhotos(
@@ -265,16 +290,20 @@ object DeviceAlbumBrowser {
 
         return when (sortOrder) {
             PhotoPickerSortOrder.NAME_ASC -> filtered.sortedWith(
-                compareBy<PickerPhotoItem> { it.displayName.lowercase() }
-                    .thenBy { it.albumName.lowercase() }
+                Comparator { a, b ->
+                    val cmp = CategorySortHelper.compareNaturally(a.displayName, b.displayName)
+                    if (cmp != 0) cmp else CategorySortHelper.compareNaturally(a.albumName, b.albumName)
+                }
             )
             PhotoPickerSortOrder.NAME_DESC -> filtered.sortedWith(
-                compareByDescending<PickerPhotoItem> { it.displayName.lowercase() }
-                    .thenBy { it.albumName.lowercase() }
+                Comparator { a, b ->
+                    val cmp = CategorySortHelper.compareNaturally(b.displayName, a.displayName)
+                    if (cmp != 0) cmp else CategorySortHelper.compareNaturally(a.albumName, b.albumName)
+                }
             )
             PhotoPickerSortOrder.NEWEST -> filtered.sortedWith(
                 compareByDescending<PickerPhotoItem> { it.lastModified }
-                    .thenBy { it.displayName.lowercase() }
+                    .thenComparator { a, b -> CategorySortHelper.compareNaturally(a.displayName, b.displayName) }
             )
         }
     }

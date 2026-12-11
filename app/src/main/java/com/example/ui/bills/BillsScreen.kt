@@ -98,6 +98,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.BillArticlePhoto
 import com.example.data.model.CategorySortHelper
+import com.example.data.model.ChecklistItemSortOption
 import com.example.data.model.ShopBill
 import com.example.data.model.finalizePiecesLeftHistory
 import com.example.data.model.latestPiecesSnapshot
@@ -247,10 +248,24 @@ fun BillsScreen(
     var appendingBillId by rememberSaveable { mutableStateOf<String?>(null) }
     var appendingArticleId by rememberSaveable { mutableStateOf<String?>(null) }
 
+    var showArticleSortMenu by remember { mutableStateOf(false) }
+
     val activeSharedBundle = uiState.activeSharedBillBundle
     val isViewingShared = activeSharedBundle != null
     val activeBills = activeSharedBundle?.bills ?: uiState.bills
-    val activeArticlesByBillId = activeSharedBundle?.articlesByBillId ?: uiState.billArticlesByBillId
+    val rawArticlesByBillId = activeSharedBundle?.articlesByBillId ?: uiState.billArticlesByBillId
+    val activeArticlesByBillId = remember(rawArticlesByBillId, uiState.billArticleSortOption) {
+        rawArticlesByBillId.mapValues { (_, list) ->
+            CategorySortHelper.sortItemsByOption(
+                items = list,
+                sortOption = uiState.billArticleSortOption,
+                titleOf = { it.title },
+                priceOf = { it.price },
+                orderIndexOf = { it.sortOrder },
+                createdAtOf = { it.createdAt }
+            )
+        }
+    }
     val editingBill = editingBillId?.let { id -> uiState.bills.firstOrNull { it.id == id } }
     val pendingExistingBillForArticles = pendingExistingBillId?.let { id ->
         activeBills.firstOrNull { it.id == id } ?: uiState.bills.firstOrNull { it.id == id }
@@ -989,6 +1004,35 @@ fun BillsScreen(
                         label = { Text(if (isGroupedByCategory) "Grouped by Category" else "Group by Category") },
                         modifier = Modifier.testTag("bills_group_toggle_button")
                     )
+                    Box {
+                        FilterChip(
+                            selected = uiState.billArticleSortOption != ChecklistItemSortOption.NAME_ASC,
+                            onClick = { showArticleSortMenu = true },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.SwapVert,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Articles: ${uiState.billArticleSortOption.label}") },
+                            modifier = Modifier.testTag("bills_article_sort_button")
+                        )
+                        DropdownMenu(
+                            expanded = showArticleSortMenu,
+                            onDismissRequest = { showArticleSortMenu = false }
+                        ) {
+                            ChecklistItemSortOption.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.label) },
+                                    onClick = {
+                                        viewModel.setBillArticleSortOption(option)
+                                        showArticleSortMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
                     if (!isViewingShared) {
                         AssistChip(
                             onClick = { showManageCategoriesDialog = true },
@@ -1399,7 +1443,7 @@ fun BillsScreen(
                         piecesLeftHistory = finalHistory,
                         imageBase64 = d.imageBase64,
                         isBillPage = false,
-                        sortOrder = idx + 1
+                        sortOrder = 0
                     )
                 }
                 viewModel.saveBillWithArticles(
@@ -1712,7 +1756,7 @@ fun BillsScreen(
     }
 
     reorderArticlesBillTarget?.let { targetBillForReorder ->
-        val latestArticles = uiState.billArticlesByBillId[targetBillForReorder.id].orEmpty()
+        val latestArticles = activeArticlesByBillId[targetBillForReorder.id].orEmpty()
         if (latestArticles.isNotEmpty()) {
             ReorderBillArticlesDialog(
                 billTitle = targetBillForReorder.title.ifBlank { targetBillForReorder.category },
