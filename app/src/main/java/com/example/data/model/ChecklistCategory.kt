@@ -36,10 +36,20 @@ object CategorySortHelper {
         for (i in 0 until limit) {
             val pa = partsA[i]
             val pb = partsB[i]
-            val numA = pa.toLongOrNull()
-            val numB = pb.toLongOrNull()
-            val cmp = if (numA != null && numB != null) {
-                numA.compareTo(numB)
+            val isDigitsA = pa.all { it.isDigit() }
+            val isDigitsB = pb.all { it.isDigit() }
+            val cmp = if (isDigitsA && isDigitsB) {
+                val zeroA = pa.startsWith('0')
+                val zeroB = pb.startsWith('0')
+                when {
+                    zeroA && !zeroB -> -1
+                    !zeroA && zeroB -> 1
+                    zeroA && zeroB -> pa.compareTo(pb)
+                    else -> {
+                        val lenCmp = pa.length.compareTo(pb.length)
+                        if (lenCmp != 0) lenCmp else pa.compareTo(pb)
+                    }
+                }
             } else {
                 pa.lowercase().compareTo(pb.lowercase())
             }

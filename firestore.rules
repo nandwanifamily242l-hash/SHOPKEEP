@@ -51,6 +51,15 @@ service cloud.firestore {
         && data.userId == userId;
     }
 
+    function isValidGalleryUploadRecord(data, userId) {
+      return data.uploadedAt is int
+        && data.userId == userId
+        && (!('sourceUri' in data) || (data.sourceUri is string && data.sourceUri.size() <= 1000))
+        && (!('sourceName' in data) || (data.sourceName is string && data.sourceName.size() <= 300))
+        && (!('fileHash' in data) || (data.fileHash is string && data.fileHash.size() <= 128))
+        && (!('imageHash' in data) || (data.imageHash is string && data.imageHash.size() <= 128));
+    }
+
     function isValidChecklistItem(data, userId) {
       return isValidNonEmptyString(data.title, 200)
         && isValidNonEmptyString(data.category, 100)
@@ -210,6 +219,12 @@ service cloud.firestore {
       match /photos/{photoId} {
         allow read: if isOwner(userId);
         allow create, update: if isOwner(userId) && isValidPhoto(request.resource.data, userId);
+        allow delete: if isOwner(userId);
+      }
+
+      match /gallery_uploads/{recordId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidGalleryUploadRecord(request.resource.data, userId);
         allow delete: if isOwner(userId);
       }
 

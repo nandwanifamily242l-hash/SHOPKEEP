@@ -10,11 +10,14 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import kotlin.math.roundToInt
 
 enum class PhotoFilterPreset(val label: String) {
@@ -389,5 +392,66 @@ object ImageUtils {
             bitmap.compress(Bitmap.CompressFormat.JPEG, 92, stream)
         }
         return Uri.fromFile(file)
+    }
+
+    fun sha256Hex(text: String): String {
+        if (text.isBlank()) return ""
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            digest.joinToString("") { "%02x".format(it) }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    fun sha256FromUri(context: Context, uri: Uri): String {
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(16 * 1024)
+            var totalRead = 0L
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read <= 0) break
+                    digest.update(buffer, 0, read)
+                    totalRead += read
+                }
+            } ?: return ""
+            if (totalRead <= 0L) return ""
+            digest.digest().joinToString("") { "%02x".format(it) }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    fun queryUriSizeAndModified(context: Context, uri: Uri): Pair<Long, Long> {
+        return try {
+            var sizeBytes = 0L
+            var modified = 0L
+            context.contentResolver.query(
+                uri,
+                arrayOf(
+                    OpenableColumns.SIZE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                ),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        sizeBytes = cursor.getLong(sizeIdx)
+                    }
+                    if (modIdx >= 0 && !cursor.isNull(modIdx)) {
+                        modified = cursor.getLong(modIdx)
+                    }
+                }
+            }
+            sizeBytes to modified
+        } catch (_: Throwable) {
+            0L to 0L
+        }
     }
 }

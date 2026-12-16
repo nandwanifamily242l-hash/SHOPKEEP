@@ -74,11 +74,37 @@
         "imageUri": { "type": "string" },
         "imageBase64": { "type": "string" },
         "mediaType": { "type": "string" },
+        "sourceUri": { "type": "string" },
+        "sourceName": { "type": "string" },
+        "sourceFileHash": { "type": "string" },
+        "sourceImageHash": { "type": "string" },
+        "sourceSizeBytes": { "type": "integer" },
+        "sourceLastModified": { "type": "integer" },
         "createdAt": { "type": "integer" },
         "updatedAt": { "type": "integer" },
         "userId": { "type": "string" }
       },
       "required": ["title", "category", "createdAt", "userId"]
+    },
+    "GalleryUploadRecord": {
+      "title": "GalleryUploadRecord",
+      "description": "Cloud memory record of a phone gallery image already uploaded via auto-sync or manual picker",
+      "type": "object",
+      "properties": {
+        "photoId": { "type": "string" },
+        "sourceUri": { "type": "string" },
+        "sourceName": { "type": "string" },
+        "albumName": { "type": "string" },
+        "treeUri": { "type": "string" },
+        "fileHash": { "type": "string" },
+        "imageHash": { "type": "string" },
+        "sizeBytes": { "type": "integer" },
+        "lastModified": { "type": "integer" },
+        "uploadedAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" },
+        "userId": { "type": "string" }
+      },
+      "required": ["uploadedAt", "userId"]
     },
     "ChecklistItem": {
       "title": "ChecklistItem",
@@ -295,6 +321,10 @@
     "/users/{userId}/photos/{photoId}": {
       "schema": { "$ref": "#/entities/ShopPhotoRecord" },
       "description": "Shop photos, bills, and shelf visual records"
+    },
+    "/users/{userId}/gallery_uploads/{recordId}": {
+      "schema": { "$ref": "#/entities/GalleryUploadRecord" },
+      "description": "Cloud ledger tracking every phone gallery picture uploaded so renamed photos are never re-uploaded"
     },
     "/users/{userId}/bills/{billId}": {
       "schema": { "$ref": "#/entities/ShopBill" },

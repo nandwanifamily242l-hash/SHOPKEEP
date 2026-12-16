@@ -105,13 +105,14 @@ class ScreenCompositionTest {
                 HomeDashboardScreen(
                     uiState = state,
                     userDisplayName = "Owner",
-                    onOpenTasks = {},
                     onOpenChecklist = {},
                     onOpenPhotos = {},
                     onOpenMatrix = {},
-                    onOpenHabits = {},
                     onOpenAi = {},
-                    onToggleTask = {},
+                    onSaveNote = { _, _, _, _ -> },
+                    onToggleNotePin = {},
+                    onToggleNoteDone = {},
+                    onDeleteNote = {},
                     onSaveZone = { _, _, _ -> },
                     onDeleteZone = {}
                 )
@@ -119,6 +120,7 @@ class ScreenCompositionTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("quick_checklist_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_add_note_button").assertIsDisplayed()
     }
 
     @Test
@@ -310,6 +312,9 @@ class ScreenCompositionTest {
         composeRule.onNodeWithTag("multi_photo_add_more_button").assertIsDisplayed()
         composeRule.onNodeWithTag("multi_photo_category_input").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("confirm_save_multi_photos_button").assertIsDisplayed()
+        composeRule.onNodeWithText("Save All (3)").assertIsDisplayed()
+        composeRule.onNodeWithTag("multi_photo_mode_single").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Save Product (3 photos)").assertIsDisplayed()
     }
 

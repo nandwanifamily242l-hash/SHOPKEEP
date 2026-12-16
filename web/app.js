@@ -98,6 +98,7 @@ const retryLoadBtn = document.getElementById("retryLoadBtn");
 const boardTitle = document.getElementById("boardTitle");
 const boardMeta = document.getElementById("boardMeta");
 const liveBadge = document.getElementById("liveBadge");
+const renameBoardBtn = document.getElementById("renameBoardBtn");
 const refreshBoardBtn = document.getElementById("refreshBoardBtn");
 const boardSwitcherCard = document.getElementById("boardSwitcherCard");
 const boardSwitcherBar = document.getElementById("boardSwitcherBar");
@@ -1015,6 +1016,9 @@ function refreshAccessUi() {
     addItemForm.classList.remove("hidden");
   } else {
     addItemForm.classList.add("hidden");
+  }
+  if (renameBoardBtn) {
+    renameBoardBtn.classList.toggle("hidden", !(canManage && activeCode));
   }
 
   const hideName = isBoardHideName();
@@ -2167,6 +2171,67 @@ async function openBoard(rawCode, { forceServer = false } = {}) {
       openingCodeInFlight = null;
     }
   }
+}
+
+if (renameBoardBtn) {
+  renameBoardBtn.addEventListener("click", async () => {
+    if (!activeCode || !canManageStock()) return;
+    const currentTitle = String(currentBoardData?.title || boardTitle?.textContent || "").trim();
+    const entered = window.prompt("Edit Live Board name:", currentTitle);
+    if (entered === null) return;
+    const nextTitle = entered.trim().slice(0, 120);
+    if (!nextTitle || nextTitle === currentTitle) return;
+
+    renameBoardBtn.disabled = true;
+    try {
+      const now = Date.now();
+      await updateDoc(doc(db, "shared_checklists", activeCode), {
+        title: nextTitle,
+        updatedAt: now
+      });
+      if (currentBoardData) {
+        currentBoardData = { ...currentBoardData, title: nextTitle, updatedAt: now };
+        saveBoardMetaLocal(activeCode, currentBoardData);
+      }
+      if (boardTitle) boardTitle.textContent = nextTitle;
+      rememberBoardLocally(activeCode, nextTitle);
+      ownedBoards = ownedBoards.map((b) =>
+        normalizeShareCode(b.shareCode) === activeCode ? { ...b, title: nextTitle } : b
+      );
+      if (currentUser?.uid) saveOwnedBoardsLocal(currentUser.uid, ownedBoards);
+      publicDirectoryBoards = publicDirectoryBoards.map((b) =>
+        normalizeShareCode(b.shareCode) === activeCode ? { ...b, title: nextTitle } : b
+      );
+      renderBoardSwitcher();
+
+      try {
+        const defaultRef = doc(db, "shared_checklists", PUBLIC_DEFAULT_DOC);
+        const defaultSnap = await getDocFromCache(defaultRef).catch(() => getDoc(defaultRef));
+        if (defaultSnap && defaultSnap.exists()) {
+          const d = defaultSnap.data() || {};
+          const updates = { updatedAt: now };
+          if (normalizeShareCode(d.activeShareCode) === activeCode) {
+            updates.title = nextTitle;
+          }
+          if (Array.isArray(d.boardsDirectory)) {
+            updates.boardsDirectory = d.boardsDirectory.map((entry) =>
+              normalizeShareCode(entry?.shareCode) === activeCode
+                ? { ...entry, title: nextTitle }
+                : entry
+            );
+          }
+          await updateDoc(defaultRef, updates);
+          savePublicDirLocal({ ...d, ...updates });
+        }
+      } catch {
+        // Ignore if user is non-owner member on PUBLIC_DEFAULT
+      }
+    } catch (err) {
+      alert("Could not rename Live Board: " + (err?.message || "Permission denied"));
+    } finally {
+      renameBoardBtn.disabled = false;
+    }
+  });
 }
 
 if (refreshBoardBtn) {

@@ -13,9 +13,14 @@ import com.example.data.model.ChecklistItem
 import com.example.data.model.ChecklistItemSortOption
 import com.example.data.model.ChecklistSortOption
 import com.example.data.model.DEFAULT_BILL_CATEGORIES
+import com.example.data.model.DEFAULT_SHARED_BOARD_CATEGORIES
+import com.example.data.model.DefaultSharedCategoryHelper
+import com.example.data.model.GalleryUploadRecord
 import com.example.data.model.HouseArea
 import com.example.data.model.HouseholdHabit
 import com.example.data.model.HouseholdTask
+import com.example.data.model.InventorySheetRow
+import com.example.data.model.InventorySource
 import com.example.data.model.PiecesLeftEntry
 import com.example.data.model.SharedBillBundle
 import com.example.data.model.SharedBillLink
@@ -23,16 +28,20 @@ import com.example.data.model.SharedChecklist
 import com.example.data.model.SharedChecklistItem
 import com.example.data.model.ShopBill
 import com.example.data.model.TaskPriority
+import com.example.data.model.computeProfitPercentage
+import com.example.data.model.currentStockDateString
 import com.example.data.model.finalizePiecesLeftHistory
 import com.example.data.model.latestPiecesSnapshot
 import com.example.data.model.resolvePiecesLeftHistory
 import com.example.data.preferences.SortPreferences
 import com.example.data.preferences.SortPreferencesStore
 import com.example.data.repository.FirestoreError
+import com.example.data.repository.OperationType
 import com.example.data.repository.TaskRepository
 import com.example.reminder.TaskReminderManager
 import com.example.sync.AlbumAutoSyncManager
 import com.example.sync.AlbumSyncRule
+import com.example.ui.checklist.DraftMultiPhoto
 import com.example.ui.components.ImageUtils
 import com.example.ui.components.LibraryPhotoEntry
 import com.example.ui.components.LibrarySortOrder
@@ -86,6 +95,8 @@ data class ShopKeepUiState(
     val hiddenPhotoCategories: List<String> = emptyList(),
     val sharedBoardSortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
     val billArticleSortOption: ChecklistItemSortOption = ChecklistItemSortOption.NAME_ASC,
+    val inventoryLowStockThreshold: Int = 3,
+    val defaultSharedCategories: List<String> = DEFAULT_SHARED_BOARD_CATEGORIES,
     val isLoadingBills: Boolean = false,
     val mySharedBillLinks: List<SharedBillLink> = emptyList(),
     val sharedWithMeBillLinks: List<SharedBillLink> = emptyList(),
@@ -117,7 +128,9 @@ private enum class SortFieldKey {
     CUSTOM_PHOTO_CATEGORIES,
     HIDDEN_PHOTO_CATEGORIES,
     SHARED_BOARD,
-    BILL_ARTICLE
+    BILL_ARTICLE,
+    INVENTORY_LOW_STOCK_THRESHOLD,
+    DEFAULT_SHARED_CATEGORIES
 }
 
 class TaskViewModel(
@@ -215,6 +228,21 @@ class TaskViewModel(
                         persistedSortPrefs.billArticleSortOption
                     } else {
                         loaded.billArticleSortOption
+                    },
+                    inventoryLowStockThreshold = if (SortFieldKey.INVENTORY_LOW_STOCK_THRESHOLD in touchedSortFields) {
+                        persistedSortPrefs.inventoryLowStockThreshold
+                    } else {
+                        loaded.inventoryLowStockThreshold
+                    },
+                    defaultSharedCategories = if (SortFieldKey.DEFAULT_SHARED_CATEGORIES in touchedSortFields) {
+                        persistedSortPrefs.defaultSharedCategories
+                    } else {
+                        loaded.defaultSharedCategories
+                    },
+                    hasCustomDefaultSharedCategories = if (SortFieldKey.DEFAULT_SHARED_CATEGORIES in touchedSortFields) {
+                        persistedSortPrefs.hasCustomDefaultSharedCategories
+                    } else {
+                        loaded.hasCustomDefaultSharedCategories
                     }
                 )
                 persistedSortPrefs = merged
@@ -238,7 +266,9 @@ class TaskViewModel(
             customPhotoCategories = prefs.customPhotoCategories,
             hiddenPhotoCategories = prefs.hiddenPhotoCategories,
             sharedBoardSortOption = prefs.sharedBoardSortOption,
-            billArticleSortOption = prefs.billArticleSortOption
+            billArticleSortOption = prefs.billArticleSortOption,
+            inventoryLowStockThreshold = prefs.inventoryLowStockThreshold,
+            defaultSharedCategories = prefs.defaultSharedCategories
         )
 
     private fun updateSortPreference(
@@ -284,49 +314,42 @@ class TaskViewModel(
         val jobs = listOf(
             viewModelScope.launch {
                 repository.observeTasks()
-                    .catch { handleFlowError(it) }
+                    .catch { handleFlowError(it, "users/$uid/tasks", "Shop Notes") }
                     .collect { tasks ->
                         _uiState.update { it.copy(tasks = tasks, isLoading = false) }
                     }
             },
             viewModelScope.launch {
                 repository.observeAreas()
-                    .catch { handleFlowError(it) }
+                    .catch { handleFlowError(it, "users/$uid/areas", "Shop Zones") }
                     .collect { areas ->
                         _uiState.update { it.copy(areas = areas) }
                     }
             },
             viewModelScope.launch {
-                repository.observeHabits()
-                    .catch { handleFlowError(it) }
-                    .collect { habits ->
-                        _uiState.update { it.copy(habits = habits) }
-                    }
-            },
-            viewModelScope.launch {
                 repository.observePhotos()
-                    .catch { handleFlowError(it) }
+                    .catch { handleFlowError(it, "users/$uid/photos", "Shop Photos") }
                     .collect { photos ->
                         _uiState.update { it.copy(photos = photos) }
                     }
             },
             viewModelScope.launch {
                 repository.observeChecklistItems()
-                    .catch { handleFlowError(it) }
+                    .catch { handleFlowError(it, "users/$uid/checklist_items", "Stock Checklist") }
                     .collect { items ->
                         _uiState.update { it.copy(checklistItems = items) }
                     }
             },
             viewModelScope.launch {
                 repository.observeChecklistCategories()
-                    .catch { handleFlowError(it) }
+                    .catch { handleFlowError(it, "users/$uid/checklist_categories", "Checklist Categories") }
                     .collect { cats ->
                         _uiState.update { it.copy(customCategories = cats) }
                     }
             },
             viewModelScope.launch {
                 repository.observeMySharedChecklists()
-                    .catch { handleFlowError(it) }
+                    .catch { handleFlowError(it, "shared_checklists", "Shared Boards") }
                     .collect { boards ->
                         val activeCode = _uiState.value.activeSharedCode
                         val activeStillExists = activeCode != null &&
@@ -346,7 +369,7 @@ class TaskViewModel(
             },
             viewModelScope.launch {
                 repository.observeBills()
-                    .catch { handleFlowError(it) }
+                    .catch { handleFlowError(it, "users/$uid/bills", "Bills") }
                     .collect { bills ->
                         _uiState.update { it.copy(bills = bills) }
                         loadAllBillArticles(bills, force = false)
@@ -354,14 +377,14 @@ class TaskViewModel(
             },
             viewModelScope.launch {
                 repository.observeBillCategories()
-                    .catch { handleFlowError(it) }
+                    .catch { handleFlowError(it, "users/$uid/bill_categories", "Bill Categories") }
                     .collect { cats ->
                         _uiState.update { it.copy(customBillCategories = cats) }
                     }
             },
             viewModelScope.launch {
                 repository.observeMySharedBillLinks()
-                    .catch { handleFlowError(it) }
+                    .catch { handleFlowError(it, "shared_bills", "Shared Bills") }
                     .collect { links ->
                         _uiState.update { it.copy(mySharedBillLinks = links) }
                     }
@@ -396,6 +419,11 @@ class TaskViewModel(
         if (savedRules.any { it.autoSyncEnabled }) {
             runAlbumAutoSync(silent = true)
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        stopSync()
     }
 
     fun stopSync() {
@@ -446,8 +474,26 @@ class TaskViewModel(
         _uiState.update { it.copy(navigateToBillsTabEvent = 0) }
     }
 
-    private fun handleFlowError(throwable: Throwable) {
-        val err = FirestoreError.fromThrowable(throwable)
+    private fun reportActionError(
+        throwable: Throwable,
+        pathHint: String,
+        operationType: OperationType = OperationType.WRITE
+    ) {
+        if (FirebaseAuth.getInstance().currentUser == null) return
+        val err = FirestoreError.fromThrowable(throwable, operationType, pathHint)
+        _uiState.update { it.copy(errorMessage = err.message) }
+    }
+
+    private fun handleFlowError(
+        throwable: Throwable,
+        pathHint: String? = null,
+        @Suppress("UNUSED_PARAMETER") label: String? = null
+    ) {
+        if (FirebaseAuth.getInstance().currentUser == null) {
+            _uiState.update { it.copy(isLoading = false) }
+            return
+        }
+        val err = FirestoreError.fromThrowable(throwable, OperationType.LIST, pathHint)
         if (err is FirestoreError.QuotaExceeded) {
             val now = System.currentTimeMillis()
             if (now - lastQuotaErrorBannerAtMs < 30_000L) {
@@ -502,7 +548,55 @@ class TaskViewModel(
                     _uiState.update { it.copy(statusBanner = "Shop task saved") }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/tasks")
+                }
+        }
+    }
+
+    fun saveNote(
+        id: String = "",
+        title: String,
+        body: String,
+        isPinned: Boolean = false
+    ) {
+        val cleanBody = body.trim()
+        val cleanTitle = title.trim().ifBlank {
+            cleanBody.lineSequence().firstOrNull()?.trim()?.take(60)?.ifBlank { "Shop Note" } ?: "Shop Note"
+        }
+        if (cleanBody.isBlank() && title.trim().isBlank()) return
+        viewModelScope.launch {
+            val existing = _uiState.value.tasks.firstOrNull { it.id == id }
+            val note = (existing ?: HouseholdTask()).copy(
+                id = id,
+                title = cleanTitle.take(200),
+                description = cleanBody,
+                category = if (existing != null && existing.category.isNotBlank()) existing.category else "Note",
+                priority = if (isPinned) {
+                    TaskPriority.URGENT_IMPORTANT.name
+                } else {
+                    TaskPriority.NOT_URGENT_IMPORTANT.name
+                }
+            )
+            repository.upsertTask(note)
+                .onSuccess {
+                    _uiState.update { it.copy(statusBanner = "Note saved") }
+                }
+                .onFailure { t ->
+                    reportActionError(t, "users/self/tasks")
+                }
+        }
+    }
+
+    fun toggleNotePin(note: HouseholdTask) {
+        val nextPriority = if (note.priorityEnum() == TaskPriority.URGENT_IMPORTANT) {
+            TaskPriority.NOT_URGENT_IMPORTANT.name
+        } else {
+            TaskPriority.URGENT_IMPORTANT.name
+        }
+        viewModelScope.launch {
+            repository.upsertTask(note.copy(priority = nextPriority))
+                .onFailure { t ->
+                    reportActionError(t, "users/self/tasks")
                 }
         }
     }
@@ -515,7 +609,7 @@ class TaskViewModel(
                     TaskReminderManager.cancelReminder(appContext, task.id)
                 }
             }.onFailure { t ->
-                _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                reportActionError(t, "users/self/tasks")
             }
         }
     }
@@ -524,7 +618,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.upsertTask(task.copy(priority = priority.name))
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/tasks")
                 }
         }
     }
@@ -534,7 +628,7 @@ class TaskViewModel(
             TaskReminderManager.cancelReminder(appContext, taskId)
             repository.deleteTask(taskId, permanent)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/tasks")
                 }
         }
     }
@@ -544,7 +638,7 @@ class TaskViewModel(
             repository.restoreTask(taskId)
                 .onSuccess { _uiState.update { it.copy(statusBanner = "Task restored") } }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/tasks")
                 }
         }
     }
@@ -562,7 +656,7 @@ class TaskViewModel(
             repository.upsertArea(area)
                 .onSuccess { _uiState.update { it.copy(statusBanner = "Shop zone saved") } }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/areas")
                 }
         }
     }
@@ -571,7 +665,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.deleteArea(areaId)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/areas")
                 }
         }
     }
@@ -589,7 +683,7 @@ class TaskViewModel(
             repository.upsertHabit(habit)
                 .onSuccess { _uiState.update { it.copy(statusBanner = "Routine saved") } }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/habits")
                 }
         }
     }
@@ -610,7 +704,7 @@ class TaskViewModel(
             repository.upsertHabit(
                 habit.copy(completedDates = updatedDates, streakCount = newStreak)
             ).onFailure { t ->
-                _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                reportActionError(t, "users/self/habits")
             }
         }
     }
@@ -619,7 +713,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.deleteHabit(habitId)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/habits")
                 }
         }
     }
@@ -641,7 +735,12 @@ class TaskViewModel(
         piecesLeftDate: String = "",
         piecesLeftHistory: List<PiecesLeftEntry>? = null,
         extraImagesBase64: List<String>? = null,
-        sharedName: String? = null
+        sharedName: String? = null,
+        sourceUri: String = "",
+        sourceName: String = "",
+        sourceFileHash: String = "",
+        sourceSizeBytes: Long = 0L,
+        sourceLastModified: Long = 0L
     ) {
         viewModelScope.launch {
             val existing = _uiState.value.photos.firstOrNull { it.id == id }
@@ -650,6 +749,19 @@ class TaskViewModel(
                 ImageUtils.fitPhotosForFirestoreBudget(rawPhotos)
             }
             val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fittedPhotos)
+            val resolvedSourceUri = sourceUri.trim()
+                .ifBlank { existing?.sourceUri?.trim().orEmpty() }
+                .ifBlank { imageUri.trim().takeIf { it.startsWith("content://") }.orEmpty() }
+                .ifBlank { existing?.imageUri?.trim()?.takeIf { it.startsWith("content://") }.orEmpty() }
+            val resolvedSourceName = sourceName.trim()
+                .ifBlank { existing?.sourceName?.trim().orEmpty() }
+            val resolvedSourceFileHash = sourceFileHash.trim()
+                .ifBlank { existing?.sourceFileHash?.trim().orEmpty() }
+            val resolvedSourceImageHash = existing?.sourceImageHash?.trim().orEmpty().ifBlank {
+                if (primaryImg.isNotBlank()) ImageUtils.sha256Hex(primaryImg) else ""
+            }
+            val resolvedSourceSize = if (sourceSizeBytes > 0L) sourceSizeBytes else (existing?.sourceSizeBytes ?: 0L)
+            val resolvedSourceModified = if (sourceLastModified > 0L) sourceLastModified else (existing?.sourceLastModified ?: 0L)
             val finalizedHistory = finalizePiecesLeftHistory(
                 existingHistory = piecesLeftHistory ?: existing?.piecesLeftHistory.orEmpty(),
                 legacyPiecesLeft = if (piecesLeftHistory == null) existing?.piecesLeft.orEmpty() else "",
@@ -658,35 +770,81 @@ class TaskViewModel(
                 currentPiecesLeftDate = piecesLeftDate
             )
             val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
+            val now = System.currentTimeMillis()
+            val resolvedId = id.ifBlank { UUID.randomUUID().toString() }
             val photo = (existing ?: AreaPhoto()).copy(
-                id = id,
-                title = title,
-                sharedName = (sharedName ?: existing?.sharedName.orEmpty()).trim(),
-                partyName = partyName,
-                price = price,
-                purchase = purchase,
-                category = category,
-                tags = tags,
-                notes = notes,
+                id = resolvedId,
+                title = title.trim().ifBlank { "Shop Photo" }.take(200),
+                sharedName = (sharedName ?: existing?.sharedName.orEmpty()).trim().take(200),
+                partyName = partyName.trim(),
+                price = price.trim(),
+                purchase = purchase.trim(),
+                category = category.trim().ifBlank { "Display Shelves" }.take(100),
+                tags = tags.trim(),
+                notes = notes.trim(),
                 piecesLeft = snapPieces,
                 piecesLeftDate = snapDate,
                 piecesLeftHistory = finalizedHistory,
                 imageUri = imageUri,
                 imageBase64 = primaryImg,
                 extraImagesBase64 = extraImgs,
-                mediaType = mediaType
+                mediaType = mediaType,
+                sourceUri = resolvedSourceUri,
+                sourceName = resolvedSourceName,
+                sourceFileHash = resolvedSourceFileHash,
+                sourceImageHash = resolvedSourceImageHash,
+                sourceSizeBytes = resolvedSourceSize,
+                sourceLastModified = resolvedSourceModified,
+                createdAt = if (existing == null || existing.createdAt <= 0L) now else existing.createdAt,
+                updatedAt = maxOf(now, (existing?.updatedAt ?: 0L) + 1L)
             )
+            val previousPhotos = _uiState.value.photos
+            _uiState.update { state ->
+                val updatedPhotos = if (state.photos.any { it.id == resolvedId }) {
+                    state.photos.map { if (it.id == resolvedId) photo else it }
+                } else {
+                    listOf(photo) + state.photos
+                }
+                val banner = if (fittedPhotos.size > 1) {
+                    "Saved entry with ${fittedPhotos.size} photos"
+                } else {
+                    "Photo saved"
+                }
+                state.copy(photos = updatedPhotos, statusBanner = banner)
+            }
             repository.upsertPhoto(photo)
-                .onSuccess {
-                    val banner = if (fittedPhotos.size > 1) {
-                        "Saved entry with ${fittedPhotos.size} photos"
-                    } else {
-                        "Photo saved"
+                .onSuccess { savedId ->
+                    val uid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+                    val shouldWriteLedger = (existing == null || sourceUri.isNotBlank() || sourceFileHash.isNotBlank()) &&
+                        (resolvedSourceUri.isNotBlank() || resolvedSourceFileHash.isNotBlank() || resolvedSourceImageHash.isNotBlank())
+                    if (uid.isNotBlank() && shouldWriteLedger) {
+                        val rec = GalleryUploadRecord(
+                            photoId = savedId,
+                            sourceUri = resolvedSourceUri,
+                            sourceName = resolvedSourceName.ifBlank { photo.title },
+                            fileHash = resolvedSourceFileHash,
+                            imageHash = resolvedSourceImageHash,
+                            sizeBytes = resolvedSourceSize,
+                            lastModified = resolvedSourceModified,
+                            uploadedAt = now,
+                            updatedAt = now,
+                            userId = uid
+                        )
+                        withContext(Dispatchers.IO) {
+                            AlbumAutoSyncManager.recordUploadedGallerySources(appContext, uid, listOf(rec))
+                            repository.upsertGalleryUploadRecord(rec)
+                        }
                     }
-                    _uiState.update { it.copy(statusBanner = banner) }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    _uiState.update { state ->
+                        if (existing != null) {
+                            state.copy(photos = state.photos.map { if (it.id == resolvedId) existing else it })
+                        } else {
+                            state.copy(photos = previousPhotos)
+                        }
+                    }
+                    reportActionError(t, "users/self/photos/$resolvedId", OperationType.WRITE)
                 }
         }
     }
@@ -704,14 +862,15 @@ class TaskViewModel(
         piecesLeft: String = "",
         piecesLeftDate: String = "",
         piecesLeftHistory: List<PiecesLeftEntry>? = null,
-        sharedName: String = ""
+        sharedName: String = "",
+        saveAsSingleEntry: Boolean = false,
+        sourceEntries: List<DraftMultiPhoto> = emptyList()
     ) {
         val validEntries = encodedPhotos.filter { it.second.isNotBlank() }
         if (validEntries.isEmpty()) return
         val cleanCategory = category.trim().ifBlank { "Display Shelves" }
-        val resolvedTitle = baseTitle.trim().ifBlank {
-            photoTitles.firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifBlank { "Shop Photo" }
-        }
+        val cleanBaseTitle = baseTitle.trim()
+        val cleanSharedName = sharedName.trim()
         val finalizedHistory = finalizePiecesLeftHistory(
             existingHistory = piecesLeftHistory.orEmpty(),
             legacyPiecesLeft = "",
@@ -721,38 +880,166 @@ class TaskViewModel(
         )
         val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
         viewModelScope.launch {
-            val fitted = withContext(Dispatchers.Default) {
-                ImageUtils.fitPhotosForFirestoreBudget(validEntries.map { it.second })
-            }
-            val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
-            val model = AreaPhoto(
-                title = resolvedTitle,
-                sharedName = sharedName.trim(),
-                partyName = partyName.trim(),
-                price = price.trim(),
-                purchase = purchase.trim(),
-                category = cleanCategory,
-                tags = tags.trim(),
-                notes = notes.trim(),
-                piecesLeft = snapPieces,
-                piecesLeftDate = snapDate,
-                piecesLeftHistory = finalizedHistory,
-                imageUri = validEntries.firstOrNull()?.first.orEmpty(),
-                imageBase64 = primaryImg,
-                extraImagesBase64 = extraImgs
-            )
-            repository.addAreaPhotos(listOf(model))
-                .onSuccess {
-                    val msg = if (fitted.size > 1) {
-                        "1 entry with ${fitted.size} photos saved under \"$cleanCategory\""
-                    } else {
-                        "Photo saved under \"$cleanCategory\""
+            val uid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+            val now = System.currentTimeMillis()
+            if (saveAsSingleEntry || validEntries.size == 1) {
+                val resolvedTitle = cleanBaseTitle.ifBlank {
+                    photoTitles.firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifBlank { "Shop Photo" }
+                }
+                val fitted = withContext(Dispatchers.Default) {
+                    ImageUtils.fitPhotosForFirestoreBudget(validEntries.map { it.second })
+                }
+                val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
+                val primaryMeta = sourceEntries.firstOrNull()
+                val primarySourceUri = primaryMeta?.sourceUri?.trim().orEmpty()
+                val primaryFileHash = primaryMeta?.sourceFileHash?.trim().orEmpty()
+                val primaryImgHash = if (primaryImg.isNotBlank()) ImageUtils.sha256Hex(primaryImg) else ""
+                val newId = UUID.randomUUID().toString()
+                val model = AreaPhoto(
+                    id = newId,
+                    title = resolvedTitle,
+                    sharedName = cleanSharedName,
+                    partyName = partyName.trim(),
+                    price = price.trim(),
+                    purchase = purchase.trim(),
+                    category = cleanCategory,
+                    tags = tags.trim(),
+                    notes = notes.trim(),
+                    piecesLeft = snapPieces,
+                    piecesLeftDate = snapDate,
+                    piecesLeftHistory = finalizedHistory,
+                    imageUri = primarySourceUri.ifBlank { validEntries.firstOrNull()?.first.orEmpty() },
+                    imageBase64 = primaryImg,
+                    extraImagesBase64 = extraImgs,
+                    sourceUri = primarySourceUri,
+                    sourceName = primaryMeta?.displayName?.trim().orEmpty(),
+                    sourceFileHash = primaryFileHash,
+                    sourceImageHash = primaryImgHash,
+                    sourceSizeBytes = primaryMeta?.sizeBytes ?: 0L,
+                    sourceLastModified = primaryMeta?.lastModified ?: 0L
+                )
+                repository.addAreaPhotos(listOf(model))
+                    .onSuccess {
+                        if (uid.isNotBlank()) {
+                            val ledgerEntries = sourceEntries.mapIndexedNotNull { idx, entry ->
+                                val imgB64 = fitted.getOrNull(idx) ?: entry.base64
+                                val iHash = if (imgB64.isNotBlank()) ImageUtils.sha256Hex(imgB64) else ""
+                                if (entry.sourceUri.isBlank() && entry.sourceFileHash.isBlank() && iHash.isBlank()) {
+                                    null
+                                } else {
+                                    GalleryUploadRecord(
+                                        photoId = newId,
+                                        sourceUri = entry.sourceUri.trim(),
+                                        sourceName = entry.displayName.trim(),
+                                        fileHash = entry.sourceFileHash.trim(),
+                                        imageHash = iHash,
+                                        sizeBytes = entry.sizeBytes,
+                                        lastModified = entry.lastModified,
+                                        uploadedAt = now,
+                                        updatedAt = now,
+                                        userId = uid
+                                    )
+                                }
+                            }
+                            if (ledgerEntries.isNotEmpty()) {
+                                withContext(Dispatchers.IO) {
+                                    AlbumAutoSyncManager.recordUploadedGallerySources(appContext, uid, ledgerEntries)
+                                    repository.upsertGalleryUploadRecordsBatch(ledgerEntries)
+                                }
+                            }
+                        }
+                        val msg = if (fitted.size > 1) {
+                            "1 product with ${fitted.size} photos saved under \"$cleanCategory\""
+                        } else {
+                            "Photo saved under \"$cleanCategory\""
+                        }
+                        _uiState.update { it.copy(statusBanner = msg) }
                     }
-                    _uiState.update { it.copy(statusBanner = msg) }
+                    .onFailure { t ->
+                        reportActionError(t, "users/photos", OperationType.WRITE)
+                    }
+            } else {
+                val models = withContext(Dispatchers.Default) {
+                    validEntries.mapIndexed { idx, (uri, rawBase64) ->
+                        val perPhotoName = photoTitles.getOrNull(idx)?.trim().orEmpty()
+                        val resolvedTitle = when {
+                            cleanBaseTitle.isNotBlank() -> "$cleanBaseTitle ${idx + 1}"
+                            perPhotoName.isNotBlank() -> perPhotoName
+                            else -> "Shop Photo ${idx + 1}"
+                        }
+                        val resolvedSharedName = if (cleanSharedName.isNotBlank()) {
+                            "$cleanSharedName ${idx + 1}"
+                        } else {
+                            ""
+                        }
+                        val fittedSingle = ImageUtils.fitPhotosForFirestoreBudget(listOf(rawBase64))
+                            .firstOrNull()
+                            .orEmpty()
+                            .ifBlank { rawBase64 }
+                        val meta = sourceEntries.getOrNull(idx)
+                        val srcUri = meta?.sourceUri?.trim().orEmpty()
+                        val srcFileHash = meta?.sourceFileHash?.trim().orEmpty()
+                        val srcImgHash = if (fittedSingle.isNotBlank()) ImageUtils.sha256Hex(fittedSingle) else ""
+                        AreaPhoto(
+                            id = UUID.randomUUID().toString(),
+                            title = resolvedTitle,
+                            sharedName = resolvedSharedName,
+                            partyName = partyName.trim(),
+                            price = price.trim(),
+                            purchase = purchase.trim(),
+                            category = cleanCategory,
+                            tags = tags.trim(),
+                            notes = notes.trim(),
+                            piecesLeft = snapPieces,
+                            piecesLeftDate = snapDate,
+                            piecesLeftHistory = finalizedHistory,
+                            imageUri = srcUri.ifBlank { uri },
+                            imageBase64 = fittedSingle,
+                            sourceUri = srcUri,
+                            sourceName = meta?.displayName?.trim().orEmpty().ifBlank { perPhotoName },
+                            sourceFileHash = srcFileHash,
+                            sourceImageHash = srcImgHash,
+                            sourceSizeBytes = meta?.sizeBytes ?: 0L,
+                            sourceLastModified = meta?.lastModified ?: 0L
+                        )
+                    }
                 }
-                .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
-                }
+                repository.addAreaPhotos(models)
+                    .onSuccess { count ->
+                        if (uid.isNotBlank()) {
+                            val ledgerEntries = models.mapNotNull { model ->
+                                if (model.sourceUri.isBlank() && model.sourceFileHash.isBlank() && model.sourceImageHash.isBlank()) {
+                                    null
+                                } else {
+                                    GalleryUploadRecord(
+                                        photoId = model.id,
+                                        sourceUri = model.sourceUri,
+                                        sourceName = model.sourceName.ifBlank { model.title },
+                                        fileHash = model.sourceFileHash,
+                                        imageHash = model.sourceImageHash,
+                                        sizeBytes = model.sourceSizeBytes,
+                                        lastModified = model.sourceLastModified,
+                                        uploadedAt = now,
+                                        updatedAt = now,
+                                        userId = uid
+                                    )
+                                }
+                            }
+                            if (ledgerEntries.isNotEmpty()) {
+                                withContext(Dispatchers.IO) {
+                                    AlbumAutoSyncManager.recordUploadedGallerySources(appContext, uid, ledgerEntries)
+                                    repository.upsertGalleryUploadRecordsBatch(ledgerEntries)
+                                }
+                            }
+                        }
+                        _uiState.update {
+                            it.copy(statusBanner = "$count separate products saved under \"$cleanCategory\"")
+                        }
+                    }
+                    .onFailure { t ->
+                        reportActionError(t, "users/photos", OperationType.WRITE)
+                    }
+            }
         }
     }
 
@@ -760,7 +1047,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.deletePhoto(photoId)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/photos/$photoId", OperationType.DELETE)
                 }
         }
     }
@@ -816,7 +1103,7 @@ class TaskViewModel(
             viewModelScope.launch {
                 repository.renamePhotoCategory(trimmedOld, trimmedNew)
                     .onFailure { t ->
-                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                        reportActionError(t, "users/photos", OperationType.UPDATE)
                     }
             }
         }
@@ -878,7 +1165,7 @@ class TaskViewModel(
                     repository.deletePhotosInCategory(trimmed).map { Unit }
                 }
                 result.onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/photos", OperationType.UPDATE)
                 }
             }
         }
@@ -953,7 +1240,7 @@ class TaskViewModel(
                     _uiState.update { it.copy(statusBanner = "Saved item order in \"$categoryName\"") }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/checklist_items", OperationType.UPDATE)
                 }
         }
     }
@@ -1029,7 +1316,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.reorderPersonalCategories(current)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/checklist_categories", OperationType.UPDATE)
                 }
         }
         val _unused = orderByKey
@@ -1053,7 +1340,7 @@ class TaskViewModel(
             viewModelScope.launch {
                 repository.upsertChecklistCategory(ChecklistCategory(name = trimmed, isHidden = false))
                     .onFailure { t ->
-                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                        reportActionError(t, "users/checklist_categories", OperationType.WRITE)
                     }
             }
         }
@@ -1098,7 +1385,7 @@ class TaskViewModel(
             viewModelScope.launch {
                 repository.renameChecklistCategory(trimmedOld, trimmed, isDefault)
                     .onFailure { t ->
-                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                        reportActionError(t, "users/checklist_items", OperationType.UPDATE)
                     }
             }
         }
@@ -1119,7 +1406,7 @@ class TaskViewModel(
                     _uiState.update { it.copy(statusBanner = msg) }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/checklist_items", OperationType.UPDATE)
                 }
         }
     }
@@ -1165,35 +1452,53 @@ class TaskViewModel(
                 currentPiecesLeftDate = piecesLeftDate
             )
             val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
+            val now = System.currentTimeMillis()
+            val resolvedId = id.ifBlank { UUID.randomUUID().toString() }
             val resolvedOrderIndex = existing?.orderIndex ?: nextPersonalOrderBase(category)
             val item = (existing ?: ChecklistItem()).copy(
-                id = id,
+                id = resolvedId,
                 title = resolvedTitle,
                 sharedName = resolvedSharedName,
-                partyName = partyName,
-                price = price,
-                purchase = purchase,
-                quantity = quantity,
-                category = category,
-                tags = tags,
-                notes = notes,
+                partyName = partyName.trim(),
+                price = price.trim(),
+                purchase = purchase.trim(),
+                quantity = quantity.trim(),
+                category = category.trim().ifBlank { "General Stock" }.take(100),
+                tags = tags.trim(),
+                notes = notes.trim(),
                 piecesLeft = snapPieces,
                 piecesLeftDate = snapDate,
                 piecesLeftHistory = finalizedHistory,
                 imageBase64 = resolvedPhoto,
                 extraImagesBase64 = resolvedExtras,
-                orderIndex = resolvedOrderIndex
+                orderIndex = resolvedOrderIndex,
+                createdAt = if (existing == null || existing.createdAt <= 0L) now else existing.createdAt,
+                updatedAt = maxOf(now, (existing?.updatedAt ?: 0L) + 1L)
             )
-            repository.upsertChecklistItem(item)
-                .onSuccess {
-                    if (fittedPhotos.size > 1) {
-                        _uiState.update { it.copy(statusBanner = "Product saved with ${fittedPhotos.size} photos under \"$category\"") }
-                    } else if (resolvedPhoto.isNotBlank()) {
-                        _uiState.update { it.copy(statusBanner = "Photo note saved under \"$category\"") }
-                    }
+            val previousItems = _uiState.value.checklistItems
+            _uiState.update { state ->
+                val updatedItems = if (state.checklistItems.any { it.id == resolvedId }) {
+                    state.checklistItems.map { if (it.id == resolvedId) item else it }
+                } else {
+                    listOf(item) + state.checklistItems
                 }
+                val banner = when {
+                    fittedPhotos.size > 1 -> "Product saved with ${fittedPhotos.size} photos under \"$category\""
+                    resolvedPhoto.isNotBlank() -> "Photo note saved under \"$category\""
+                    else -> state.statusBanner
+                }
+                state.copy(checklistItems = updatedItems, statusBanner = banner)
+            }
+            repository.upsertChecklistItem(item)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    _uiState.update { state ->
+                        if (existing != null) {
+                            state.copy(checklistItems = state.checklistItems.map { if (it.id == resolvedId) existing else it })
+                        } else {
+                            state.copy(checklistItems = previousItems)
+                        }
+                    }
+                    reportActionError(t, "users/self/checklist_items/$resolvedId")
                 }
         }
     }
@@ -1212,14 +1517,14 @@ class TaskViewModel(
         piecesLeft: String = "",
         piecesLeftDate: String = "",
         piecesLeftHistory: List<PiecesLeftEntry>? = null,
-        sharedName: String = ""
+        sharedName: String = "",
+        saveAsSingleEntry: Boolean = false
     ) {
         val validPhotos = photosBase64.map { it.trim() }.filter { it.isNotBlank() }
         if (validPhotos.isEmpty()) return
         val cleanCategory = category.trim().ifBlank { "General Stock" }
-        val resolvedTitle = baseTitle.trim().ifBlank {
-            photoTitles.firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifBlank { "Photo Note" }
-        }
+        val cleanBaseTitle = baseTitle.trim()
+        val cleanSharedName = sharedName.trim()
         val finalizedHistory = finalizePiecesLeftHistory(
             existingHistory = piecesLeftHistory.orEmpty(),
             legacyPiecesLeft = "",
@@ -1230,39 +1535,89 @@ class TaskViewModel(
         val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
         val baseOrder = nextPersonalOrderBase(cleanCategory)
         viewModelScope.launch {
-            val fitted = withContext(Dispatchers.Default) {
-                ImageUtils.fitPhotosForFirestoreBudget(validPhotos)
-            }
-            val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
-            val singleProduct = ChecklistItem(
-                title = resolvedTitle,
-                sharedName = sharedName.trim(),
-                partyName = partyName.trim(),
-                price = price.trim(),
-                purchase = purchase.trim(),
-                quantity = quantity.trim(),
-                category = cleanCategory,
-                tags = tags.trim(),
-                notes = notes.trim(),
-                piecesLeft = snapPieces,
-                piecesLeftDate = snapDate,
-                piecesLeftHistory = finalizedHistory,
-                imageBase64 = primaryImg,
-                extraImagesBase64 = extraImgs,
-                orderIndex = if (baseOrder > 0) baseOrder else 0
-            )
-            repository.addChecklistPhotoNotes(listOf(singleProduct))
-                .onSuccess {
-                    val banner = if (fitted.size > 1) {
-                        "1 product with ${fitted.size} photos added to \"$cleanCategory\""
-                    } else {
-                        "1 photo note added to \"$cleanCategory\""
+            if (saveAsSingleEntry || validPhotos.size == 1) {
+                val resolvedTitle = cleanBaseTitle.ifBlank {
+                    photoTitles.firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifBlank { "Photo Note" }
+                }
+                val fitted = withContext(Dispatchers.Default) {
+                    ImageUtils.fitPhotosForFirestoreBudget(validPhotos)
+                }
+                val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
+                val singleProduct = ChecklistItem(
+                    title = resolvedTitle,
+                    sharedName = cleanSharedName,
+                    partyName = partyName.trim(),
+                    price = price.trim(),
+                    purchase = purchase.trim(),
+                    quantity = quantity.trim(),
+                    category = cleanCategory,
+                    tags = tags.trim(),
+                    notes = notes.trim(),
+                    piecesLeft = snapPieces,
+                    piecesLeftDate = snapDate,
+                    piecesLeftHistory = finalizedHistory,
+                    imageBase64 = primaryImg,
+                    extraImagesBase64 = extraImgs,
+                    orderIndex = if (baseOrder > 0) baseOrder else 0
+                )
+                repository.addChecklistPhotoNotes(listOf(singleProduct))
+                    .onSuccess {
+                        val banner = if (fitted.size > 1) {
+                            "1 product with ${fitted.size} photos added to \"$cleanCategory\""
+                        } else {
+                            "1 photo note added to \"$cleanCategory\""
+                        }
+                        _uiState.update { it.copy(statusBanner = banner) }
                     }
-                    _uiState.update { it.copy(statusBanner = banner) }
+                    .onFailure { t ->
+                        reportActionError(t, "users/self/checklist_items")
+                    }
+            } else {
+                val items = withContext(Dispatchers.Default) {
+                    validPhotos.mapIndexed { idx, rawBase64 ->
+                        val perPhotoName = photoTitles.getOrNull(idx)?.trim().orEmpty()
+                        val resolvedTitle = when {
+                            cleanBaseTitle.isNotBlank() -> "$cleanBaseTitle ${idx + 1}"
+                            perPhotoName.isNotBlank() -> perPhotoName
+                            else -> "Photo Note ${idx + 1}"
+                        }
+                        val resolvedSharedName = if (cleanSharedName.isNotBlank()) {
+                            "$cleanSharedName ${idx + 1}"
+                        } else {
+                            ""
+                        }
+                        val fittedSingle = ImageUtils.fitPhotosForFirestoreBudget(listOf(rawBase64))
+                            .firstOrNull()
+                            .orEmpty()
+                            .ifBlank { rawBase64 }
+                        ChecklistItem(
+                            title = resolvedTitle,
+                            sharedName = resolvedSharedName,
+                            partyName = partyName.trim(),
+                            price = price.trim(),
+                            purchase = purchase.trim(),
+                            quantity = quantity.trim(),
+                            category = cleanCategory,
+                            tags = tags.trim(),
+                            notes = notes.trim(),
+                            piecesLeft = snapPieces,
+                            piecesLeftDate = snapDate,
+                            piecesLeftHistory = finalizedHistory,
+                            imageBase64 = fittedSingle,
+                            orderIndex = if (baseOrder > 0) baseOrder + idx else 0
+                        )
+                    }
                 }
-                .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
-                }
+                repository.addChecklistPhotoNotes(items)
+                    .onSuccess { count ->
+                        _uiState.update {
+                            it.copy(statusBanner = "$count separate products added to \"$cleanCategory\"")
+                        }
+                    }
+                    .onFailure { t ->
+                        reportActionError(t, "users/self/checklist_items")
+                    }
+            }
         }
     }
 
@@ -1274,7 +1629,7 @@ class TaskViewModel(
             selectedPhotos.forEach { item ->
                 repository.upsertChecklistItem(item.copy(isChecked = false))
                     .onFailure { t ->
-                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                        reportActionError(t, "users/self/checklist_items")
                     }
             }
         }
@@ -1284,7 +1639,42 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.upsertChecklistItem(item.copy(isChecked = !item.isChecked))
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/checklist_items")
+                }
+        }
+    }
+
+    fun unmarkAllInChecklistCategory(category: String, itemIds: List<String>? = null) {
+        val cleanCat = category.trim()
+        val idFilter = itemIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+        val targetIds = _uiState.value.checklistItems
+            .filter { item ->
+                !item.isDeleted &&
+                    item.isChecked &&
+                    item.category.equals(cleanCat, ignoreCase = true) &&
+                    (idFilter == null || item.id in idFilter)
+            }
+            .map { it.id }
+        if (targetIds.isEmpty()) return
+
+        val targetSet = targetIds.toSet()
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            state.copy(
+                checklistItems = state.checklistItems.map { item ->
+                    if (item.id in targetSet) {
+                        item.copy(isChecked = false, updatedAt = now)
+                    } else {
+                        item
+                    }
+                },
+                statusBanner = "Unmarked ${targetIds.size} item(s) in \"$cleanCat\""
+            )
+        }
+        viewModelScope.launch {
+            repository.unmarkChecklistItems(targetIds)
+                .onFailure { t ->
+                    reportActionError(t, "users/self/checklist_items")
                 }
         }
     }
@@ -1334,7 +1724,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.moveChecklistItemsCategory(cleanIds.toList(), cleanCat, unmarkAfterMove)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/checklist_items")
                 }
         }
     }
@@ -1343,7 +1733,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.deleteChecklistItem(itemId, permanent)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/checklist_items")
                 }
         }
     }
@@ -1352,22 +1742,29 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.restoreChecklistItem(itemId)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/checklist_items")
                 }
         }
     }
 
     // --- SHARED REAL-TIME CHECKLISTS ---
-    fun createSharedChecklist(title: String, onCreated: (String) -> Unit = {}) {
+    fun createSharedChecklist(
+        title: String,
+        initialCategories: List<String>? = null,
+        onCreated: (String) -> Unit = {}
+    ) {
+        val categoriesToUse = DefaultSharedCategoryHelper.normalize(
+            initialCategories ?: _uiState.value.defaultSharedCategories
+        )
         viewModelScope.launch {
-            repository.createSharedChecklist(title)
+            repository.createSharedChecklist(title, initialCategories = categoriesToUse)
                 .onSuccess { code ->
                     selectSharedChecklist(code)
                     _uiState.update { it.copy(statusBanner = "Public live board $code ready to share") }
                     onCreated(code)
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists", OperationType.CREATE)
                 }
         }
     }
@@ -1380,7 +1777,8 @@ class TaskViewModel(
             repository.publishPersonalChecklistToPublicBoard(
                 items = _uiState.value.checklistItems,
                 title = title,
-                orderedCategories = visibleChecklistCategories()
+                orderedCategories = visibleChecklistCategories(),
+                fallbackCategories = _uiState.value.defaultSharedCategories
             )
                 .onSuccess { code ->
                     selectSharedChecklist(code)
@@ -1388,7 +1786,7 @@ class TaskViewModel(
                     onReady(code)
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists", OperationType.WRITE)
                 }
         }
     }
@@ -1405,7 +1803,7 @@ class TaskViewModel(
                     _uiState.update { it.copy(statusBanner = msg) }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists/$shareCode", OperationType.UPDATE)
                 }
         }
     }
@@ -1422,7 +1820,7 @@ class TaskViewModel(
                     _uiState.update { it.copy(statusBanner = msg) }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists/$shareCode", OperationType.UPDATE)
                 }
         }
     }
@@ -1434,7 +1832,7 @@ class TaskViewModel(
                     _uiState.update { it.copy(statusBanner = "\"${board.title}\" set as your main Public Link") }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists/${board.shareCode}", OperationType.UPDATE)
                 }
         }
     }
@@ -1452,7 +1850,7 @@ class TaskViewModel(
                     }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists/$codeOrUrl", OperationType.GET)
                 }
         }
     }
@@ -1476,14 +1874,14 @@ class TaskViewModel(
         }
         sharedBoardJob = viewModelScope.launch {
             repository.observeSharedChecklist(code)
-                .catch { handleFlowError(it) }
+                .catch { handleFlowError(it, "shared_checklists/$code", "Shared Board $code") }
                 .collect { board ->
                     _uiState.update { it.copy(activeSharedBoard = board) }
                 }
         }
         sharedItemsJob = viewModelScope.launch {
             repository.observeSharedChecklistItems(code)
-                .catch { handleFlowError(it) }
+                .catch { handleFlowError(it, "shared_checklists/$code/items", "Shared Board $code") }
                 .collect { items ->
                     _uiState.update { state ->
                         state.copy(
@@ -1550,14 +1948,17 @@ class TaskViewModel(
                 loadAllBoardsForPhotoLibrary(force = true)
                 loadAllBillArticles(force = true)
             }
-            val firstError = photosRes.exceptionOrNull()
-                ?: itemsRes.exceptionOrNull()
-                ?: billsRes.exceptionOrNull()
-            if (firstError != null) {
+            val firstErrorPair = listOfNotNull(
+                photosRes.exceptionOrNull()?.let { it to "users/photos" },
+                itemsRes.exceptionOrNull()?.let { it to "users/checklist_items" },
+                billsRes.exceptionOrNull()?.let { it to "users/bills" }
+            ).firstOrNull()
+            if (firstErrorPair != null) {
+                val (firstError, errPath) = firstErrorPair
                 _uiState.update {
                     it.copy(
                         isRefreshingCloud = false,
-                        errorMessage = FirestoreError.fromThrowable(firstError).message
+                        errorMessage = FirestoreError.fromThrowable(firstError, OperationType.LIST, errPath).message
                     )
                 }
             } else {
@@ -1588,12 +1989,8 @@ class TaskViewModel(
                     }
                 }
                 .onFailure { t ->
-                    _uiState.update {
-                        it.copy(
-                            isRefreshingCloud = false,
-                            errorMessage = FirestoreError.fromThrowable(t).message
-                        )
-                    }
+                    _uiState.update { it.copy(isRefreshingCloud = false) }
+                    reportActionError(t, "shared_checklists/$code/items", OperationType.LIST)
                 }
         }
     }
@@ -1639,7 +2036,7 @@ class TaskViewModel(
                             _uiState.update { it.copy(statusBanner = "Added $count library photo(s) to My Stock Lists$catNote") }
                         }
                         .onFailure { t ->
-                            _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                            reportActionError(t, "users/self/checklist_items")
                         }
                 }
 
@@ -1671,7 +2068,7 @@ class TaskViewModel(
                             _uiState.update { it.copy(statusBanner = "Saved $count library photo(s) to Shop Photos") }
                         }
                         .onFailure { t ->
-                            _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                            reportActionError(t, "users/self/photos")
                         }
                 }
 
@@ -1715,7 +2112,7 @@ class TaskViewModel(
                             }
                         }
                         .onFailure { t ->
-                            _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                            reportActionError(t, "shared_checklists/$code/items", OperationType.WRITE)
                         }
                 }
             }
@@ -1792,7 +2189,7 @@ class TaskViewModel(
                     }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists/$code/items", OperationType.WRITE)
                 }
         }
     }
@@ -1811,15 +2208,19 @@ class TaskViewModel(
         piecesLeft: String = "",
         piecesLeftDate: String = "",
         piecesLeftHistory: List<PiecesLeftEntry>? = null,
-        sharedName: String = ""
+        sharedName: String = "",
+        saveAsSingleEntry: Boolean = false
     ) {
         val code = _uiState.value.activeSharedCode ?: return
         val validPhotos = photosBase64.map { it.trim() }.filter { it.isNotBlank() }
         if (validPhotos.isEmpty()) return
-        val cleanCategory = category.trim().ifBlank { "Supplies" }
-        val resolvedTitle = baseTitle.trim().ifBlank {
-            photoTitles.firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifBlank { "Photo Note" }
+        val cleanCategory = category.trim().ifBlank {
+            _uiState.value.activeSharedBoard?.categories?.firstOrNull()
+                ?: _uiState.value.defaultSharedCategories.firstOrNull()
+                ?: "General"
         }
+        val cleanBaseTitle = baseTitle.trim()
+        val cleanSharedName = sharedName.trim()
         val finalizedHistory = finalizePiecesLeftHistory(
             existingHistory = piecesLeftHistory.orEmpty(),
             legacyPiecesLeft = "",
@@ -1830,39 +2231,89 @@ class TaskViewModel(
         val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, piecesLeft, piecesLeftDate)
         val baseOrder = nextSharedOrderBase(cleanCategory)
         viewModelScope.launch {
-            val fitted = withContext(Dispatchers.Default) {
-                ImageUtils.fitPhotosForFirestoreBudget(validPhotos)
-            }
-            val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
-            val singleProduct = SharedChecklistItem(
-                title = resolvedTitle,
-                sharedName = sharedName.trim(),
-                partyName = partyName.trim(),
-                price = price.trim(),
-                purchase = purchase.trim(),
-                quantity = quantity.trim(),
-                category = cleanCategory,
-                tags = tags.trim(),
-                notes = notes.trim(),
-                piecesLeft = snapPieces,
-                piecesLeftDate = snapDate,
-                piecesLeftHistory = finalizedHistory,
-                imageBase64 = primaryImg,
-                extraImagesBase64 = extraImgs,
-                orderIndex = if (baseOrder > 0) baseOrder else 0
-            )
-            repository.addSharedPhotoNotes(code, listOf(singleProduct))
-                .onSuccess {
-                    val banner = if (fitted.size > 1) {
-                        "1 product with ${fitted.size} photos synced to live board"
-                    } else {
-                        "1 photo note synced to live board"
+            if (saveAsSingleEntry || validPhotos.size == 1) {
+                val resolvedTitle = cleanBaseTitle.ifBlank {
+                    photoTitles.firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifBlank { "Photo Note" }
+                }
+                val fitted = withContext(Dispatchers.Default) {
+                    ImageUtils.fitPhotosForFirestoreBudget(validPhotos)
+                }
+                val (primaryImg, extraImgs) = ImageUtils.splitProductPhotos(fitted)
+                val singleProduct = SharedChecklistItem(
+                    title = resolvedTitle,
+                    sharedName = cleanSharedName,
+                    partyName = partyName.trim(),
+                    price = price.trim(),
+                    purchase = purchase.trim(),
+                    quantity = quantity.trim(),
+                    category = cleanCategory,
+                    tags = tags.trim(),
+                    notes = notes.trim(),
+                    piecesLeft = snapPieces,
+                    piecesLeftDate = snapDate,
+                    piecesLeftHistory = finalizedHistory,
+                    imageBase64 = primaryImg,
+                    extraImagesBase64 = extraImgs,
+                    orderIndex = if (baseOrder > 0) baseOrder else 0
+                )
+                repository.addSharedPhotoNotes(code, listOf(singleProduct))
+                    .onSuccess {
+                        val banner = if (fitted.size > 1) {
+                            "1 product with ${fitted.size} photos synced to live board"
+                        } else {
+                            "1 photo note synced to live board"
+                        }
+                        _uiState.update { it.copy(statusBanner = banner) }
                     }
-                    _uiState.update { it.copy(statusBanner = banner) }
+                    .onFailure { t ->
+                        reportActionError(t, "shared_checklists/$code/items", OperationType.WRITE)
+                    }
+            } else {
+                val items = withContext(Dispatchers.Default) {
+                    validPhotos.mapIndexed { idx, rawBase64 ->
+                        val perPhotoName = photoTitles.getOrNull(idx)?.trim().orEmpty()
+                        val resolvedTitle = when {
+                            cleanBaseTitle.isNotBlank() -> "$cleanBaseTitle ${idx + 1}"
+                            perPhotoName.isNotBlank() -> perPhotoName
+                            else -> "Photo Note ${idx + 1}"
+                        }
+                        val resolvedSharedName = if (cleanSharedName.isNotBlank()) {
+                            "$cleanSharedName ${idx + 1}"
+                        } else {
+                            ""
+                        }
+                        val fittedSingle = ImageUtils.fitPhotosForFirestoreBudget(listOf(rawBase64))
+                            .firstOrNull()
+                            .orEmpty()
+                            .ifBlank { rawBase64 }
+                        SharedChecklistItem(
+                            title = resolvedTitle,
+                            sharedName = resolvedSharedName,
+                            partyName = partyName.trim(),
+                            price = price.trim(),
+                            purchase = purchase.trim(),
+                            quantity = quantity.trim(),
+                            category = cleanCategory,
+                            tags = tags.trim(),
+                            notes = notes.trim(),
+                            piecesLeft = snapPieces,
+                            piecesLeftDate = snapDate,
+                            piecesLeftHistory = finalizedHistory,
+                            imageBase64 = fittedSingle,
+                            orderIndex = if (baseOrder > 0) baseOrder + idx else 0
+                        )
+                    }
                 }
-                .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
-                }
+                repository.addSharedPhotoNotes(code, items)
+                    .onSuccess { count ->
+                        _uiState.update {
+                            it.copy(statusBanner = "$count separate products synced to live board")
+                        }
+                    }
+                    .onFailure { t ->
+                        reportActionError(t, "shared_checklists/$code/items", OperationType.WRITE)
+                    }
+            }
         }
     }
 
@@ -1875,7 +2326,7 @@ class TaskViewModel(
             selectedPhotos.forEach { item ->
                 repository.upsertSharedItem(code, item.copy(isChecked = false))
                     .onFailure { t ->
-                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                        reportActionError(t, "shared_checklists/$code/items", OperationType.UPDATE)
                     }
             }
         }
@@ -1886,7 +2337,44 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.upsertSharedItem(code, item.copy(isChecked = !item.isChecked))
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists/$code/items", OperationType.UPDATE)
+                }
+        }
+    }
+
+    fun unmarkAllInSharedCategory(category: String, itemIds: List<String>? = null) {
+        val code = _uiState.value.activeSharedCode?.trim()?.uppercase() ?: return
+        val cleanCat = category.trim()
+        val idFilter = itemIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+        val targetIds = _uiState.value.activeSharedItems
+            .filter { item ->
+                item.isChecked &&
+                    item.category.equals(cleanCat, ignoreCase = true) &&
+                    (idFilter == null || item.id in idFilter)
+            }
+            .map { it.id }
+        if (targetIds.isEmpty()) return
+
+        val targetSet = targetIds.toSet()
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            val updatedItems = state.activeSharedItems.map { item ->
+                if (item.id in targetSet) {
+                    item.copy(isChecked = false, updatedAt = now)
+                } else {
+                    item
+                }
+            }
+            state.copy(
+                activeSharedItems = updatedItems,
+                sharedBoardItemsCache = state.sharedBoardItemsCache + (code to updatedItems),
+                statusBanner = "Unmarked ${targetIds.size} item(s) in \"$cleanCat\""
+            )
+        }
+        viewModelScope.launch {
+            repository.unmarkSharedItems(code, targetIds)
+                .onFailure { t ->
+                    reportActionError(t, "shared_checklists/$code/items", OperationType.UPDATE)
                 }
         }
     }
@@ -1931,7 +2419,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.moveSharedItemsCategory(code, cleanIds.toList(), cleanCat, unmarkAfterMove)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists/$code/items", OperationType.UPDATE)
                 }
         }
     }
@@ -1941,7 +2429,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.deleteSharedItem(code, itemId)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists/$code/items/$itemId", OperationType.DELETE)
                 }
         }
     }
@@ -1973,7 +2461,7 @@ class TaskViewModel(
             viewModelScope.launch {
                 repository.renameSharedCategory(code, trimmedOld, trimmedNew)
                     .onFailure { t ->
-                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                        reportActionError(t, "shared_checklists/$code", OperationType.UPDATE)
                     }
             }
         }
@@ -1998,7 +2486,7 @@ class TaskViewModel(
             viewModelScope.launch {
                 repository.updateSharedCategories(code, nextCats)
                     .onFailure { t ->
-                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                        reportActionError(t, "shared_checklists/$code", OperationType.UPDATE)
                     }
             }
         }
@@ -2060,7 +2548,7 @@ class TaskViewModel(
                     _uiState.update { it.copy(statusBanner = "Saved item order in \"$categoryName\"") }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists/$code/items", OperationType.UPDATE)
                 }
         }
     }
@@ -2108,7 +2596,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.updateSharedCategories(code, current)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists/$code", OperationType.UPDATE)
                 }
         }
     }
@@ -2128,8 +2616,100 @@ class TaskViewModel(
                     _uiState.update { it.copy(statusBanner = msg) }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists/$code", OperationType.UPDATE)
                 }
+        }
+    }
+
+    fun setDefaultSharedCategories(
+        categories: List<String>,
+        statusMessage: String? = "Default Live Board categories saved"
+    ) {
+        val cleaned = DefaultSharedCategoryHelper.normalize(categories)
+        updateSortPreference(SortFieldKey.DEFAULT_SHARED_CATEGORIES) {
+            it.copy(
+                defaultSharedCategories = cleaned,
+                hasCustomDefaultSharedCategories = true
+            )
+        }
+        if (!statusMessage.isNullOrBlank()) {
+            _uiState.update { it.copy(statusBanner = statusMessage) }
+        }
+    }
+
+    fun addDefaultSharedCategory(name: String) {
+        val next = DefaultSharedCategoryHelper.add(_uiState.value.defaultSharedCategories, name)
+        setDefaultSharedCategories(next, statusMessage = "Default category \"${name.trim()}\" added")
+    }
+
+    fun renameDefaultSharedCategory(oldName: String, newName: String) {
+        val next = DefaultSharedCategoryHelper.rename(_uiState.value.defaultSharedCategories, oldName, newName)
+        setDefaultSharedCategories(next, statusMessage = "Default category renamed to \"${newName.trim()}\"")
+    }
+
+    fun deleteDefaultSharedCategory(name: String) {
+        val next = DefaultSharedCategoryHelper.remove(_uiState.value.defaultSharedCategories, name)
+        setDefaultSharedCategories(next, statusMessage = "Default category \"${name.trim()}\" removed")
+    }
+
+    fun moveDefaultSharedCategory(name: String, direction: Int) {
+        val next = DefaultSharedCategoryHelper.move(_uiState.value.defaultSharedCategories, name, direction)
+        setDefaultSharedCategories(next, statusMessage = null)
+    }
+
+    fun sortDefaultSharedCategoriesAtoZ() {
+        val next = DefaultSharedCategoryHelper.normalize(_uiState.value.defaultSharedCategories)
+            .sortedWith { a, b -> CategorySortHelper.compareNaturally(a, b) }
+        setDefaultSharedCategories(next, statusMessage = "Default categories sorted A → Z")
+    }
+
+    fun resetDefaultSharedCategories() {
+        updateSortPreference(SortFieldKey.DEFAULT_SHARED_CATEGORIES) {
+            it.copy(
+                defaultSharedCategories = DEFAULT_SHARED_BOARD_CATEGORIES,
+                hasCustomDefaultSharedCategories = false
+            )
+        }
+        _uiState.update { it.copy(statusBanner = "Reset default Live Board categories") }
+    }
+
+    fun saveActiveBoardCategoriesAsDefault() {
+        val boardCategories = visibleSharedCategories()
+        setDefaultSharedCategories(
+            boardCategories,
+            statusMessage = "Saved current board categories as default (${boardCategories.size})"
+        )
+    }
+
+    fun applyDefaultCategoriesToActiveBoard(replaceEmptyCategories: Boolean = true) {
+        val code = _uiState.value.activeSharedCode ?: return
+        val board = _uiState.value.activeSharedBoard ?: return
+        val itemCategoriesLower = _uiState.value.activeSharedItems
+            .map { it.category.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val updatedCats = DefaultSharedCategoryHelper.applyDefaultsToBoardCategories(
+            currentBoardCategories = visibleSharedCategories(),
+            categoriesWithItemsLower = itemCategoriesLower,
+            newDefaults = _uiState.value.defaultSharedCategories,
+            replaceEmptyCategories = replaceEmptyCategories
+        )
+        _uiState.update { state ->
+            state.copy(
+                activeSharedBoard = board.copy(categories = updatedCats),
+                sharedChecklists = state.sharedChecklists.map { b ->
+                    if (b.shareCode.equals(code, ignoreCase = true)) b.copy(categories = updatedCats) else b
+                },
+                statusBanner = "Applied default categories to \"${board.title}\""
+            )
+        }
+        if (FirebaseAuth.getInstance().currentUser != null) {
+            viewModelScope.launch {
+                repository.updateSharedCategories(code, updatedCats)
+                    .onFailure { t ->
+                        reportActionError(t, "shared_checklists/$code", OperationType.UPDATE)
+                    }
+            }
         }
     }
 
@@ -2155,7 +2735,7 @@ class TaskViewModel(
                     _uiState.update { it.copy(statusBanner = "Board renamed to \"$cleanTitle\"") }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists/$code", OperationType.UPDATE)
                 }
         }
     }
@@ -2177,7 +2757,7 @@ class TaskViewModel(
                     _uiState.update { it.copy(statusBanner = "Live board removed") }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists/$code", OperationType.DELETE)
                 }
         }
     }
@@ -2209,7 +2789,7 @@ class TaskViewModel(
                     repository.syncPublicBoardsDirectory(reindexed)
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "shared_checklists", OperationType.UPDATE)
                 }
         }
     }
@@ -2411,7 +2991,7 @@ class TaskViewModel(
                                     }
                                 }
                                 .onFailure { t ->
-                                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                                    reportActionError(t, "users/self/bills/$savedBillId/articles")
                                 }
                         } else {
                             _uiState.update { it.copy(statusBanner = "Bill saved under \"$cleanCategory\"") }
@@ -2419,7 +2999,7 @@ class TaskViewModel(
                         onSaved(savedBillId)
                     }
                     .onFailure { t ->
-                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                        reportActionError(t, "users/self/bills")
                     }
             } finally {
                 activeBillArticleWriteIds.remove(resolvedBillId)
@@ -2462,7 +3042,7 @@ class TaskViewModel(
                         onDone()
                     }
                     .onFailure { t ->
-                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                        reportActionError(t, "users/self/bills/$billId/articles")
                     }
             } finally {
                 activeBillArticleWriteIds.remove(billId)
@@ -2489,7 +3069,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.reorderBillArticles(billId, updatedList.map { it.id })
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/bills/$billId/articles")
                 }
         }
     }
@@ -2526,7 +3106,7 @@ class TaskViewModel(
                         }
                     }
                     .onFailure { t ->
-                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                        reportActionError(t, "users/self/bills/$billId/articles")
                     }
             } finally {
                 activeBillArticleWriteIds.remove(billId)
@@ -2551,7 +3131,7 @@ class TaskViewModel(
                         }
                     }
                     .onFailure { t ->
-                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                        reportActionError(t, "users/self/bills/$billId/articles")
                     }
             } finally {
                 activeBillArticleWriteIds.remove(billId)
@@ -2572,7 +3152,7 @@ class TaskViewModel(
                     }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/bills/$billId")
                 }
         }
     }
@@ -2647,7 +3227,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.reorderBillCategories(current)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/bill_categories")
                 }
         }
     }
@@ -2669,7 +3249,7 @@ class TaskViewModel(
             repository.upsertBillCategory(BillCategory(name = trimmed, isHidden = false))
                 .onSuccess { _uiState.update { it.copy(statusBanner = "Bill category \"$trimmed\" added") } }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/bill_categories")
                 }
         }
     }
@@ -2696,7 +3276,7 @@ class TaskViewModel(
                     }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/bill_categories")
                 }
         }
     }
@@ -2716,7 +3296,7 @@ class TaskViewModel(
                     _uiState.update { it.copy(statusBanner = msg) }
                 }
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/bill_categories")
                 }
         }
     }
@@ -2748,7 +3328,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.moveBillToCategory(billId, trimmedTarget)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/bills/$billId")
                 }
         }
     }
@@ -2802,7 +3382,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.assignBillParty(billId, trimmedParty)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/bills/$billId")
                 }
         }
     }
@@ -2850,7 +3430,7 @@ class TaskViewModel(
         viewModelScope.launch {
             repository.renameOrMergeBillParty(trimmedOld, trimmedNew, cleanScope)
                 .onFailure { t ->
-                    _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                    reportActionError(t, "users/self/bills")
                 }
         }
     }
@@ -2900,12 +3480,8 @@ class TaskViewModel(
                 }
                 onReady(link)
             }.onFailure { t ->
-                _uiState.update {
-                    it.copy(
-                        isLoadingSharedBills = false,
-                        errorMessage = FirestoreError.fromThrowable(t).message
-                    )
-                }
+                _uiState.update { it.copy(isLoadingSharedBills = false) }
+                reportActionError(t, "shared_bills")
             }
         }
     }
@@ -2934,12 +3510,8 @@ class TaskViewModel(
                     onUpdated(cleanEmails)
                 }
                 .onFailure { t ->
-                    _uiState.update {
-                        it.copy(
-                            isLoadingSharedBills = false,
-                            errorMessage = FirestoreError.fromThrowable(t).message
-                        )
-                    }
+                    _uiState.update { it.copy(isLoadingSharedBills = false) }
+                    reportActionError(t, "shared_bills/$shareCode")
                 }
         }
     }
@@ -2975,12 +3547,8 @@ class TaskViewModel(
                     }
                 }
                 .onFailure { t ->
-                    _uiState.update {
-                        it.copy(
-                            isLoadingSharedBills = false,
-                            errorMessage = FirestoreError.fromThrowable(t).message
-                        )
-                    }
+                    _uiState.update { it.copy(isLoadingSharedBills = false) }
+                    reportActionError(t, "shared_bills/$code")
                 }
         }
     }
@@ -3007,7 +3575,7 @@ class TaskViewModel(
                     val message = when (t) {
                         is SecurityException, is IllegalStateException, is NoSuchElementException ->
                             t.message ?: "Access denied"
-                        else -> FirestoreError.fromThrowable(t).message
+                        else -> FirestoreError.fromThrowable(t, OperationType.GET, "shared_bills").message
                     }
                     _uiState.update {
                         it.copy(
@@ -3161,7 +3729,7 @@ class TaskViewModel(
             viewModelScope.launch {
                 repository.renamePartyNameAcrossRecords(trimmedOld, trimmedNew, sharedCodes)
                     .onFailure { t ->
-                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                        reportActionError(t, "users/photos", OperationType.UPDATE)
                     }
             }
         }
@@ -3228,7 +3796,7 @@ class TaskViewModel(
             viewModelScope.launch {
                 repository.renameTagAcrossRecords(trimmedOld, trimmedNew, sharedCodes)
                     .onFailure { t ->
-                        _uiState.update { it.copy(errorMessage = FirestoreError.fromThrowable(t).message) }
+                        reportActionError(t, "users/photos", OperationType.UPDATE)
                     }
             }
         }
@@ -3379,7 +3947,13 @@ class TaskViewModel(
                             } else ""
                             "Auto-uploaded ${result.uploadedCount} new photo(s) from $label$moreSuffix"
                         }
-                        shouldReportFeedback && result.errorMessage == null -> "All connected albums are up to date"
+                        shouldReportFeedback && result.errorMessage == null -> {
+                            if (result.skippedCount > 0) {
+                                "All connected albums up to date (${result.skippedCount} uploaded pic(s) remembered)"
+                            } else {
+                                "All connected albums are up to date"
+                            }
+                        }
                         else -> state.statusBanner
                     }
                     val nextSnackbarError = if (result.errorMessage != null && shouldReportFeedback) {
@@ -3397,7 +3971,7 @@ class TaskViewModel(
                 }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
-                val msg = FirestoreError.fromThrowable(t).message
+                val msg = FirestoreError.fromThrowable(t, OperationType.WRITE, "users/self/photos").message
                 val shouldReportFeedback = currentAlbumSyncReportErrors || !silent
                 _uiState.update {
                     it.copy(
@@ -3419,6 +3993,358 @@ class TaskViewModel(
             if (runFollowUp) {
                 runAlbumAutoSync(targetTreeUri = followUpTreeUri, silent = followUpSilent)
             }
+        }
+    }
+
+    // --- INVENTORY SHEET ---
+    fun setInventoryLowStockThreshold(threshold: Int) {
+        val clean = threshold.coerceIn(1, 500)
+        updateSortPreference(SortFieldKey.INVENTORY_LOW_STOCK_THRESHOLD) { prefs ->
+            prefs.copy(inventoryLowStockThreshold = clean)
+        }
+        _uiState.update { it.copy(statusBanner = "Low stock alert set to $clean pc(s)") }
+    }
+
+    fun saveInventorySheetRow(
+        row: InventorySheetRow,
+        title: String,
+        sharedName: String,
+        category: String,
+        partyName: String,
+        costPriceRaw: String,
+        sellingPriceRaw: String,
+        piecesBoughtRaw: String,
+        piecesLeftRaw: String,
+        piecesLeftDate: String,
+        piecesLeftHistory: List<PiecesLeftEntry>,
+        tags: String,
+        notes: String
+    ) {
+        val cleanTitle = title.trim().ifBlank { row.displayTitle }
+        val cleanShared = sharedName.trim()
+        val cleanCategory = category.trim().ifBlank { row.category.ifBlank { "General Stock" } }
+        val cleanParty = partyName.trim()
+        val cleanCost = costPriceRaw.trim()
+        val cleanSell = sellingPriceRaw.trim()
+        val cleanBought = piecesBoughtRaw.trim()
+        val cleanLeft = piecesLeftRaw.trim()
+        val resolvedDate = piecesLeftDate.trim().ifBlank {
+            if (cleanLeft.isNotBlank()) currentStockDateString() else ""
+        }
+        val finalizedHistory = finalizePiecesLeftHistory(
+            existingHistory = piecesLeftHistory,
+            legacyPiecesLeft = row.leftRaw,
+            legacyPiecesLeftDate = row.lastStockDate,
+            currentPiecesLeft = cleanLeft,
+            currentPiecesLeftDate = resolvedDate
+        )
+        val (snapPieces, snapDate) = latestPiecesSnapshot(finalizedHistory, cleanLeft, resolvedDate)
+
+        when (row.source) {
+            InventorySource.CHECKLIST -> {
+                saveChecklistItem(
+                    id = row.itemId,
+                    title = cleanTitle,
+                    quantity = cleanBought,
+                    category = cleanCategory,
+                    notes = notes.trim(),
+                    partyName = cleanParty,
+                    price = cleanSell,
+                    purchase = cleanCost,
+                    tags = tags.trim(),
+                    piecesLeft = snapPieces,
+                    piecesLeftDate = snapDate,
+                    piecesLeftHistory = finalizedHistory,
+                    sharedName = cleanShared
+                )
+            }
+            InventorySource.BILL_ARTICLE -> {
+                val existing = _uiState.value.billArticlesByBillId[row.containerId]
+                    ?.firstOrNull { it.id == row.itemId } ?: return
+                val updatedProfit = computeProfitPercentage(cleanSell, cleanCost)
+                    .ifBlank { existing.profitPercentage }
+                val updated = existing.copy(
+                    title = cleanTitle,
+                    partyName = cleanParty,
+                    category = cleanCategory,
+                    purchase = cleanCost,
+                    price = cleanSell,
+                    profitPercentage = updatedProfit,
+                    quantity = cleanBought,
+                    piecesLeft = snapPieces,
+                    piecesLeftDate = snapDate,
+                    piecesLeftHistory = finalizedHistory,
+                    tags = tags.trim(),
+                    notes = notes.trim(),
+                    updatedAt = System.currentTimeMillis()
+                )
+                upsertBillArticle(row.containerId, updated)
+            }
+            InventorySource.SHARED_BOARD -> {
+                val code = row.containerId.trim().uppercase()
+                if (code.isBlank()) return
+                val existing = _uiState.value.sharedBoardItemsCache[code]
+                    ?.firstOrNull { it.id == row.itemId }
+                    ?: _uiState.value.activeSharedItems.firstOrNull { it.id == row.itemId }
+                    ?: return
+                val now = System.currentTimeMillis()
+                val updated = existing.copy(
+                    title = cleanTitle,
+                    sharedName = cleanShared,
+                    partyName = cleanParty,
+                    category = cleanCategory,
+                    purchase = cleanCost,
+                    price = cleanSell,
+                    quantity = cleanBought,
+                    piecesLeft = snapPieces,
+                    piecesLeftDate = snapDate,
+                    piecesLeftHistory = finalizedHistory,
+                    tags = tags.trim(),
+                    notes = notes.trim(),
+                    updatedAt = now
+                )
+                _uiState.update { state ->
+                    val cacheList = state.sharedBoardItemsCache[code].orEmpty().map {
+                        if (it.id == updated.id) updated else it
+                    }
+                    val activeMatches = state.activeSharedCode?.trim()?.uppercase() == code
+                    state.copy(
+                        sharedBoardItemsCache = state.sharedBoardItemsCache + (code to cacheList),
+                        activeSharedItems = if (activeMatches) {
+                            state.activeSharedItems.map { if (it.id == updated.id) updated else it }
+                        } else {
+                            state.activeSharedItems
+                        },
+                        statusBanner = "Stock sheet updated"
+                    )
+                }
+                viewModelScope.launch {
+                    repository.upsertSharedItem(code, updated)
+                        .onFailure { t ->
+                            reportActionError(t, "shared_checklists/$code/items")
+                        }
+                }
+            }
+            InventorySource.PHOTO -> {
+                val existing = _uiState.value.photos.firstOrNull { it.id == row.itemId } ?: return
+                savePhoto(
+                    id = existing.id,
+                    title = cleanTitle,
+                    category = cleanCategory,
+                    notes = notes.trim(),
+                    imageUri = existing.imageUri,
+                    imageBase64 = existing.imageBase64,
+                    mediaType = existing.mediaType,
+                    partyName = cleanParty,
+                    price = cleanSell,
+                    purchase = cleanCost,
+                    tags = tags.trim(),
+                    piecesLeft = snapPieces,
+                    piecesLeftDate = snapDate,
+                    piecesLeftHistory = finalizedHistory,
+                    extraImagesBase64 = existing.extraImagesBase64,
+                    sharedName = cleanShared
+                )
+            }
+        }
+    }
+
+    fun adjustInventoryPiecesLeft(row: InventorySheetRow, delta: Int) {
+        val currentCount = row.piecesLeft ?: row.piecesBought ?: 0
+        val nextCount = (currentCount + delta).coerceAtLeast(0)
+        val today = currentStockDateString()
+        saveInventorySheetRow(
+            row = row,
+            title = row.title,
+            sharedName = row.sharedName,
+            category = row.category,
+            partyName = row.partyName,
+            costPriceRaw = row.costRaw,
+            sellingPriceRaw = row.sellingRaw,
+            piecesBoughtRaw = row.boughtRaw,
+            piecesLeftRaw = nextCount.toString(),
+            piecesLeftDate = today,
+            piecesLeftHistory = row.piecesLeftHistory,
+            tags = row.tags,
+            notes = row.notes
+        )
+    }
+
+    fun addNewInventorySheetItem(
+        targetSource: InventorySource,
+        targetContainerId: String,
+        title: String,
+        sharedName: String,
+        category: String,
+        partyName: String,
+        costPriceRaw: String,
+        sellingPriceRaw: String,
+        piecesBoughtRaw: String,
+        piecesLeftRaw: String,
+        tags: String,
+        notes: String
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) return
+        val cleanLeft = piecesLeftRaw.trim().ifBlank { piecesBoughtRaw.trim() }
+        val today = if (cleanLeft.isNotBlank()) currentStockDateString() else ""
+        val initialHistory = if (cleanLeft.isNotBlank()) {
+            listOf(
+                PiecesLeftEntry(
+                    id = UUID.randomUUID().toString(),
+                    date = today,
+                    piecesLeft = cleanLeft,
+                    recordedAt = System.currentTimeMillis()
+                )
+            )
+        } else {
+            emptyList()
+        }
+
+        when (targetSource) {
+            InventorySource.BILL_ARTICLE -> {
+                val billId = targetContainerId.ifBlank { _uiState.value.bills.firstOrNull()?.id.orEmpty() }
+                if (billId.isBlank()) {
+                    saveChecklistItem(
+                        title = cleanTitle,
+                        quantity = piecesBoughtRaw.trim(),
+                        category = category.trim().ifBlank { "General Stock" },
+                        notes = notes.trim(),
+                        partyName = partyName.trim(),
+                        price = sellingPriceRaw.trim(),
+                        purchase = costPriceRaw.trim(),
+                        tags = tags.trim(),
+                        piecesLeft = cleanLeft,
+                        piecesLeftDate = today,
+                        piecesLeftHistory = initialHistory,
+                        sharedName = sharedName.trim()
+                    )
+                    return
+                }
+                val existingList = _uiState.value.billArticlesByBillId[billId].orEmpty()
+                val article = BillArticlePhoto(
+                    billId = billId,
+                    title = cleanTitle,
+                    partyName = partyName.trim(),
+                    price = sellingPriceRaw.trim(),
+                    quantity = piecesBoughtRaw.trim(),
+                    purchase = costPriceRaw.trim(),
+                    profitPercentage = computeProfitPercentage(sellingPriceRaw.trim(), costPriceRaw.trim()),
+                    category = category.trim().ifBlank { "Suits" },
+                    tags = tags.trim(),
+                    notes = notes.trim(),
+                    piecesLeft = cleanLeft,
+                    piecesLeftDate = today,
+                    piecesLeftHistory = initialHistory,
+                    sortOrder = existingList.size + 1,
+                    isBillPage = false
+                )
+                upsertBillArticle(billId, article)
+            }
+            InventorySource.SHARED_BOARD -> {
+                val code = targetContainerId.trim().uppercase()
+                    .ifBlank { _uiState.value.activeSharedCode.orEmpty() }
+                if (code.isBlank()) {
+                    saveChecklistItem(
+                        title = cleanTitle,
+                        quantity = piecesBoughtRaw.trim(),
+                        category = category.trim().ifBlank { "General Stock" },
+                        notes = notes.trim(),
+                        partyName = partyName.trim(),
+                        price = sellingPriceRaw.trim(),
+                        purchase = costPriceRaw.trim(),
+                        tags = tags.trim(),
+                        piecesLeft = cleanLeft,
+                        piecesLeftDate = today,
+                        piecesLeftHistory = initialHistory,
+                        sharedName = sharedName.trim()
+                    )
+                    return
+                }
+                val newItem = SharedChecklistItem(
+                    title = cleanTitle,
+                    sharedName = sharedName.trim(),
+                    partyName = partyName.trim(),
+                    price = sellingPriceRaw.trim(),
+                    purchase = costPriceRaw.trim(),
+                    quantity = piecesBoughtRaw.trim(),
+                    category = category.trim().ifBlank {
+                        _uiState.value.defaultSharedCategories.firstOrNull() ?: "General"
+                    },
+                    tags = tags.trim(),
+                    notes = notes.trim(),
+                    piecesLeft = cleanLeft,
+                    piecesLeftDate = today,
+                    piecesLeftHistory = initialHistory,
+                    orderIndex = (_uiState.value.sharedBoardItemsCache[code]?.size ?: 0) + 1
+                )
+                viewModelScope.launch {
+                    repository.upsertSharedItem(code, newItem)
+                        .onSuccess { newId ->
+                            val savedItem = newItem.copy(id = newId)
+                            _uiState.update { state ->
+                                val prev = state.sharedBoardItemsCache[code].orEmpty()
+                                val updatedCache = (prev + savedItem).distinctBy { it.id }
+                                val activeMatches = state.activeSharedCode?.trim()?.uppercase() == code
+                                state.copy(
+                                    sharedBoardItemsCache = state.sharedBoardItemsCache + (code to updatedCache),
+                                    activeSharedItems = if (activeMatches) updatedCache else state.activeSharedItems,
+                                    statusBanner = "Added \"$cleanTitle\" to board"
+                                )
+                            }
+                        }
+                        .onFailure { t ->
+                            reportActionError(t, "shared_checklists/$code/items")
+                        }
+                }
+            }
+            InventorySource.CHECKLIST, InventorySource.PHOTO -> {
+                saveChecklistItem(
+                    title = cleanTitle,
+                    quantity = piecesBoughtRaw.trim(),
+                    category = category.trim().ifBlank { "General Stock" },
+                    notes = notes.trim(),
+                    partyName = partyName.trim(),
+                    price = sellingPriceRaw.trim(),
+                    purchase = costPriceRaw.trim(),
+                    tags = tags.trim(),
+                    piecesLeft = cleanLeft,
+                    piecesLeftDate = today,
+                    piecesLeftHistory = initialHistory,
+                    sharedName = sharedName.trim()
+                )
+            }
+        }
+    }
+
+    fun deleteInventorySheetRow(row: InventorySheetRow) {
+        when (row.source) {
+            InventorySource.CHECKLIST -> deleteChecklistItem(row.itemId, permanent = false)
+            InventorySource.BILL_ARTICLE -> deleteBillArticle(row.containerId, row.itemId)
+            InventorySource.SHARED_BOARD -> {
+                val code = row.containerId.trim().uppercase()
+                if (code.isBlank()) return
+                _uiState.update { state ->
+                    val nextCache = state.sharedBoardItemsCache[code].orEmpty().filterNot { it.id == row.itemId }
+                    val activeMatches = state.activeSharedCode?.trim()?.uppercase() == code
+                    state.copy(
+                        sharedBoardItemsCache = state.sharedBoardItemsCache + (code to nextCache),
+                        activeSharedItems = if (activeMatches) {
+                            state.activeSharedItems.filterNot { it.id == row.itemId }
+                        } else {
+                            state.activeSharedItems
+                        },
+                        statusBanner = "Removed \"${row.displayTitle}\""
+                    )
+                }
+                viewModelScope.launch {
+                    repository.deleteSharedItem(code, row.itemId)
+                        .onFailure { t ->
+                            reportActionError(t, "shared_checklists/$code/items/${row.itemId}", OperationType.DELETE)
+                        }
+                }
+            }
+            InventorySource.PHOTO -> deletePhoto(row.itemId)
         }
     }
 

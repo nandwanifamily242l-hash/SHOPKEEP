@@ -14,6 +14,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RemoveDone
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SwapVert
@@ -58,10 +61,12 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -97,6 +102,8 @@ import com.example.data.model.CategorySortHelper
 import com.example.data.model.ChecklistItem
 import com.example.data.model.ChecklistItemSortOption
 import com.example.data.model.ChecklistSortOption
+import com.example.data.model.DefaultSharedCategoryHelper
+import com.example.data.model.SharedChecklist
 import com.example.data.model.SharedChecklistItem
 import com.example.data.model.finalizePiecesLeftHistory
 import com.example.data.model.latestPiecesSnapshot
@@ -165,11 +172,13 @@ fun ChecklistScreen(
 
     var showManagePersonalCategories by remember { mutableStateOf(false) }
     var showManageSharedCategories by remember { mutableStateOf(false) }
+    var showManageDefaultSharedCategories by remember { mutableStateOf(false) }
     var renamingCategoryTarget by remember { mutableStateOf<Pair<String, Boolean>?>(null) } // name to isShared
 
     var showCreateBoardDialog by remember { mutableStateOf(false) }
     var showJoinBoardDialog by remember { mutableStateOf(false) }
     var showManageSharedBoards by remember { mutableStateOf(false) }
+    var renamingBoardTarget by remember { mutableStateOf<SharedChecklist?>(null) }
     var showAddSharedItemDialog by remember { mutableStateOf(false) }
     var showShareDialog by remember { mutableStateOf(false) }
     var showPhotoLibraryDialog by remember { mutableStateOf(false) }
@@ -179,6 +188,7 @@ fun ChecklistScreen(
     var isSharedMultiSelectMode by rememberSaveable { mutableStateOf(false) }
     var multiSelectedSharedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBulkMoveCategoryForShared by remember { mutableStateOf<Boolean?>(null) }
+    var unmarkCategoryConfirmTarget by remember { mutableStateOf<UnmarkCategoryConfirmation?>(null) }
 
     val uploadedLibraryEntries = remember(
         uiState.photos,
@@ -949,6 +959,22 @@ fun ChecklistScreen(
                                     }
                                 }
 
+                                val markedPersonalInCat = remember(catItems) { catItems.filter { it.isChecked } }
+                                if (markedPersonalInCat.isNotEmpty()) {
+                                    CategoryUnmarkAllStrip(
+                                        markedCount = markedPersonalInCat.size,
+                                        categoryName = category,
+                                        testTag = "unmark_all_category_$category",
+                                        onUnmarkAll = {
+                                            unmarkCategoryConfirmTarget = UnmarkCategoryConfirmation(
+                                                category = category,
+                                                itemIds = markedPersonalInCat.map { it.id },
+                                                isShared = false
+                                            )
+                                        }
+                                    )
+                                }
+
                                 if (catItems.isEmpty()) {
                                     Text(
                                         text = "No items yet. Tap + or + Photo Note to add to $category.",
@@ -1069,13 +1095,41 @@ fun ChecklistScreen(
 
                                     if (markedPhotos.isNotEmpty()) {
                                         if (unmarkedPhotos.isNotEmpty() || orderedTextItems.isNotEmpty()) {
-                                            Text(
-                                                text = "Marked (${markedPhotos.size})",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
-                                            )
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 10.dp, bottom = 4.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Marked (${markedPhotos.size})",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                TextButton(
+                                                    onClick = {
+                                                        unmarkCategoryConfirmTarget = UnmarkCategoryConfirmation(
+                                                            category = category,
+                                                            itemIds = markedPersonalInCat.map { it.id },
+                                                            isShared = false
+                                                        )
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                    modifier = Modifier
+                                                        .height(32.dp)
+                                                        .testTag("unmark_all_marked_section_$category")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.RemoveDone,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Unmark All", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
                                         } else {
                                             Spacer(Modifier.height(8.dp))
                                         }
@@ -1183,6 +1237,22 @@ fun ChecklistScreen(
                                     leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(15.dp)) },
                                     label = { Text("Join Code") },
                                     modifier = Modifier.height(32.dp).testTag("join_shared_board_button")
+                                )
+                                if (uiState.sharedChecklists.isNotEmpty()) {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { showManageSharedBoards = true },
+                                        leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                        label = { Text("Boards") },
+                                        modifier = Modifier.height(32.dp).testTag("manage_shared_boards_button")
+                                    )
+                                }
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { showManageDefaultSharedCategories = true },
+                                    leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                    label = { Text("Default Cats") },
+                                    modifier = Modifier.height(32.dp).testTag("default_shared_categories_chip")
                                 )
                                 if (activeBoard != null) {
                                     FilterChip(
@@ -1348,15 +1418,6 @@ fun ChecklistScreen(
                                         modifier = Modifier.height(32.dp).testTag("export_shared_html_checklist_button")
                                     )
                                 }
-                                if (uiState.sharedChecklists.isNotEmpty()) {
-                                    FilterChip(
-                                        selected = false,
-                                        onClick = { showManageSharedBoards = true },
-                                        leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                                        label = { Text("Boards") },
-                                        modifier = Modifier.height(32.dp).testTag("manage_shared_boards_button")
-                                    )
-                                }
                             }
 
                             val sortedSharedBoards = remember(
@@ -1376,10 +1437,25 @@ fun ChecklistScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     sortedSharedBoards.forEach { board ->
+                                        val isActiveBoard = uiState.activeSharedCode == board.shareCode
                                         FilterChip(
-                                            selected = uiState.activeSharedCode == board.shareCode,
+                                            selected = isActiveBoard,
                                             onClick = { viewModel.selectSharedChecklist(board.shareCode) },
                                             label = { Text("${board.title} (${board.shareCode})") },
+                                            trailingIcon = if (isActiveBoard) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Edit,
+                                                        contentDescription = "Rename ${board.title}",
+                                                        modifier = Modifier
+                                                            .size(16.dp)
+                                                            .clickable { renamingBoardTarget = board }
+                                                            .testTag("chip_rename_board_${board.shareCode}")
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
                                             modifier = Modifier.height(30.dp)
                                         )
                                     }
@@ -1387,20 +1463,58 @@ fun ChecklistScreen(
                             }
 
                             if (activeBoard != null) {
-                                Text(
-                                    text = "${activeBoard.title} • " + (if (activeBoard.isPublicEditable) {
-                                        "Public: View & Mark/Unmark only"
-                                    } else {
-                                        "Public: Strictly view-only"
-                                    }) + " • " + if (hideSharedItemName) {
-                                        "Name hidden (Shared Name)"
-                                    } else {
-                                        "Name visible"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 2.dp)
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable { renamingBoardTarget = activeBoard }
+                                        ) {
+                                            Text(
+                                                text = activeBoard.title.ifBlank { "Live Board" },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = (if (activeBoard.isPublicEditable) {
+                                                    "Public: View & Mark/Unmark only"
+                                                } else {
+                                                    "Public: Strictly view-only"
+                                                }) + " • " + if (hideSharedItemName) {
+                                                    "Name hidden (Shared Name)"
+                                                } else {
+                                                    "Name visible"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { renamingBoardTarget = activeBoard },
+                                            modifier = Modifier.testTag("active_board_rename_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Edit,
+                                                contentDescription = "Rename Live Board",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1450,13 +1564,21 @@ fun ChecklistScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(
-                                                text = cat,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.weight(1f)
-                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = cat,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                if (itemsInCat.isNotEmpty()) {
+                                                    Text(
+                                                        text = "${itemsInCat.count { !it.isChecked }} pending • ${itemsInCat.size} total",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 if (isSharedMultiSelectMode) {
                                                     val catPhotoIds = remember(itemsInCat) {
@@ -1497,6 +1619,22 @@ fun ChecklistScreen(
                                                     Icon(Icons.Rounded.Edit, contentDescription = "Rename shared category")
                                                 }
                                             }
+                                        }
+
+                                        val markedSharedInCat = remember(itemsInCat) { itemsInCat.filter { it.isChecked } }
+                                        if (markedSharedInCat.isNotEmpty()) {
+                                            CategoryUnmarkAllStrip(
+                                                markedCount = markedSharedInCat.size,
+                                                categoryName = cat,
+                                                testTag = "unmark_all_shared_category_$cat",
+                                                onUnmarkAll = {
+                                                    unmarkCategoryConfirmTarget = UnmarkCategoryConfirmation(
+                                                        category = cat,
+                                                        itemIds = markedSharedInCat.map { it.id },
+                                                        isShared = true
+                                                    )
+                                                }
+                                            )
                                         }
 
                                         val orderedShared = orderSharedCategoryItems(itemsInCat)
@@ -1597,13 +1735,41 @@ fun ChecklistScreen(
 
                                         if (markedSharedPhotos.isNotEmpty()) {
                                             if (unmarkedSharedPhotos.isNotEmpty() || orderedSharedText.isNotEmpty()) {
-                                                Text(
-                                                    text = "Marked (${markedSharedPhotos.size})",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
-                                                )
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 10.dp, bottom = 4.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "Marked (${markedSharedPhotos.size})",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    TextButton(
+                                                        onClick = {
+                                                            unmarkCategoryConfirmTarget = UnmarkCategoryConfirmation(
+                                                                category = cat,
+                                                                itemIds = markedSharedInCat.map { it.id },
+                                                                isShared = true
+                                                            )
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                        modifier = Modifier
+                                                            .height(32.dp)
+                                                            .testTag("unmark_all_shared_marked_section_$cat")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.RemoveDone,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("Unmark All", style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                }
                                             } else {
                                                 Spacer(Modifier.height(6.dp))
                                             }
@@ -1862,13 +2028,62 @@ fun ChecklistScreen(
         ManageCategoriesDialog(
             title = "Edit Live Board Categories",
             categories = entries,
-            fallbackMoveTarget = "Supplies",
+            fallbackMoveTarget = sharedCatNames.firstOrNull()
+                ?: uiState.defaultSharedCategories.firstOrNull()
+                ?: "General",
             currentSortOption = uiState.sharedChecklistSortOption,
             onSelectSortOption = { viewModel.setSharedChecklistSortOption(it) },
             onMoveCategory = { name, dir -> viewModel.moveSharedCategory(name, dir) },
             onAddCategory = { viewModel.addSharedCategory(it) },
             onRenameCategory = { oldName, newName -> viewModel.renameSharedCategory(oldName, newName) },
             onDeleteCategory = { name, moveTo -> viewModel.deleteSharedCategory(name, moveTo) },
+            headerContent = {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "By-Default Categories for New Boards (${uiState.defaultSharedCategories.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    showManageSharedCategories = false
+                                    showManageDefaultSharedCategories = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .testTag("manage_categories_edit_defaults_button")
+                            ) {
+                                Text("Change Defaults", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.saveActiveBoardCategoriesAsDefault() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .testTag("manage_categories_save_as_default_button")
+                            ) {
+                                Text("Save These as Default", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            },
             onDismiss = { showManageSharedCategories = false }
         )
     }
@@ -1926,28 +2141,200 @@ fun ChecklistScreen(
             onSortBoardsAtoZ = {
                 viewModel.setSharedBoardSortOption(ChecklistSortOption.ALPHABETICAL_ASC)
             },
+            defaultCategoriesCount = uiState.defaultSharedCategories.size,
+            onEditDefaultCategories = { showManageDefaultSharedCategories = true },
             onDismiss = { showManageSharedBoards = false }
+        )
+    }
+
+    renamingBoardTarget?.let { target ->
+        var boardTitleInput by remember(target.shareCode, target.title) { mutableStateOf(target.title) }
+        AlertDialog(
+            onDismissRequest = { renamingBoardTarget = null },
+            title = { Text("Rename Live Board", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Board code: ${target.shareCode}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = boardTitleInput,
+                        onValueChange = { boardTitleInput = it },
+                        label = { Text("Live Board Name") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("active_rename_board_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = boardTitleInput.trim()
+                        if (trimmed.isNotEmpty() && trimmed != target.title) {
+                            viewModel.renameSharedBoard(target.shareCode, trimmed)
+                        }
+                        renamingBoardTarget = null
+                    },
+                    enabled = boardTitleInput.trim().isNotEmpty(),
+                    modifier = Modifier.testTag("active_confirm_rename_board_button")
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingBoardTarget = null }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 
     if (showCreateBoardDialog) {
         var boardTitle by remember { mutableStateOf("") }
+        var draftCategories by remember(uiState.defaultSharedCategories) {
+            mutableStateOf(uiState.defaultSharedCategories)
+        }
+        var newStartCategory by remember { mutableStateOf("") }
+        var saveAsDefault by remember { mutableStateOf(true) }
         AlertDialog(
             onDismissRequest = { showCreateBoardDialog = false },
             title = { Text("Create Real-Time Shared Board") },
             text = {
-                OutlinedTextField(
-                    value = boardTitle,
-                    onValueChange = { boardTitle = it },
-                    label = { Text("Board Title (e.g. Morning Counter Restock)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("shared_board_title_input")
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = boardTitle,
+                        onValueChange = { boardTitle = it },
+                        label = { Text("Board Title (e.g. Sunita Set)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("shared_board_title_input")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Default Categories (${draftCategories.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        TextButton(
+                            onClick = {
+                                showCreateBoardDialog = false
+                                showManageDefaultSharedCategories = true
+                            },
+                            modifier = Modifier.testTag("create_board_edit_defaults_button")
+                        ) {
+                            Text("Edit Saved")
+                        }
+                    }
+
+                    @OptIn(ExperimentalLayoutApi::class)
+                    if (draftCategories.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            draftCategories.forEach { cat ->
+                                InputChip(
+                                    selected = false,
+                                    onClick = {
+                                        draftCategories = DefaultSharedCategoryHelper.remove(draftCategories, cat)
+                                    },
+                                    label = { Text(cat, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    trailingIcon = {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Remove $cat",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("create_board_cat_chip_$cat")
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "No starting categories — add one below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = newStartCategory,
+                            onValueChange = { newStartCategory = it },
+                            label = { Text("Add category") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("create_board_new_cat_input")
+                        )
+                        Button(
+                            onClick = {
+                                val trimmed = newStartCategory.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    draftCategories = DefaultSharedCategoryHelper.add(draftCategories, trimmed)
+                                    newStartCategory = ""
+                                }
+                            },
+                            modifier = Modifier.testTag("create_board_add_cat_button")
+                        ) {
+                            Text("Add")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { saveAsDefault = !saveAsDefault }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = saveAsDefault,
+                            onCheckedChange = { saveAsDefault = it },
+                            modifier = Modifier.testTag("create_board_save_default_checkbox")
+                        )
+                        Text(
+                            text = "Save these as default for future boards",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.createSharedChecklist(boardTitle.ifBlank { "Shop Restock Board" }) {
+                        val pendingTyped = newStartCategory.trim()
+                        val finalCategories = if (pendingTyped.isNotEmpty()) {
+                            DefaultSharedCategoryHelper.add(draftCategories, pendingTyped)
+                        } else {
+                            draftCategories
+                        }
+                        if (saveAsDefault) {
+                            viewModel.setDefaultSharedCategories(finalCategories, statusMessage = null)
+                        }
+                        viewModel.createSharedChecklist(
+                            title = boardTitle.ifBlank { "Shop Restock Board" },
+                            initialCategories = finalCategories
+                        ) {
                             showShareDialog = true
                         }
                         showCreateBoardDialog = false
@@ -1958,6 +2345,28 @@ fun ChecklistScreen(
             dismissButton = {
                 TextButton(onClick = { showCreateBoardDialog = false }) { Text("Cancel") }
             }
+        )
+    }
+
+    if (showManageDefaultSharedCategories) {
+        val activeBoardForDefaults = uiState.activeSharedBoard
+        DefaultSharedCategoriesDialog(
+            defaultCategories = uiState.defaultSharedCategories,
+            activeBoardTitle = activeBoardForDefaults?.title?.ifBlank { activeBoardForDefaults.shareCode },
+            activeBoardCategories = if (activeBoardForDefaults != null) viewModel.visibleSharedCategories() else emptyList(),
+            onAddCategory = { viewModel.addDefaultSharedCategory(it) },
+            onRenameCategory = { oldName, newName -> viewModel.renameDefaultSharedCategory(oldName, newName) },
+            onDeleteCategory = { viewModel.deleteDefaultSharedCategory(it) },
+            onMoveCategory = { name, dir -> viewModel.moveDefaultSharedCategory(name, dir) },
+            onSortAtoZ = { viewModel.sortDefaultSharedCategoriesAtoZ() },
+            onResetDefaults = { viewModel.resetDefaultSharedCategories() },
+            onCopyFromActiveBoard = if (activeBoardForDefaults != null) {
+                { viewModel.saveActiveBoardCategoriesAsDefault() }
+            } else null,
+            onApplyToActiveBoard = if (activeBoardForDefaults != null) {
+                { viewModel.applyDefaultCategoriesToActiveBoard(replaceEmptyCategories = true) }
+            } else null,
+            onDismiss = { showManageDefaultSharedCategories = false }
         )
     }
 
@@ -2009,7 +2418,12 @@ fun ChecklistScreen(
         var purchase by remember(dialogSessionKey) { mutableStateOf(editingSharedItem?.purchase ?: "") }
         var qty by remember(dialogSessionKey) { mutableStateOf(editingSharedItem?.quantity ?: "") }
         var category by remember(dialogSessionKey, board?.shareCode) {
-            mutableStateOf(editingSharedItem?.category ?: board?.categories?.firstOrNull() ?: "Supplies")
+            mutableStateOf(
+                editingSharedItem?.category
+                    ?: board?.categories?.firstOrNull()
+                    ?: uiState.defaultSharedCategories.firstOrNull()
+                    ?: "General"
+            )
         }
         var tags by remember(dialogSessionKey) { mutableStateOf(editingSharedItem?.tags ?: "") }
         var notes by remember(dialogSessionKey) { mutableStateOf(editingSharedItem?.notes ?: "") }
@@ -2423,6 +2837,9 @@ fun ChecklistScreen(
             onSetAsPublicDefault = {
                 viewModel.setBoardAsPublicDefault(currentBoard)
             },
+            onRenameBoard = { newTitle ->
+                viewModel.renameSharedBoard(currentBoard.shareCode, newTitle)
+            },
             onDismiss = { showShareDialog = false }
         )
     }
@@ -2454,7 +2871,7 @@ fun ChecklistScreen(
                     if (it.id == id) it.copy(base64 = updatedBase64) else it
                 }
             },
-            onSaveMetadata = { meta ->
+            onSaveMetadataWithMode = { meta, saveAsSingleEntry ->
                 viewModel.saveMultipleChecklistPhotos(
                     photosBase64 = draftMultiPersonalPhotos.map { it.base64 },
                     baseTitle = meta.name,
@@ -2469,7 +2886,8 @@ fun ChecklistScreen(
                     tags = meta.tags,
                     piecesLeft = meta.piecesLeft,
                     piecesLeftDate = meta.piecesLeftDate,
-                    piecesLeftHistory = meta.piecesLeftHistory
+                    piecesLeftHistory = meta.piecesLeftHistory,
+                    saveAsSingleEntry = saveAsSingleEntry
                 )
                 draftMultiPersonalPhotos = emptyList()
             },
@@ -2496,7 +2914,9 @@ fun ChecklistScreen(
             onEditTag = { oldV, newV -> viewModel.renameTag(oldV, newV) },
             onAddCategory = { viewModel.addSharedCategory(it) },
             onEditCategory = { oldCat, newCat -> viewModel.renameSharedCategory(oldCat, newCat) },
-            initialCategory = sharedCats.firstOrNull() ?: "Supplies",
+            initialCategory = sharedCats.firstOrNull()
+                ?: uiState.defaultSharedCategories.firstOrNull()
+                ?: "General",
             showQuantityField = true,
             showNameField = (board?.hideItemName == false),
             onAddMoreClick = {
@@ -2511,7 +2931,7 @@ fun ChecklistScreen(
                     if (it.id == id) it.copy(base64 = updatedBase64) else it
                 }
             },
-            onSaveMetadata = { meta ->
+            onSaveMetadataWithMode = { meta, saveAsSingleEntry ->
                 viewModel.saveMultipleSharedPhotos(
                     photosBase64 = draftMultiSharedPhotos.map { it.base64 },
                     baseTitle = meta.name,
@@ -2526,7 +2946,8 @@ fun ChecklistScreen(
                     tags = meta.tags,
                     piecesLeft = meta.piecesLeft,
                     piecesLeftDate = meta.piecesLeftDate,
-                    piecesLeftHistory = meta.piecesLeftHistory
+                    piecesLeftHistory = meta.piecesLeftHistory,
+                    saveAsSingleEntry = saveAsSingleEntry
                 )
                 draftMultiSharedPhotos = emptyList()
             },
@@ -2588,6 +3009,7 @@ fun ChecklistScreen(
             personalCategories = sortedCategories,
             photoCategories = photoCategories,
             defaultTargetBoardKey = defaultTargetKey,
+            defaultSharedCategories = uiState.defaultSharedCategories,
             isLoadingLibrary = uiState.isLoadingLibrary,
             sortOrder = uiState.librarySortOrder,
             onSortOrderChange = { viewModel.setLibrarySortOrder(it) },
@@ -2845,6 +3267,94 @@ fun ChecklistScreen(
             )
         } else {
             showBulkMoveCategoryForShared = null
+        }
+    }
+
+    unmarkCategoryConfirmTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { unmarkCategoryConfirmTarget = null },
+            title = { Text("Unmark All in ${target.category}?") },
+            text = {
+                Text("Unmark all ${target.itemIds.size} marked item(s) in \"${target.category}\" at once?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (target.isShared) {
+                            viewModel.unmarkAllInSharedCategory(target.category, target.itemIds)
+                        } else {
+                            viewModel.unmarkAllInChecklistCategory(target.category, target.itemIds)
+                        }
+                        unmarkCategoryConfirmTarget = null
+                    },
+                    modifier = Modifier.testTag("confirm_unmark_all_category_button")
+                ) {
+                    Text("Unmark All (${target.itemIds.size})")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { unmarkCategoryConfirmTarget = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+private data class UnmarkCategoryConfirmation(
+    val category: String,
+    val itemIds: List<String>,
+    val isShared: Boolean
+)
+
+@Composable
+private fun CategoryUnmarkAllStrip(
+    markedCount: Int,
+    categoryName: String,
+    testTag: String,
+    onUnmarkAll: () -> Unit
+) {
+    Spacer(Modifier.height(6.dp))
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "$markedCount marked in $categoryName",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            FilledTonalButton(
+                onClick = onUnmarkAll,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .height(34.dp)
+                    .testTag(testTag)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.RemoveDone,
+                    contentDescription = "Unmark all in $categoryName",
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "Unmark All ($markedCount)",
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

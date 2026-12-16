@@ -1,5 +1,6 @@
 package com.example.ui.home
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,19 +25,24 @@ import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.Storefront
-import androidx.compose.material.icons.rounded.TaskAlt
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,45 +57,75 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CategorySortHelper
 import com.example.data.model.HouseArea
 import com.example.data.model.HouseholdTask
+import com.example.data.model.TaskPriority
 import com.example.viewmodel.ShopKeepUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun HomeDashboardScreen(
     uiState: ShopKeepUiState,
     userDisplayName: String,
-    onOpenTasks: () -> Unit,
     onOpenChecklist: () -> Unit,
     onOpenBills: () -> Unit = {},
+    onOpenSheet: () -> Unit = {},
     onOpenPhotos: () -> Unit,
     onOpenMatrix: () -> Unit,
-    onOpenHabits: () -> Unit,
     onOpenAi: () -> Unit,
-    onToggleTask: (HouseholdTask) -> Unit,
+    onSaveNote: (id: String, title: String, body: String, isPinned: Boolean) -> Unit,
+    onToggleNotePin: (HouseholdTask) -> Unit,
+    onToggleNoteDone: (HouseholdTask) -> Unit,
+    onDeleteNote: (String) -> Unit,
     onSaveZone: (String, String, String) -> Unit,
     onDeleteZone: (String) -> Unit
 ) {
     var showZoneDialog by remember { mutableStateOf(false) }
     var editingZone by remember { mutableStateOf<HouseArea?>(null) }
 
-    val activeTasks = remember(uiState.tasks) { uiState.tasks.filter { !it.isDeleted } }
-    val pendingTasks = remember(activeTasks) {
-        activeTasks
-            .filter { !it.isCompleted }
-            .sortedWith { a, b ->
-                val cmp = CategorySortHelper.compareNaturally(a.title, b.title)
-                if (cmp != 0) cmp else b.createdAt.compareTo(a.createdAt)
-            }
+    var showNoteDialog by remember { mutableStateOf(false) }
+    var editingNote by remember { mutableStateOf<HouseholdTask?>(null) }
+    var deleteNoteConfirmTarget by remember { mutableStateOf<HouseholdTask?>(null) }
+    var notesSearchQuery by remember { mutableStateOf("") }
+
+    val activeNotes = remember(uiState.tasks) {
+        uiState.tasks
+            .filter { !it.isDeleted }
+            .sortedWith(
+                compareByDescending<HouseholdTask> {
+                    it.priorityEnum() == TaskPriority.URGENT_IMPORTANT
+                }.thenBy {
+                    it.isCompleted
+                }.thenByDescending {
+                    maxOf(it.updatedAt, it.createdAt)
+                }
+            )
     }
+
+    val visibleNotes = remember(activeNotes, notesSearchQuery) {
+        if (notesSearchQuery.isBlank()) {
+            activeNotes
+        } else {
+            val q = notesSearchQuery.trim()
+            activeNotes.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.description.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
     val sortedAreas = remember(uiState.areas) {
         uiState.areas.sortedWith { a, b ->
             val cmp = CategorySortHelper.compareNaturally(a.name, b.name)
@@ -162,10 +198,13 @@ fun HomeDashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         HeroMetricTile(
-                            label = "Pending Tasks",
-                            value = pendingTasks.size.toString(),
+                            label = "Shop Notes",
+                            value = activeNotes.size.toString(),
                             modifier = Modifier.weight(1f),
-                            onClick = onOpenTasks
+                            onClick = {
+                                editingNote = null
+                                showNoteDialog = true
+                            }
                         )
                         HeroMetricTile(
                             label = "Stock to Order",
@@ -196,6 +235,14 @@ fun HomeDashboardScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 QuickActionCard(
+                    icon = Icons.Rounded.PhotoLibrary,
+                    label = "Photos",
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.weight(1f),
+                    testTag = "quick_photos_button",
+                    onClick = onOpenPhotos
+                )
+                QuickActionCard(
                     icon = Icons.Rounded.CheckBox,
                     label = "Stock List",
                     tint = MaterialTheme.colorScheme.primary,
@@ -211,29 +258,38 @@ fun HomeDashboardScreen(
                     testTag = "quick_bills_button",
                     onClick = onOpenBills
                 )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 QuickActionCard(
-                    icon = Icons.Rounded.PhotoLibrary,
-                    label = "Photos",
+                    icon = Icons.Rounded.TableChart,
+                    label = "Sheet",
                     tint = MaterialTheme.colorScheme.tertiary,
                     modifier = Modifier.weight(1f),
-                    testTag = "quick_photos_button",
-                    onClick = onOpenPhotos
+                    testTag = "quick_sheet_button",
+                    onClick = onOpenSheet
+                )
+                QuickActionCard(
+                    icon = Icons.Rounded.NoteAdd,
+                    label = "+ New Note",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                    testTag = "quick_add_note_button",
+                    onClick = {
+                        editingNote = null
+                        showNoteDialog = true
+                    }
                 )
                 QuickActionCard(
                     icon = Icons.Rounded.GridView,
                     label = "Priority Grid",
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.weight(1f),
                     testTag = "quick_matrix_button",
                     onClick = onOpenMatrix
-                )
-                QuickActionCard(
-                    icon = Icons.Rounded.Repeat,
-                    label = "Routines",
-                    tint = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.weight(1f),
-                    testTag = "quick_habits_button",
-                    onClick = onOpenHabits
                 )
             }
         }
@@ -275,7 +331,7 @@ fun HomeDashboardScreen(
                         Icon(Icons.Rounded.Storefront, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
                         Text(
-                            text = "Add shop zones like Front Counter, Cold Fridge, or Stockroom to organize tasks & photos.",
+                            text = "Add shop zones like Front Counter, Cold Fridge, or Stockroom to organize notes & photos.",
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
@@ -343,28 +399,76 @@ fun HomeDashboardScreen(
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Up Next in Your Shop",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                TextButton(onClick = onOpenTasks) {
-                    Text("See All")
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (activeNotes.isEmpty()) "Notes" else "Notes (${activeNotes.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Quick shop reminders, supplier follow-ups, & daily notes",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            editingNote = null
+                            showNoteDialog = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("add_note_button")
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add Note")
+                    }
+                }
+
+                if (activeNotes.size > 3) {
+                    OutlinedTextField(
+                        value = notesSearchQuery,
+                        onValueChange = { notesSearchQuery = it },
+                        placeholder = { Text("Search notes...") },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        trailingIcon = {
+                            if (notesSearchQuery.isNotEmpty()) {
+                                IconButton(onClick = { notesSearchQuery = "" }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_notes_search_input")
+                    )
                 }
             }
         }
 
-        if (pendingTasks.isEmpty()) {
+        if (visibleNotes.isEmpty()) {
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (notesSearchQuery.isBlank()) {
+                                editingNote = null
+                                showNoteDialog = true
+                            }
+                        }
                 ) {
                     Column(
                         modifier = Modifier
@@ -373,15 +477,22 @@ fun HomeDashboardScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(
-                            Icons.Rounded.TaskAlt,
+                            Icons.Rounded.StickyNote2,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(36.dp)
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(34.dp)
                         )
                         Spacer(Modifier.height(8.dp))
-                        Text("All shop tasks cleared!", fontWeight = FontWeight.SemiBold)
                         Text(
-                            "Tap Tasks to log supplier orders, bills, or repairs.",
+                            text = if (notesSearchQuery.isBlank()) "No notes yet" else "No matching notes",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (notesSearchQuery.isBlank()) {
+                                "Tap Add Note to jot down orders, supplier calls, prices, or reminders."
+                            } else {
+                                "Try a different keyword or clear the search box."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -389,35 +500,105 @@ fun HomeDashboardScreen(
                 }
             }
         } else {
-            items(pendingTasks.take(5), key = { it.id }) { task ->
+            items(visibleNotes, key = { it.id }) { note ->
+                val isPinned = note.priorityEnum() == TaskPriority.URGENT_IMPORTANT
+                val noteTimestamp = maxOf(note.updatedAt, note.createdAt)
                 Card(
                     shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    modifier = Modifier.fillMaxWidth()
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isPinned) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
+                    ),
+                    border = if (isPinned) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                    } else {
+                        null
+                    },
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            editingNote = note
+                            showNoteDialog = true
+                        }
+                        .testTag("home_note_card_${note.id}")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.Top
                     ) {
                         Checkbox(
-                            checked = task.isCompleted,
-                            onCheckedChange = { onToggleTask(task) }
+                            checked = note.isCompleted,
+                            onCheckedChange = { onToggleNoteDone(note) },
+                            modifier = Modifier.testTag("home_note_check_${note.id}")
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(task.title, fontWeight = FontWeight.SemiBold)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(top = 6.dp, bottom = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
                             Text(
-                                text = "${task.category} • ${task.priorityEnum().quadrantTitle}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = note.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                textDecoration = if (note.isCompleted) TextDecoration.LineThrough else null,
+                                color = if (note.isCompleted) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (note.description.isNotBlank()) {
+                                Text(
+                                    text = note.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textDecoration = if (note.isCompleted) TextDecoration.LineThrough else null,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (noteTimestamp > 0L) {
+                                Text(
+                                    text = formatNoteDate(noteTimestamp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onToggleNotePin(note) },
+                            modifier = Modifier.testTag("home_note_pin_${note.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PushPin,
+                                contentDescription = if (isPinned) "Unpin note" else "Pin note",
+                                tint = if (isPinned) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                },
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                        if (task.category.equals("Bill", ignoreCase = true)) {
+                        IconButton(
+                            onClick = { deleteNoteConfirmTarget = note },
+                            modifier = Modifier.testTag("home_note_delete_${note.id}")
+                        ) {
                             Icon(
-                                Icons.AutoMirrored.Rounded.ReceiptLong,
-                                contentDescription = "Bill",
-                                tint = MaterialTheme.colorScheme.secondary
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = "Delete note",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -455,6 +636,121 @@ fun HomeDashboardScreen(
                 }
             }
         }
+    }
+
+    if (showNoteDialog) {
+        val sessionKey = editingNote?.id ?: "new_note"
+        var noteTitle by remember(sessionKey) { mutableStateOf(editingNote?.title ?: "") }
+        var noteBody by remember(sessionKey) { mutableStateOf(editingNote?.description ?: "") }
+        var notePinned by remember(sessionKey) {
+            mutableStateOf(editingNote?.priorityEnum() == TaskPriority.URGENT_IMPORTANT)
+        }
+        val canSave = noteTitle.trim().isNotEmpty() || noteBody.trim().isNotEmpty()
+
+        AlertDialog(
+            onDismissRequest = { showNoteDialog = false },
+            title = { Text(if (editingNote == null) "Add Note" else "Edit Note") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = noteTitle,
+                        onValueChange = { noteTitle = it },
+                        label = { Text("Title (optional)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("note_title_input")
+                    )
+                    OutlinedTextField(
+                        value = noteBody,
+                        onValueChange = { noteBody = it },
+                        label = { Text("Note details") },
+                        minLines = 4,
+                        maxLines = 8,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("note_body_input")
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { notePinned = !notePinned }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = notePinned,
+                            onCheckedChange = { notePinned = it },
+                            modifier = Modifier.testTag("note_pinned_checkbox")
+                        )
+                        Text(
+                            text = "Pin note to top",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (canSave) {
+                            onSaveNote(
+                                editingNote?.id ?: "",
+                                noteTitle,
+                                noteBody,
+                                notePinned
+                            )
+                            showNoteDialog = false
+                            editingNote = null
+                        }
+                    },
+                    enabled = canSave,
+                    modifier = Modifier.testTag("save_note_button")
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (editingNote != null) {
+                        TextButton(
+                            onClick = {
+                                deleteNoteConfirmTarget = editingNote
+                                showNoteDialog = false
+                            }
+                        ) {
+                            Text("Delete", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    TextButton(onClick = { showNoteDialog = false }) { Text("Cancel") }
+                }
+            }
+        )
+    }
+
+    deleteNoteConfirmTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteNoteConfirmTarget = null },
+            title = { Text("Delete Note?") },
+            text = { Text("Delete \"${target.title}\"? This cannot be undone.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteNote(target.id)
+                        deleteNoteConfirmTarget = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_note_button")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteNoteConfirmTarget = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showZoneDialog) {
@@ -497,6 +793,12 @@ fun HomeDashboardScreen(
             }
         )
     }
+}
+
+private fun formatNoteDate(millis: Long): String {
+    return runCatching {
+        SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date(millis))
+    }.getOrDefault("")
 }
 
 @Composable

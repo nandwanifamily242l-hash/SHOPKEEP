@@ -3,19 +3,24 @@ package com.example.data.preferences
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.CategorySortHelper
 import com.example.data.model.ChecklistItemSortOption
 import com.example.data.model.ChecklistSortOption
+import com.example.data.model.DEFAULT_SHARED_BOARD_CATEGORIES
+import com.example.data.model.DefaultSharedCategoryHelper
 import com.example.ui.components.LibrarySortOrder
 import com.example.ui.components.PhotoPickerSortOrder
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 import java.io.IOException
 
 private val Context.sortPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -36,7 +41,10 @@ data class SortPreferences(
     val customPhotoCategories: List<String> = emptyList(),
     val hiddenPhotoCategories: List<String> = emptyList(),
     val sharedBoardSortOption: ChecklistSortOption = ChecklistSortOption.ALPHABETICAL_ASC,
-    val billArticleSortOption: ChecklistItemSortOption = ChecklistItemSortOption.NAME_ASC
+    val billArticleSortOption: ChecklistItemSortOption = ChecklistItemSortOption.NAME_ASC,
+    val inventoryLowStockThreshold: Int = 3,
+    val defaultSharedCategories: List<String> = DEFAULT_SHARED_BOARD_CATEGORIES,
+    val hasCustomDefaultSharedCategories: Boolean = false
 )
 
 class SortPreferencesStore(context: Context) {
@@ -66,11 +74,23 @@ class SortPreferencesStore(context: Context) {
             prefs[KEY_HIDDEN_PHOTO_CATEGORIES] = cleanOptions(updated.hiddenPhotoCategories).toSet()
             prefs[KEY_SHARED_BOARD_SORT] = updated.sharedBoardSortOption.name
             prefs[KEY_BILL_ARTICLE_SORT] = updated.billArticleSortOption.name
+            prefs[KEY_INVENTORY_LOW_STOCK_THRESHOLD] = updated.inventoryLowStockThreshold.coerceIn(1, 500)
+            val normalizedDefaults = DefaultSharedCategoryHelper.normalize(updated.defaultSharedCategories)
+            prefs[KEY_HAS_CUSTOM_DEFAULT_SHARED_CATEGORIES] = updated.hasCustomDefaultSharedCategories
+            prefs[KEY_DEFAULT_SHARED_CATEGORIES_JSON] = encodeOrderedList(
+                if (updated.hasCustomDefaultSharedCategories) normalizedDefaults else DEFAULT_SHARED_BOARD_CATEGORIES
+            )
         }
     }
 
-    private fun readFromPreferences(prefs: Preferences): SortPreferences =
-        SortPreferences(
+    private fun readFromPreferences(prefs: Preferences): SortPreferences {
+        val hasCustomDefaults = prefs[KEY_HAS_CUSTOM_DEFAULT_SHARED_CATEGORIES] ?: false
+        val parsedDefaults = if (hasCustomDefaults) {
+            decodeOrderedList(prefs[KEY_DEFAULT_SHARED_CATEGORIES_JSON])
+        } else {
+            DEFAULT_SHARED_BOARD_CATEGORIES
+        }
+        return SortPreferences(
             checklistSortOption = parseEnum(
                 prefs[KEY_CHECKLIST_CATEGORY_SORT],
                 ChecklistSortOption.ALPHABETICAL_ASC
@@ -114,8 +134,31 @@ class SortPreferencesStore(context: Context) {
             billArticleSortOption = parseEnum(
                 prefs[KEY_BILL_ARTICLE_SORT],
                 ChecklistItemSortOption.NAME_ASC
-            )
+            ),
+            inventoryLowStockThreshold = (prefs[KEY_INVENTORY_LOW_STOCK_THRESHOLD] ?: 3).coerceIn(1, 500),
+            defaultSharedCategories = parsedDefaults,
+            hasCustomDefaultSharedCategories = hasCustomDefaults
         )
+    }
+
+    private fun encodeOrderedList(list: List<String>): String {
+        val arr = JSONArray()
+        DefaultSharedCategoryHelper.normalize(list).forEach { arr.put(it) }
+        return arr.toString()
+    }
+
+    private fun decodeOrderedList(rawJson: String?): List<String> {
+        if (rawJson.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(rawJson)
+            val result = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val value = arr.optString(i).trim()
+                if (value.isNotEmpty()) result.add(value)
+            }
+            DefaultSharedCategoryHelper.normalize(result)
+        }.getOrElse { emptyList() }
+    }
 
     private fun cleanOptions(raw: List<String>): List<String> =
         raw.map { it.trim() }
@@ -143,5 +186,8 @@ class SortPreferencesStore(context: Context) {
         val KEY_HIDDEN_PHOTO_CATEGORIES = stringSetPreferencesKey("hidden_photo_categories")
         val KEY_SHARED_BOARD_SORT = stringPreferencesKey("shared_board_sort")
         val KEY_BILL_ARTICLE_SORT = stringPreferencesKey("bill_article_sort")
+        val KEY_INVENTORY_LOW_STOCK_THRESHOLD = intPreferencesKey("inventory_low_stock_threshold")
+        val KEY_DEFAULT_SHARED_CATEGORIES_JSON = stringPreferencesKey("default_shared_categories_json")
+        val KEY_HAS_CUSTOM_DEFAULT_SHARED_CATEGORIES = booleanPreferencesKey("has_custom_default_shared_categories")
     }
 }

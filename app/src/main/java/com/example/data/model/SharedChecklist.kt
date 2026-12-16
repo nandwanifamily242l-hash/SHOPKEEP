@@ -27,6 +27,73 @@ data class SharedChecklist(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+val DEFAULT_SHARED_BOARD_CATEGORIES = listOf("Beverages", "Dairy & Cold", "Snacks", "Supplies")
+
+object DefaultSharedCategoryHelper {
+    fun normalize(raw: List<String>): List<String> =
+        raw.map { it.trim().take(100) }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+
+    fun add(current: List<String>, name: String): List<String> {
+        val clean = name.trim().take(100)
+        if (clean.isEmpty()) return normalize(current)
+        return normalize(current + clean)
+    }
+
+    fun rename(current: List<String>, oldName: String, newName: String): List<String> {
+        val oldClean = oldName.trim()
+        val newClean = newName.trim().take(100)
+        if (oldClean.isEmpty() || newClean.isEmpty()) return normalize(current)
+        val replaced = current.map { entry ->
+            if (entry.trim().equals(oldClean, ignoreCase = true)) newClean else entry
+        }
+        return normalize(
+            if (replaced.none { it.trim().equals(newClean, ignoreCase = true) }) {
+                replaced + newClean
+            } else {
+                replaced
+            }
+        )
+    }
+
+    fun remove(current: List<String>, name: String): List<String> {
+        val clean = name.trim()
+        if (clean.isEmpty()) return normalize(current)
+        return normalize(current.filterNot { it.trim().equals(clean, ignoreCase = true) })
+    }
+
+    fun move(current: List<String>, name: String, direction: Int): List<String> {
+        val list = normalize(current).toMutableList()
+        val idx = list.indexOfFirst { it.equals(name.trim(), ignoreCase = true) }
+        if (idx == -1) return list
+        val target = (idx + direction).coerceIn(0, list.lastIndex)
+        if (target == idx) return list
+        val moved = list.removeAt(idx)
+        list.add(target, moved)
+        return list
+    }
+
+    fun applyDefaultsToBoardCategories(
+        currentBoardCategories: List<String>,
+        categoriesWithItemsLower: Set<String>,
+        newDefaults: List<String>,
+        replaceEmptyCategories: Boolean = true
+    ): List<String> {
+        val cleanDefaults = normalize(newDefaults)
+        val keptBoardCats = normalize(currentBoardCategories).filter { cat ->
+            !replaceEmptyCategories || cat.lowercase() in categoriesWithItemsLower
+        }
+        return normalize(
+            if (replaceEmptyCategories) {
+                cleanDefaults + keptBoardCats
+            } else {
+                keptBoardCats + cleanDefaults
+            }
+        )
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class SharedChecklistItem(

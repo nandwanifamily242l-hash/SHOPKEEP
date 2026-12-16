@@ -35,8 +35,7 @@ import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.TaskAlt
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -84,11 +83,10 @@ import com.example.ui.auth.signOutUser
 import com.example.ui.bills.BillsScreen
 import com.example.ui.checklist.ChecklistScreen
 import com.example.ui.components.ShareUtils
-import com.example.ui.habits.HabitsScreen
 import com.example.ui.home.HomeDashboardScreen
 import com.example.ui.photos.PhotosScreen
+import com.example.ui.sheet.SheetScreen
 import com.example.ui.tasks.EisenhowerMatrixScreen
-import com.example.ui.tasks.TasksScreen
 import com.example.ui.theme.ShopKeepTheme
 import com.example.util.configureAppCheck
 import com.example.viewmodel.TaskViewModel
@@ -98,11 +96,10 @@ import kotlinx.coroutines.launch
 
 enum class ShopDestination(val title: String) {
     HOME("Shop"),
+    PHOTOS("Photos"),
     CHECKLIST("Checklist"),
     BILLS("Bills"),
-    TASKS("Tasks"),
-    PHOTOS("Photos"),
-    ROUTINES("Routines"),
+    SHEET("Sheet"),
     MATRIX("Priority Grid")
 }
 
@@ -293,29 +290,8 @@ fun ShopKeepAppRoot(
         onDispose { auth.removeAuthStateListener(listener) }
     }
 
-    val viewModel: TaskViewModel = viewModel(
-        factory = TaskViewModel.Factory(repository, context)
-    )
-
-    LaunchedEffect(incomingShareCode) {
-        if (!incomingShareCode.isNullOrBlank()) {
-            viewModel.setPendingDeepLinkCode(incomingShareCode)
-            onConsumedDeepLink()
-        }
-    }
-
-    LaunchedEffect(incomingBillShareCode) {
-        if (!incomingBillShareCode.isNullOrBlank()) {
-            viewModel.setPendingDeepLinkBillCode(incomingBillShareCode)
-            onConsumedBillDeepLink()
-        }
-    }
-
     val activeUser = currentUser
     if (activeUser == null) {
-        LaunchedEffect(Unit) {
-            viewModel.stopSync()
-        }
         AuthScreen(
             onSignedIn = {
                 currentUser = auth.currentUser
@@ -323,9 +299,25 @@ fun ShopKeepAppRoot(
         )
     } else {
         key(activeUser.uid) {
+            val userViewModel: TaskViewModel = viewModel(
+                key = activeUser.uid,
+                factory = TaskViewModel.Factory(repository, context)
+            )
+            LaunchedEffect(activeUser.uid, incomingShareCode) {
+                if (!incomingShareCode.isNullOrBlank()) {
+                    userViewModel.setPendingDeepLinkCode(incomingShareCode)
+                    onConsumedDeepLink()
+                }
+            }
+            LaunchedEffect(activeUser.uid, incomingBillShareCode) {
+                if (!incomingBillShareCode.isNullOrBlank()) {
+                    userViewModel.setPendingDeepLinkBillCode(incomingBillShareCode)
+                    onConsumedBillDeepLink()
+                }
+            }
             AuthenticatedShopKeepContent(
                 user = activeUser,
-                viewModel = viewModel,
+                viewModel = userViewModel,
                 onSignedOut = {
                     currentUser = null
                 }
@@ -447,11 +439,10 @@ private fun AuthenticatedShopKeepContent(
 
     val bottomTabs = listOf(
         Triple(ShopDestination.HOME, "Shop", Icons.Rounded.Home),
+        Triple(ShopDestination.PHOTOS, "Photos", Icons.Rounded.PhotoLibrary),
         Triple(ShopDestination.CHECKLIST, "Checklist", Icons.Rounded.CheckBox),
         Triple(ShopDestination.BILLS, "Bills", Icons.AutoMirrored.Rounded.ReceiptLong),
-        Triple(ShopDestination.TASKS, "Tasks", Icons.Rounded.TaskAlt),
-        Triple(ShopDestination.PHOTOS, "Photos", Icons.Rounded.PhotoLibrary),
-        Triple(ShopDestination.ROUTINES, "Routines", Icons.Rounded.Repeat)
+        Triple(ShopDestination.SHEET, "Sheet", Icons.Rounded.TableChart)
     )
 
     Scaffold(
@@ -519,7 +510,7 @@ private fun AuthenticatedShopKeepContent(
                         label = {
                             Text(
                                 text = label,
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -540,14 +531,16 @@ private fun AuthenticatedShopKeepContent(
                 ShopDestination.HOME -> HomeDashboardScreen(
                     uiState = uiState,
                     userDisplayName = user.displayName ?: "Shop Owner",
-                    onOpenTasks = { currentDestination = ShopDestination.TASKS },
                     onOpenChecklist = { currentDestination = ShopDestination.CHECKLIST },
                     onOpenBills = { currentDestination = ShopDestination.BILLS },
+                    onOpenSheet = { currentDestination = ShopDestination.SHEET },
                     onOpenPhotos = { currentDestination = ShopDestination.PHOTOS },
                     onOpenMatrix = { currentDestination = ShopDestination.MATRIX },
-                    onOpenHabits = { currentDestination = ShopDestination.ROUTINES },
                     onOpenAi = { showAiDialog = true },
-                    onToggleTask = { viewModel.toggleTaskCompletion(it) },
+                    onSaveNote = { id, title, body, isPinned -> viewModel.saveNote(id, title, body, isPinned) },
+                    onToggleNotePin = { viewModel.toggleNotePin(it) },
+                    onToggleNoteDone = { viewModel.toggleTaskCompletion(it) },
+                    onDeleteNote = { viewModel.deleteTask(it, permanent = true) },
                     onSaveZone = { id, name, desc -> viewModel.saveArea(id, name, desc) },
                     onDeleteZone = { viewModel.deleteArea(it) }
                 )
@@ -559,15 +552,11 @@ private fun AuthenticatedShopKeepContent(
                     uiState = uiState,
                     viewModel = viewModel
                 )
-                ShopDestination.TASKS -> TasksScreen(
+                ShopDestination.SHEET -> SheetScreen(
                     uiState = uiState,
                     viewModel = viewModel
                 )
                 ShopDestination.PHOTOS -> PhotosScreen(
-                    uiState = uiState,
-                    viewModel = viewModel
-                )
-                ShopDestination.ROUTINES -> HabitsScreen(
                     uiState = uiState,
                     viewModel = viewModel
                 )
@@ -580,10 +569,10 @@ private fun AuthenticatedShopKeepContent(
     }
 
     if (showAiDialog) {
-        val pendingTasks = uiState.tasks.count { !it.isDeleted && !it.isCompleted }
+        val notesCount = uiState.tasks.count { !it.isDeleted && !it.isCompleted }
         val pendingStock = uiState.checklistItems.count { !it.isDeleted && !it.isChecked }
         ShopAiAssistantDialog(
-            contextSummary = "$pendingTasks pending shop tasks, $pendingStock pending checklist items, ${uiState.areas.size} shop zones.",
+            contextSummary = "$notesCount active shop notes, $pendingStock pending checklist items, ${uiState.areas.size} shop zones.",
             onDismiss = { showAiDialog = false },
             onAddChecklistSuggestions = { lines ->
                 lines.forEach { item ->

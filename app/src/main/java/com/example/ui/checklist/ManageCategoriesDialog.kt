@@ -62,6 +62,7 @@ fun ManageCategoriesDialog(
     onAddCategory: (String) -> Unit,
     onRenameCategory: (oldName: String, newName: String) -> Unit,
     onDeleteCategory: (name: String, moveItemsTo: String?) -> Unit,
+    headerContent: (@Composable () -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var newCategoryName by remember { mutableStateOf("") }
@@ -78,6 +79,7 @@ fun ManageCategoriesDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                headerContent?.invoke()
                 if (currentSortOption != null && onSelectSortOption != null) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {

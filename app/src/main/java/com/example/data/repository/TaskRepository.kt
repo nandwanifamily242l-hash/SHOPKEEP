@@ -9,6 +9,9 @@ import com.example.data.model.BillCategory
 import com.example.data.model.CategorySortHelper
 import com.example.data.model.ChecklistCategory
 import com.example.data.model.ChecklistItem
+import com.example.data.model.DEFAULT_SHARED_BOARD_CATEGORIES
+import com.example.data.model.DefaultSharedCategoryHelper
+import com.example.data.model.GalleryUploadRecord
 import com.example.data.model.HouseArea
 import com.example.data.model.HouseholdHabit
 import com.example.data.model.HouseholdTask
@@ -22,6 +25,7 @@ import com.example.data.model.isValidEmailAddress
 import com.example.data.model.normalizeEmailAddress
 import com.example.data.model.piecesLeftHistoryToMaps
 import com.example.data.model.resolvePiecesLeftHistory
+import com.example.ui.components.ImageUtils
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
@@ -158,6 +162,7 @@ class TaskRepository(
     private fun areasCol(uid: String = requireUid()) = userDoc(uid).collection("areas")
     private fun habitsCol(uid: String = requireUid()) = userDoc(uid).collection("habits")
     private fun photosCol(uid: String = requireUid()) = userDoc(uid).collection("photos")
+    private fun galleryUploadsCol(uid: String = requireUid()) = userDoc(uid).collection("gallery_uploads")
     private fun checklistItemsCol(uid: String = requireUid()) = userDoc(uid).collection("checklist_items")
     private fun checklistCatsCol(uid: String = requireUid()) = userDoc(uid).collection("checklist_categories")
     private fun billsCol(uid: String = requireUid()) = userDoc(uid).collection("bills")
@@ -416,9 +421,19 @@ class TaskRepository(
         }
 
         var watermark = getWatermark(uid, "photos_watermark")
+        val nowCutoff = System.currentTimeMillis() + 60_000L
+        if (watermark > nowCutoff) {
+            watermark = currentMap.values
+                .mapNotNull { it.updatedAt.takeIf { ts -> ts in 1L..nowCutoff } }
+                .maxOrNull()
+                ?: System.currentTimeMillis()
+            setWatermark(uid, "photos_watermark", watermark)
+        }
         if (watermark <= 0L) {
             if (currentMap.isNotEmpty()) {
-                watermark = currentMap.values.maxOf { maxOf(it.updatedAt, it.createdAt) }.coerceAtLeast(1L)
+                watermark = currentMap.values.maxOf {
+                    if (it.updatedAt in 1L..nowCutoff) it.updatedAt else minOf(it.createdAt, nowCutoff)
+                }.coerceAtLeast(1L)
                 setWatermark(uid, "photos_watermark", watermark)
             } else {
                 val initialSnap = runCatching {
@@ -435,8 +450,9 @@ class TaskRepository(
                         currentMap[doc.id] = item
                     }
                 }
-                watermark = (currentMap.values.maxOfOrNull { maxOf(it.updatedAt, it.createdAt) }
-                    ?: System.currentTimeMillis()).coerceAtLeast(1L)
+                watermark = (currentMap.values.maxOfOrNull {
+                    if (it.updatedAt in 1L..nowCutoff) it.updatedAt else minOf(it.createdAt, nowCutoff)
+                } ?: System.currentTimeMillis()).coerceAtLeast(1L)
                 setWatermark(uid, "photos_watermark", watermark)
             }
         }
@@ -507,6 +523,159 @@ class TaskRepository(
         }.getOrDefault(emptyList())
     }
 
+    suspend fun getAllPhotosForSyncLookup(): List<AreaPhoto> {
+        val uid = auth.currentUser?.uid ?: return emptyList()
+        val cached = getCachedAreaPhotosSnapshot()
+        if (cached.isNotEmpty()) return cached
+        return runCatching {
+            val snap = photosCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .get(Source.DEFAULT)
+                .await()
+            val nowCutoff = System.currentTimeMillis() + 60_000L
+            val list = snap.documents.mapNotNull { doc -> doc.toObjectSafe<AreaPhoto>()?.copy(id = doc.id) }
+            val maxTs = list.maxOfOrNull {
+                if (it.updatedAt in 1L..nowCutoff) it.updatedAt else minOf(it.createdAt, nowCutoff)
+            } ?: System.currentTimeMillis()
+            if (list.isNotEmpty()) {
+                setWatermark(uid, "photos_watermark", maxTs.coerceAtLeast(1L))
+                localPhotosRefreshTrigger.tryEmit(Unit)
+            }
+            list
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun getGalleryUploadRecordsSnapshot(): List<GalleryUploadRecord> {
+        val uid = auth.currentUser?.uid ?: return emptyList()
+        val nowCutoff = System.currentTimeMillis() + 60_000L
+        var watermark = getWatermark(uid, "gallery_uploads_watermark")
+        if (watermark > nowCutoff) watermark = 0L
+        val cached = if (appContext != null) {
+            runCatching {
+                galleryUploadsCol(uid).get(Source.CACHE).await()
+            }.getOrNull()
+        } else null
+        return runCatching {
+            if (watermark > 0L && cached != null && !cached.isEmpty) {
+                val delta = runCatching {
+                    galleryUploadsCol(uid)
+                        .whereGreaterThan("updatedAt", watermark)
+                        .get(Source.DEFAULT)
+                        .await()
+                }.getOrNull()
+                if (delta != null && !delta.isEmpty) {
+                    val maxTs = delta.documents.mapNotNull { doc ->
+                        doc.toObjectSafe<GalleryUploadRecord>()?.let { rec ->
+                            if (rec.updatedAt in 1L..nowCutoff) rec.updatedAt else minOf(rec.uploadedAt, nowCutoff)
+                        }
+                    }.maxOrNull() ?: watermark
+                    setWatermark(uid, "gallery_uploads_watermark", maxOf(watermark, maxTs).coerceAtLeast(1L))
+                }
+                galleryUploadsCol(uid)
+                    .get(Source.CACHE)
+                    .await()
+                    .documents
+                    .mapNotNull { doc -> doc.toObjectSafe<GalleryUploadRecord>()?.copy(id = doc.id) }
+            } else {
+                val snap = galleryUploadsCol(uid).get(Source.DEFAULT).await()
+                val list = snap.documents.mapNotNull { doc ->
+                    doc.toObjectSafe<GalleryUploadRecord>()?.copy(id = doc.id)
+                }
+                val maxTs = list.maxOfOrNull { rec ->
+                    if (rec.updatedAt in 1L..nowCutoff) rec.updatedAt else minOf(rec.uploadedAt, nowCutoff)
+                } ?: System.currentTimeMillis()
+                setWatermark(uid, "gallery_uploads_watermark", maxTs.coerceAtLeast(1L))
+                list
+            }
+        }.getOrElse {
+            cached?.documents?.mapNotNull { doc ->
+                doc.toObjectSafe<GalleryUploadRecord>()?.copy(id = doc.id)
+            } ?: emptyList()
+        }
+    }
+
+    private fun resolveGalleryRecordDocId(uid: String, record: GalleryUploadRecord): String =
+        when {
+            record.id.isNotBlank() -> record.id
+            record.fileHash.isNotBlank() -> "gfile_${record.fileHash.take(40)}"
+            record.imageHash.isNotBlank() -> "gimg_${record.imageHash.take(40)}"
+            record.sourceUri.isNotBlank() -> "guri_${UUID.nameUUIDFromBytes("${uid}_${record.sourceUri}".toByteArray())}"
+            record.photoId.isNotBlank() -> "gphoto_${record.photoId.take(64)}"
+            else -> "grec_${UUID.randomUUID()}"
+        }
+
+    private fun galleryRecordPayload(uid: String, record: GalleryUploadRecord, now: Long): Map<String, Any> {
+        val uploadedTs = if (record.uploadedAt > 0L) record.uploadedAt else now
+        val updatedTs = maxOf(now, record.updatedAt + 1L)
+        return mapOf(
+            "photoId" to record.photoId.trim(),
+            "sourceUri" to record.sourceUri.trim().take(1000),
+            "sourceName" to record.sourceName.trim().take(300),
+            "albumName" to record.albumName.trim().take(200),
+            "treeUri" to record.treeUri.trim().take(1000),
+            "fileHash" to record.fileHash.trim().take(128),
+            "imageHash" to record.imageHash.trim().take(128),
+            "sizeBytes" to record.sizeBytes,
+            "lastModified" to record.lastModified,
+            "uploadedAt" to uploadedTs,
+            "updatedAt" to updatedTs,
+            "userId" to uid
+        )
+    }
+
+    suspend fun upsertGalleryUploadRecord(record: GalleryUploadRecord): Result<String> {
+        return try {
+            val uid = requireUid()
+            val id = resolveGalleryRecordDocId(uid, record)
+            val now = System.currentTimeMillis()
+            val payload = galleryRecordPayload(uid, record, now)
+            galleryUploadsCol(uid).document(id).set(payload).await()
+            val prevWm = getWatermark(uid, "gallery_uploads_watermark")
+            if (prevWm <= 0L) {
+                setWatermark(uid, "gallery_uploads_watermark", now.coerceAtLeast(1L))
+            }
+            Result.success(id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun upsertGalleryUploadRecordsBatch(records: List<GalleryUploadRecord>): Result<Int> {
+        return try {
+            val uid = requireUid()
+            if (records.isEmpty()) return Result.success(0)
+            val now = System.currentTimeMillis()
+            var count = 0
+            val uniqueById = LinkedHashMap<String, GalleryUploadRecord>()
+            records.forEach { rec ->
+                val id = resolveGalleryRecordDocId(uid, rec)
+                uniqueById[id] = rec
+            }
+            uniqueById.entries.chunked(300).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { (id, rec) ->
+                    batch.set(
+                        galleryUploadsCol(uid).document(id),
+                        galleryRecordPayload(uid, rec, now)
+                    )
+                    count++
+                }
+                batch.commit().await()
+            }
+            val prevWm = getWatermark(uid, "gallery_uploads_watermark")
+            if (prevWm <= 0L) {
+                setWatermark(uid, "gallery_uploads_watermark", now.coerceAtLeast(1L))
+            }
+            Result.success(count)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
     suspend fun refreshPhotosFromCloud(): Result<Int> = runCatching {
         val uid = requireUid()
         val watermark = getWatermark(uid, "photos_watermark")
@@ -543,10 +712,17 @@ class TaskRepository(
             val uid = requireUid()
             val id = photo.id.ifBlank { UUID.randomUUID().toString() }
             val now = System.currentTimeMillis()
+            val safeUpdatedAt = maxOf(now, photo.updatedAt + 1L)
             val safeCreatedAt = if (photo.id.isBlank() || photo.createdAt <= 0L) now else photo.createdAt
             val allImgs = photo.allImagesBase64()
             val primaryImg = allImgs.firstOrNull().orEmpty()
             val extraImgs = allImgs.drop(1)
+            val resolvedSourceUri = photo.sourceUri.trim().ifBlank {
+                photo.imageUri.trim().takeIf { it.startsWith("content://") }.orEmpty()
+            }
+            val resolvedImageHash = photo.sourceImageHash.trim().ifBlank {
+                if (primaryImg.isNotBlank()) ImageUtils.sha256Hex(primaryImg) else ""
+            }
             val payload = mapOf(
                 "title" to photo.title.trim().ifBlank { "Shop Photo" }.take(200),
                 "sharedName" to photo.sharedName.trim().take(200),
@@ -565,12 +741,19 @@ class TaskRepository(
                 "imageBase64" to primaryImg,
                 "extraImagesBase64" to extraImgs,
                 "mediaType" to photo.mediaType,
+                "sourceUri" to resolvedSourceUri.take(1000),
+                "sourceName" to photo.sourceName.trim().take(300),
+                "sourceFileHash" to photo.sourceFileHash.trim().take(128),
+                "sourceImageHash" to resolvedImageHash.take(128),
+                "sourceSizeBytes" to photo.sourceSizeBytes,
+                "sourceLastModified" to photo.sourceLastModified,
                 "createdAt" to safeCreatedAt,
-                "updatedAt" to now,
+                "updatedAt" to safeUpdatedAt,
                 "userId" to uid
             )
             try {
                 photosCol(uid).document(id).set(payload).await()
+                localPhotosRefreshTrigger.tryEmit(Unit)
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
                 FirestoreError.logFirestoreError(t, OperationType.WRITE, "users/$uid/photos/$id")
@@ -598,6 +781,12 @@ class TaskRepository(
                     val allImgs = photo.allImagesBase64()
                     val primaryImg = allImgs.firstOrNull().orEmpty()
                     val extraImgs = allImgs.drop(1)
+                    val resolvedSourceUri = photo.sourceUri.trim().ifBlank {
+                        photo.imageUri.trim().takeIf { it.startsWith("content://") }.orEmpty()
+                    }
+                    val resolvedImageHash = photo.sourceImageHash.trim().ifBlank {
+                        if (primaryImg.isNotBlank()) ImageUtils.sha256Hex(primaryImg) else ""
+                    }
                     val payload = mapOf(
                         "title" to photo.title.trim().ifBlank { "Shop Photo" }.take(200),
                         "sharedName" to photo.sharedName.trim().take(200),
@@ -616,6 +805,12 @@ class TaskRepository(
                         "imageBase64" to primaryImg,
                         "extraImagesBase64" to extraImgs,
                         "mediaType" to photo.mediaType,
+                        "sourceUri" to resolvedSourceUri.take(1000),
+                        "sourceName" to photo.sourceName.trim().take(300),
+                        "sourceFileHash" to photo.sourceFileHash.trim().take(128),
+                        "sourceImageHash" to resolvedImageHash.take(128),
+                        "sourceSizeBytes" to photo.sourceSizeBytes,
+                        "sourceLastModified" to photo.sourceLastModified,
                         "createdAt" to ts,
                         "updatedAt" to ts,
                         "userId" to uid
@@ -631,6 +826,7 @@ class TaskRepository(
                     throw t
                 }
             }
+            localPhotosRefreshTrigger.tryEmit(Unit)
             Result.success(savedCount)
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
@@ -641,7 +837,13 @@ class TaskRepository(
 
     suspend fun deletePhoto(photoId: String): Result<Unit> = runCatching {
         val uid = requireUid()
-        photosCol(uid).document(photoId).delete().await()
+        try {
+            photosCol(uid).document(photoId).delete().await()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FirestoreError.logFirestoreError(t, OperationType.DELETE, "users/$uid/photos/$photoId")
+            throw t
+        }
         localPhotosRefreshTrigger.tryEmit(Unit)
     }
 
@@ -655,12 +857,35 @@ class TaskRepository(
             doc.getString("category")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
         }
         val now = System.currentTimeMillis()
-        matching.chunked(350).forEach { chunk ->
-            val batch = firestore.batch()
-            chunk.forEach { doc ->
-                batch.update(doc.reference, mapOf("category" to trimmedNew, "updatedAt" to now))
+        try {
+            matching.chunked(350).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { doc ->
+                    val safeTitle = doc.getString("title")?.trim()?.takeIf { it.isNotEmpty() }?.take(200)
+                    val created = doc.getLong("createdAt")
+                    val docUid = doc.getString("userId")
+                    if (safeTitle == null || (doc.getString("title")?.length ?: 0) > 200 || created == null || docUid != uid) {
+                        batch.set(
+                            doc.reference,
+                            mapOf(
+                                "title" to (safeTitle ?: "Shop Photo"),
+                                "category" to trimmedNew,
+                                "createdAt" to (created ?: now),
+                                "updatedAt" to now,
+                                "userId" to uid
+                            ),
+                            SetOptions.merge()
+                        )
+                    } else {
+                        batch.update(doc.reference, mapOf("category" to trimmedNew, "updatedAt" to now))
+                    }
+                }
+                batch.commit().await()
             }
-            batch.commit().await()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FirestoreError.logFirestoreError(t, OperationType.UPDATE, "users/$uid/photos")
+            throw t
         }
         localPhotosRefreshTrigger.tryEmit(Unit)
     }
@@ -673,12 +898,18 @@ class TaskRepository(
         val matching = allPhotos.documents.filter { doc ->
             doc.getString("category")?.trim()?.equals(trimmed, ignoreCase = true) == true
         }
-        matching.chunked(350).forEach { chunk ->
-            val batch = firestore.batch()
-            chunk.forEach { doc ->
-                batch.delete(doc.reference)
+        try {
+            matching.chunked(350).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { doc ->
+                    batch.delete(doc.reference)
+                }
+                batch.commit().await()
             }
-            batch.commit().await()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FirestoreError.logFirestoreError(t, OperationType.DELETE, "users/$uid/photos")
+            throw t
         }
         localPhotosRefreshTrigger.tryEmit(Unit)
         matching.size
@@ -837,6 +1068,7 @@ class TaskRepository(
         val uid = requireUid()
         val id = item.id.ifBlank { UUID.randomUUID().toString() }
         val now = System.currentTimeMillis()
+        val safeUpdatedAt = maxOf(now, item.updatedAt + 1L)
         val allImgs = item.allImagesBase64()
         val primaryImg = allImgs.firstOrNull().orEmpty()
         val extraImgs = allImgs.drop(1)
@@ -860,11 +1092,12 @@ class TaskRepository(
             "imageBase64" to primaryImg,
             "extraImagesBase64" to extraImgs,
             "orderIndex" to item.orderIndex,
-            "createdAt" to if (item.id.isBlank()) now else item.createdAt,
-            "updatedAt" to now,
+            "createdAt" to if (item.id.isBlank() || item.createdAt <= 0L) now else item.createdAt,
+            "updatedAt" to safeUpdatedAt,
             "userId" to uid
         )
         checklistItemsCol(uid).document(id).set(payload).await()
+        localChecklistRefreshTrigger.tryEmit(Unit)
         id
     }
 
@@ -1019,12 +1252,39 @@ class TaskRepository(
         }
 
         val now = System.currentTimeMillis()
-        matchingItems.chunked(350).forEach { chunk ->
-            val batch = firestore.batch()
-            chunk.forEach { doc ->
-                batch.update(doc.reference, mapOf("category" to trimmedNew, "updatedAt" to now))
+        try {
+            matchingItems.chunked(350).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { doc ->
+                    val rawTitle = doc.getString("title")?.trim().orEmpty()
+                    val created = doc.getLong("createdAt")
+                    val docUid = doc.getString("userId")
+                    val isChecked = doc.getBoolean("isChecked")
+                    val isDeleted = doc.getBoolean("isDeleted")
+                    if (rawTitle.isEmpty() || rawTitle.length > 200 || created == null || docUid != uid || isChecked == null || isDeleted == null) {
+                        batch.set(
+                            doc.reference,
+                            mapOf(
+                                "title" to rawTitle.ifBlank { "Stock Item" }.take(200),
+                                "category" to trimmedNew,
+                                "isChecked" to (isChecked ?: false),
+                                "isDeleted" to (isDeleted ?: false),
+                                "createdAt" to (created ?: now),
+                                "updatedAt" to now,
+                                "userId" to uid
+                            ),
+                            SetOptions.merge()
+                        )
+                    } else {
+                        batch.update(doc.reference, mapOf("category" to trimmedNew, "updatedAt" to now))
+                    }
+                }
+                batch.commit().await()
             }
-            batch.commit().await()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FirestoreError.logFirestoreError(t, OperationType.UPDATE, "users/$uid/checklist_items")
+            throw t
         }
 
         val catBatch = firestore.batch()
@@ -1161,6 +1421,26 @@ class TaskRepository(
         cleanIds.size
     }
 
+    suspend fun unmarkChecklistItems(itemIds: List<String>): Result<Int> = runCatching {
+        val uid = requireUid()
+        val cleanIds = itemIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanIds.isEmpty()) return@runCatching 0
+
+        val now = System.currentTimeMillis()
+        val updates = mapOf<String, Any>(
+            "isChecked" to false,
+            "updatedAt" to now
+        )
+        cleanIds.chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { id ->
+                batch.update(checklistItemsCol(uid).document(id), updates)
+            }
+            batch.commit().await()
+        }
+        cleanIds.size
+    }
+
     suspend fun reorderPersonalCategories(orderedNames: List<String>): Result<Unit> = runCatching {
         val uid = requireUid()
         val cleaned = orderedNames
@@ -1168,25 +1448,43 @@ class TaskRepository(
             .filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }
         if (cleaned.isEmpty()) return@runCatching
-        val now = System.currentTimeMillis()
-        cleaned.withIndex().chunked(350).forEach { chunk ->
-            val batch = firestore.batch()
-            chunk.forEach { (idx, name) ->
-                val docRef = checklistCatsCol(uid).document(categoryKey(name))
-                batch.set(
-                    docRef,
-                    mapOf(
-                        "name" to name,
-                        "isHidden" to false,
-                        "sortOrder" to idx + 1,
-                        "userId" to uid
-                    ),
-                    SetOptions.merge()
-                )
-            }
-            batch.commit().await()
+        val existingSnap = checklistCatsCol(uid).getPreferringNonEmptyCache()
+        val createdAtByDocId = existingSnap.documents.associate { doc ->
+            doc.id to (doc.getLong("createdAt") ?: System.currentTimeMillis())
         }
-        userDoc(uid).set(mapOf("updatedAt" to now), SetOptions.merge()).await()
+        val now = System.currentTimeMillis()
+        try {
+            cleaned.withIndex().chunked(350).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { (idx, name) ->
+                    val docId = categoryKey(name)
+                    val docRef = checklistCatsCol(uid).document(docId)
+                    batch.set(
+                        docRef,
+                        mapOf(
+                            "name" to name,
+                            "isHidden" to false,
+                            "sortOrder" to idx + 1,
+                            "createdAt" to (createdAtByDocId[docId] ?: now),
+                            "userId" to uid
+                        ),
+                        SetOptions.merge()
+                    )
+                }
+                batch.commit().await()
+            }
+            userDoc(uid).set(
+                mapOf(
+                    "uid" to uid,
+                    "updatedAt" to now
+                ),
+                SetOptions.merge()
+            ).await()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FirestoreError.logFirestoreError(t, OperationType.WRITE, "users/$uid/checklist_categories")
+            throw t
+        }
     }
 
     // --- SHARED COLLABORATIVE CHECKLISTS ---
@@ -1421,20 +1719,21 @@ class TaskRepository(
 
     suspend fun createSharedChecklist(
         title: String,
-        initialCategories: List<String> = listOf("Beverages", "Dairy & Cold", "Snacks", "Supplies"),
+        initialCategories: List<String> = DEFAULT_SHARED_BOARD_CATEGORIES,
         isPublicEditable: Boolean = true
     ): Result<String> = runCatching {
         val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
         val code = "SHOP-" + UUID.randomUUID().toString().take(6).uppercase()
         val now = System.currentTimeMillis()
         val cleanTitle = title.trim().ifBlank { "Shared Shop List" }.take(120)
+        val cleanCategories = DefaultSharedCategoryHelper.normalize(initialCategories)
         val payload = mapOf(
             "shareCode" to code,
             "title" to cleanTitle,
             "ownerId" to user.uid,
             "ownerName" to (user.displayName ?: "Shop Owner"),
             "memberIds" to listOf(user.uid),
-            "categories" to initialCategories,
+            "categories" to cleanCategories,
             "isPublicEditable" to isPublicEditable,
             "hideItemName" to true,
             "sortOrder" to 0,
@@ -1538,7 +1837,8 @@ class TaskRepository(
     suspend fun publishPersonalChecklistToPublicBoard(
         items: List<ChecklistItem>,
         title: String = "Shop Stock Checklist",
-        orderedCategories: List<String> = emptyList()
+        orderedCategories: List<String> = emptyList(),
+        fallbackCategories: List<String> = DEFAULT_SHARED_BOARD_CATEGORIES
     ): Result<String> = runCatching {
         val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
         val uidSlug = user.uid.replace(Regex("[^A-Za-z0-9]"), "").take(6).uppercase().ifBlank { "PUBLIC" }
@@ -1546,11 +1846,14 @@ class TaskRepository(
         val now = System.currentTimeMillis()
         val cleanTitle = title.trim().ifBlank { "Shop Stock Checklist" }.take(120)
         val activeItems = items.filter { !it.isDeleted }
-        val categories = (
-            orderedCategories.map { it.trim().take(100) }.filter { it.isNotBlank() } +
-                activeItems.map { it.category.trim().take(100) }.filter { it.isNotBlank() } +
-                listOf("Beverages", "Dairy & Cold", "Snacks", "Supplies")
-            ).distinctBy { it.lowercase() }
+        val baseCategories = DefaultSharedCategoryHelper.normalize(
+            orderedCategories + activeItems.map { it.category }
+        )
+        val categories = if (baseCategories.isNotEmpty()) {
+            baseCategories
+        } else {
+            DefaultSharedCategoryHelper.normalize(fallbackCategories)
+        }
 
         var boardRef = sharedChecklistsCol().document(code)
         var existingBoard = boardRef.get().await()
@@ -1673,7 +1976,11 @@ class TaskRepository(
         return activeCode
     }
 
-    private suspend fun ensureBoardMembershipForWrite(boardRef: com.google.firebase.firestore.DocumentReference, uid: String) {
+    private suspend fun ensureBoardMembershipForWrite(
+        boardRef: com.google.firebase.firestore.DocumentReference,
+        uid: String,
+        allowPublicAutoJoin: Boolean = true
+    ) {
         if (appContext != null) {
             val cached = runCatching { boardRef.get(Source.CACHE).await() }.getOrNull()
             if (cached != null && cached.exists()) {
@@ -1690,15 +1997,30 @@ class TaskRepository(
         val members = (snap.get("memberIds") as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
         if (ownerId == uid || uid in members) return
         val isPublicEditable = snap.getBoolean("isPublicEditable") != false
-        if (!isPublicEditable) {
-            throw IllegalStateException("Only board members can add items to this restricted board")
-        }
-        boardRef.update(
-            mapOf(
-                "memberIds" to FieldValue.arrayUnion(uid),
-                "updatedAt" to System.currentTimeMillis()
+        if (!allowPublicAutoJoin || !isPublicEditable) {
+            throw SecurityException(
+                "Only board members can modify '${snap.getString("title") ?: boardRef.id}' (restricted to owner/members)."
             )
-        ).await()
+        }
+        try {
+            boardRef.update(
+                mapOf(
+                    "memberIds" to FieldValue.arrayUnion(uid),
+                    "updatedAt" to System.currentTimeMillis()
+                )
+            ).await()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FirestoreError.logFirestoreError(t, OperationType.UPDATE, "shared_checklists/${boardRef.id}")
+            val fsEx = (t as? FirebaseFirestoreException) ?: (t.cause as? FirebaseFirestoreException)
+            if (fsEx?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                throw SecurityException(
+                    "Board '${snap.getString("title") ?: boardRef.id}' could not be joined for editing — ask the board owner to grant access.",
+                    t
+                )
+            }
+            throw t
+        }
     }
 
     suspend fun upsertSharedItem(shareCode: String, item: SharedChecklistItem): Result<String> = runCatching {
@@ -1909,10 +2231,17 @@ class TaskRepository(
     }
 
     suspend fun deleteSharedItem(shareCode: String, itemId: String): Result<Unit> = runCatching {
-        requireUid()
-        val code = shareCode.trim().uppercase()
+        val uid = requireUid()
+        val code = resolveTargetBoardCode(shareCode)
         val boardRef = sharedChecklistsCol().document(code)
-        boardRef.collection("items").document(itemId).delete().await()
+        ensureBoardMembershipForWrite(boardRef, uid)
+        try {
+            boardRef.collection("items").document(itemId).delete().await()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FirestoreError.logFirestoreError(t, OperationType.DELETE, "shared_checklists/$code/items/$itemId")
+            throw t
+        }
         localSharedItemsRefreshTrigger.tryEmit(code)
         runCatching { boardRef.update("updatedAt", System.currentTimeMillis()).await() }
     }
@@ -1960,6 +2289,32 @@ class TaskRepository(
         cleanIds.size
     }
 
+    suspend fun unmarkSharedItems(shareCode: String, itemIds: List<String>): Result<Int> = runCatching {
+        val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
+        val code = resolveTargetBoardCode(shareCode)
+        val cleanIds = itemIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanIds.isEmpty()) return@runCatching 0
+
+        val boardRef = sharedChecklistsCol().document(code)
+        ensureBoardMembershipForWrite(boardRef, user.uid)
+
+        val now = System.currentTimeMillis()
+        val updates = mapOf<String, Any>(
+            "isChecked" to false,
+            "updatedAt" to now
+        )
+        cleanIds.chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { id ->
+                batch.update(boardRef.collection("items").document(id), updates)
+            }
+            batch.commit().await()
+        }
+        localSharedItemsRefreshTrigger.tryEmit(code)
+        runCatching { boardRef.update("updatedAt", now).await() }
+        cleanIds.size
+    }
+
     suspend fun reorderSharedChecklistItems(shareCode: String, orderedItemIds: List<String>): Result<Unit> = runCatching {
         val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
         val code = resolveTargetBoardCode(shareCode)
@@ -1986,12 +2341,13 @@ class TaskRepository(
         oldName: String,
         newName: String
     ): Result<Unit> = runCatching {
-        requireUid()
-        val code = shareCode.trim().uppercase()
+        val uid = requireUid()
+        val code = resolveTargetBoardCode(shareCode)
         val trimmedOld = oldName.trim()
         val trimmedNew = newName.trim().take(100)
         require(trimmedNew.isNotEmpty()) { "Category name cannot be empty" }
         val boardRef = sharedChecklistsCol().document(code)
+        ensureBoardMembershipForWrite(boardRef, uid)
         val boardSnap = boardRef.getPreferringCache()
         val board = boardSnap.toObjectSafe<SharedChecklist>()
             ?: throw NoSuchElementException("Shared checklist not found")
@@ -2005,13 +2361,36 @@ class TaskRepository(
             doc.getString("category")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
         }
         val now = System.currentTimeMillis()
-        boardRef.update(mapOf("categories" to updatedCats, "updatedAt" to now)).await()
-        matchingItems.chunked(350).forEach { chunk ->
-            val batch = firestore.batch()
-            chunk.forEach { doc ->
-                batch.update(doc.reference, mapOf("category" to trimmedNew, "updatedAt" to now))
+        try {
+            boardRef.update(mapOf("categories" to updatedCats, "updatedAt" to now)).await()
+            matchingItems.chunked(350).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { doc ->
+                    val rawTitle = doc.getString("title")?.trim().orEmpty()
+                    val created = doc.getLong("createdAt")
+                    val isChecked = doc.getBoolean("isChecked")
+                    if (rawTitle.isEmpty() || rawTitle.length > 200 || created == null || isChecked == null) {
+                        batch.set(
+                            doc.reference,
+                            mapOf(
+                                "title" to rawTitle.ifBlank { "Stock Item" }.take(200),
+                                "category" to trimmedNew,
+                                "isChecked" to (isChecked ?: false),
+                                "createdAt" to (created ?: now),
+                                "updatedAt" to now
+                            ),
+                            SetOptions.merge()
+                        )
+                    } else {
+                        batch.update(doc.reference, mapOf("category" to trimmedNew, "updatedAt" to now))
+                    }
+                }
+                batch.commit().await()
             }
-            batch.commit().await()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FirestoreError.logFirestoreError(t, OperationType.UPDATE, "shared_checklists/$code")
+            throw t
         }
     }
 
@@ -2020,15 +2399,16 @@ class TaskRepository(
         categoryName: String,
         moveItemsTo: String? = null
     ): Result<Unit> = runCatching {
-        requireUid()
-        val code = shareCode.trim().uppercase()
+        val uid = requireUid()
+        val code = resolveTargetBoardCode(shareCode)
         val trimmed = categoryName.trim()
         require(trimmed.isNotEmpty()) { "Category name cannot be empty" }
         val boardRef = sharedChecklistsCol().document(code)
+        ensureBoardMembershipForWrite(boardRef, uid)
         val boardSnap = boardRef.getPreferringCache()
         val board = boardSnap.toObjectSafe<SharedChecklist>()
             ?: throw NoSuchElementException("Shared checklist not found")
-        val targetCategory = moveItemsTo?.trim()?.takeIf { it.isNotEmpty() }
+        val targetCategory = moveItemsTo?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
         val updatedCats = board.categories
             .filterNot { it.trim().equals(trimmed, ignoreCase = true) }
             .let { list ->
@@ -2045,49 +2425,110 @@ class TaskRepository(
             doc.getString("category")?.trim()?.equals(trimmed, ignoreCase = true) == true
         }
         val now = System.currentTimeMillis()
-        boardRef.update(mapOf("categories" to updatedCats, "updatedAt" to now)).await()
-        matchingItems.chunked(350).forEach { chunk ->
-            val batch = firestore.batch()
-            chunk.forEach { doc ->
-                if (targetCategory != null) {
-                    batch.update(doc.reference, mapOf("category" to targetCategory, "updatedAt" to now))
-                } else {
-                    batch.delete(doc.reference)
+        try {
+            boardRef.update(mapOf("categories" to updatedCats, "updatedAt" to now)).await()
+            matchingItems.chunked(350).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { doc ->
+                    if (targetCategory != null) {
+                        val rawTitle = doc.getString("title")?.trim().orEmpty()
+                        val created = doc.getLong("createdAt")
+                        val isChecked = doc.getBoolean("isChecked")
+                        if (rawTitle.isEmpty() || rawTitle.length > 200 || created == null || isChecked == null) {
+                            batch.set(
+                                doc.reference,
+                                mapOf(
+                                    "title" to rawTitle.ifBlank { "Stock Item" }.take(200),
+                                    "category" to targetCategory,
+                                    "isChecked" to (isChecked ?: false),
+                                    "createdAt" to (created ?: now),
+                                    "updatedAt" to now
+                                ),
+                                SetOptions.merge()
+                            )
+                        } else {
+                            batch.update(doc.reference, mapOf("category" to targetCategory, "updatedAt" to now))
+                        }
+                    } else {
+                        batch.delete(doc.reference)
+                    }
                 }
+                batch.commit().await()
             }
-            batch.commit().await()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FirestoreError.logFirestoreError(t, OperationType.UPDATE, "shared_checklists/$code")
+            throw t
         }
         localSharedItemsRefreshTrigger.tryEmit(code)
     }
 
     suspend fun updateSharedCategories(shareCode: String, categories: List<String>): Result<Unit> = runCatching {
-        requireUid()
-        val code = shareCode.trim().uppercase()
-        val cleaned = categories.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
-        sharedChecklistsCol().document(code).update(
-            mapOf("categories" to cleaned, "updatedAt" to System.currentTimeMillis())
-        ).await()
+        val uid = requireUid()
+        val code = resolveTargetBoardCode(shareCode)
+        val boardRef = sharedChecklistsCol().document(code)
+        ensureBoardMembershipForWrite(boardRef, uid)
+        val cleaned = categories.map { it.trim().take(100) }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+        try {
+            boardRef.update(
+                mapOf("categories" to cleaned, "updatedAt" to System.currentTimeMillis())
+            ).await()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FirestoreError.logFirestoreError(t, OperationType.UPDATE, "shared_checklists/$code")
+            throw t
+        }
     }
 
     suspend fun renameSharedChecklist(shareCode: String, newTitle: String): Result<Unit> = runCatching {
         val uid = requireUid()
-        val code = shareCode.trim().uppercase()
+        val code = resolveTargetBoardCode(shareCode)
         val cleanTitle = newTitle.trim().take(120)
         require(code.isNotBlank() && cleanTitle.isNotEmpty()) { "Board name cannot be empty" }
+        val boardRef = sharedChecklistsCol().document(code)
+        ensureBoardMembershipForWrite(boardRef, uid)
         val now = System.currentTimeMillis()
-        sharedChecklistsCol().document(code).update(
-            mapOf("title" to cleanTitle, "updatedAt" to now)
-        ).await()
+        try {
+            boardRef.update(
+                mapOf("title" to cleanTitle, "updatedAt" to now)
+            ).await()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FirestoreError.logFirestoreError(t, OperationType.UPDATE, "shared_checklists/$code")
+            throw t
+        }
+        cachePrefs()?.edit()?.remove("${uid}_public_dir_sig")?.apply()
         val pointerRef = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID)
         val pointerSnap = pointerRef.getPreferringCache()
-        if (pointerSnap.exists() &&
-            pointerSnap.getString("activeShareCode") == code &&
-            canWriteBoardSnapshot(pointerSnap, uid)
-        ) {
-            runCatching {
-                pointerRef.update(
-                    mapOf("title" to cleanTitle, "updatedAt" to now)
-                ).await()
+        if (pointerSnap.exists() && canWriteBoardSnapshot(pointerSnap, uid)) {
+            val updates = mutableMapOf<String, Any>("updatedAt" to now)
+            if (pointerSnap.getString("activeShareCode").orEmpty().trim().uppercase() == code) {
+                updates["title"] = cleanTitle
+            }
+            val rawDir = pointerSnap.get("boardsDirectory") as? List<*>
+            if (rawDir != null) {
+                val updatedDir = rawDir.mapNotNull { entry ->
+                    val map = entry as? Map<*, *> ?: return@mapNotNull null
+                    val entryCode = map["shareCode"]?.toString()?.trim()?.uppercase().orEmpty()
+                    if (entryCode.isEmpty()) return@mapNotNull null
+                    val entryTitle = if (entryCode == code) {
+                        cleanTitle
+                    } else {
+                        map["title"]?.toString()?.trim().orEmpty().ifBlank { "Shop Checklist" }
+                    }
+                    val sortOrder = (map["sortOrder"] as? Number)?.toInt() ?: 0
+                    mapOf(
+                        "shareCode" to entryCode,
+                        "title" to entryTitle.take(120),
+                        "sortOrder" to sortOrder
+                    )
+                }
+                if (updatedDir.isNotEmpty()) {
+                    updates["boardsDirectory"] = updatedDir
+                }
+            }
+            if (updates.size > 1) {
+                runCatching { pointerRef.update(updates).await() }
             }
         }
     }
@@ -2099,45 +2540,65 @@ class TaskRepository(
         val boardRef = sharedChecklistsCol().document(code)
         val boardSnap = boardRef.get().await()
         val ownerId = boardSnap.getString("ownerId").orEmpty()
-        if (ownerId == uid) {
-            val itemDocs = boardRef.collection("items").get().await().documents
-            itemDocs.chunked(350).forEach { chunk ->
-                val batch = firestore.batch()
-                chunk.forEach { doc -> batch.delete(doc.reference) }
-                batch.commit().await()
+        try {
+            if (ownerId == uid) {
+                val itemDocs = boardRef.collection("items").get().await().documents
+                itemDocs.chunked(350).forEach { chunk ->
+                    val batch = firestore.batch()
+                    chunk.forEach { doc -> batch.delete(doc.reference) }
+                    batch.commit().await()
+                }
+                boardRef.delete().await()
+                val pointerRef = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID)
+                val pointerSnap = pointerRef.get().await()
+                if (pointerSnap.exists() &&
+                    pointerSnap.getString("activeShareCode") == code &&
+                    pointerSnap.getString("ownerId").orEmpty() == uid
+                ) {
+                    runCatching { pointerRef.delete().await() }
+                }
+            } else {
+                boardRef.update(
+                    mapOf(
+                        "memberIds" to FieldValue.arrayRemove(uid),
+                        "updatedAt" to System.currentTimeMillis()
+                    )
+                ).await()
             }
-            boardRef.delete().await()
-            val pointerRef = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID)
-            val pointerSnap = pointerRef.get().await()
-            if (pointerSnap.exists() &&
-                pointerSnap.getString("activeShareCode") == code &&
-                pointerSnap.getString("ownerId").orEmpty() == uid
-            ) {
-                runCatching { pointerRef.delete().await() }
-            }
-        } else {
-            boardRef.update(
-                mapOf(
-                    "memberIds" to FieldValue.arrayRemove(uid),
-                    "updatedAt" to System.currentTimeMillis()
-                )
-            ).await()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FirestoreError.logFirestoreError(t, OperationType.DELETE, "shared_checklists/$code")
+            throw t
         }
     }
 
     suspend fun reorderSharedChecklists(orderedShareCodes: List<String>): Result<Unit> = runCatching {
-        requireUid()
+        val uid = requireUid()
         val cleanedCodes = orderedShareCodes
             .map { it.trim().uppercase() }
             .filter { it.isNotEmpty() && it != PUBLIC_DEFAULT_BOARD_ID }
             .distinct()
         if (cleanedCodes.isEmpty()) return@runCatching
-        cleanedCodes.withIndex().chunked(350).forEach { chunk ->
-            val batch = firestore.batch()
-            chunk.forEach { (idx, code) ->
-                batch.update(sharedChecklistsCol().document(code), "sortOrder", idx + 1)
+        try {
+            cleanedCodes.withIndex().chunked(350).forEach { chunk ->
+                val batch = firestore.batch()
+                var hasWrites = false
+                chunk.forEach { (idx, code) ->
+                    val boardRef = sharedChecklistsCol().document(code)
+                    val snap = runCatching { boardRef.getPreferringCache() }.getOrNull()
+                    if (snap != null && snap.exists() && canWriteBoardSnapshot(snap, uid)) {
+                        batch.update(boardRef, "sortOrder", idx + 1)
+                        hasWrites = true
+                    }
+                }
+                if (hasWrites) {
+                    batch.commit().await()
+                }
             }
-            batch.commit().await()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FirestoreError.logFirestoreError(t, OperationType.UPDATE, "shared_checklists")
+            throw t
         }
     }
 
@@ -3526,26 +3987,52 @@ class TaskRepository(
         require(trimmedOld.isNotEmpty() && trimmedNew.isNotEmpty()) { "Party name cannot be empty" }
         val now = System.currentTimeMillis()
 
-        suspend fun updateMatchingDocs(docs: List<DocumentSnapshot>) {
+        suspend fun updateMatchingDocs(docs: List<DocumentSnapshot>, isPersonal: Boolean, pathHint: String) {
             val matching = docs.filter { doc ->
                 doc.getString("partyName")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
             }
-            matching.chunked(350).forEach { chunk ->
-                val batch = firestore.batch()
-                chunk.forEach { doc ->
-                    batch.update(doc.reference, mapOf("partyName" to trimmedNew, "updatedAt" to now))
+            try {
+                matching.chunked(350).forEach { chunk ->
+                    val batch = firestore.batch()
+                    chunk.forEach { doc ->
+                        val updates = mutableMapOf<String, Any>(
+                            "partyName" to trimmedNew,
+                            "updatedAt" to now
+                        )
+                        if (isPersonal && doc.getString("userId") != uid) {
+                            updates["userId"] = uid
+                        }
+                        if (isPersonal && doc.getLong("createdAt") == null) {
+                            updates["createdAt"] = now
+                        }
+                        if (isPersonal && doc.getString("title").isNullOrBlank()) {
+                            updates["title"] = "Record"
+                        }
+                        if (isPersonal && doc.getString("category").isNullOrBlank()) {
+                            updates["category"] = "General"
+                        }
+                        batch.set(doc.reference, updates, SetOptions.merge())
+                    }
+                    batch.commit().await()
                 }
-                batch.commit().await()
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                FirestoreError.logFirestoreError(t, OperationType.UPDATE, pathHint)
+                throw t
             }
         }
 
-        updateMatchingDocs(checklistItemsCol(uid).getPreferringNonEmptyCache().documents)
-        updateMatchingDocs(photosCol(uid).getPreferringNonEmptyCache().documents)
+        updateMatchingDocs(checklistItemsCol(uid).getPreferringNonEmptyCache().documents, true, "users/$uid/checklist_items")
+        updateMatchingDocs(photosCol(uid).getPreferringNonEmptyCache().documents, true, "users/$uid/photos")
 
         val billDocs = billsCol(uid).getPreferringNonEmptyCache().documents
-        updateMatchingDocs(billDocs)
+        updateMatchingDocs(billDocs, true, "users/$uid/bills")
         billDocs.forEach { billDoc ->
-            updateMatchingDocs(billArticlesCol(uid, billDoc.id).getPreferringNonEmptyCache().documents)
+            updateMatchingDocs(
+                billArticlesCol(uid, billDoc.id).getPreferringNonEmptyCache().documents,
+                true,
+                "users/$uid/bills/${billDoc.id}/articles"
+            )
         }
 
         sharedCodes
@@ -3555,7 +4042,9 @@ class TaskRepository(
             .forEach { code ->
                 runCatching {
                     updateMatchingDocs(
-                        sharedChecklistsCol().document(code).collection("items").getPreferringNonEmptyCache().documents
+                        sharedChecklistsCol().document(code).collection("items").getPreferringNonEmptyCache().documents,
+                        false,
+                        "shared_checklists/$code/items"
                     )
                 }
             }
@@ -3584,26 +4073,52 @@ class TaskRepository(
                 .joinToString(", ")
         }
 
-        suspend fun updateMatchingDocs(docs: List<DocumentSnapshot>) {
+        suspend fun updateMatchingDocs(docs: List<DocumentSnapshot>, isPersonal: Boolean, pathHint: String) {
             val updates = docs.mapNotNull { doc ->
-                replaceTagInCsv(doc.getString("tags"))?.let { doc.reference to it }
+                replaceTagInCsv(doc.getString("tags"))?.let { doc to it }
             }
-            updates.chunked(350).forEach { chunk ->
-                val batch = firestore.batch()
-                chunk.forEach { (ref, nextTags) ->
-                    batch.update(ref, mapOf("tags" to nextTags, "updatedAt" to now))
+            try {
+                updates.chunked(350).forEach { chunk ->
+                    val batch = firestore.batch()
+                    chunk.forEach { (doc, nextTags) ->
+                        val payload = mutableMapOf<String, Any>(
+                            "tags" to nextTags,
+                            "updatedAt" to now
+                        )
+                        if (isPersonal && doc.getString("userId") != uid) {
+                            payload["userId"] = uid
+                        }
+                        if (isPersonal && doc.getLong("createdAt") == null) {
+                            payload["createdAt"] = now
+                        }
+                        if (isPersonal && doc.getString("title").isNullOrBlank()) {
+                            payload["title"] = "Record"
+                        }
+                        if (isPersonal && doc.getString("category").isNullOrBlank()) {
+                            payload["category"] = "General"
+                        }
+                        batch.set(doc.reference, payload, SetOptions.merge())
+                    }
+                    batch.commit().await()
                 }
-                batch.commit().await()
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                FirestoreError.logFirestoreError(t, OperationType.UPDATE, pathHint)
+                throw t
             }
         }
 
-        updateMatchingDocs(checklistItemsCol(uid).getPreferringNonEmptyCache().documents)
-        updateMatchingDocs(photosCol(uid).getPreferringNonEmptyCache().documents)
+        updateMatchingDocs(checklistItemsCol(uid).getPreferringNonEmptyCache().documents, true, "users/$uid/checklist_items")
+        updateMatchingDocs(photosCol(uid).getPreferringNonEmptyCache().documents, true, "users/$uid/photos")
 
         val billDocs = billsCol(uid).getPreferringNonEmptyCache().documents
-        updateMatchingDocs(billDocs)
+        updateMatchingDocs(billDocs, true, "users/$uid/bills")
         billDocs.forEach { billDoc ->
-            updateMatchingDocs(billArticlesCol(uid, billDoc.id).getPreferringNonEmptyCache().documents)
+            updateMatchingDocs(
+                billArticlesCol(uid, billDoc.id).getPreferringNonEmptyCache().documents,
+                true,
+                "users/$uid/bills/${billDoc.id}/articles"
+            )
         }
 
         sharedCodes
@@ -3613,7 +4128,9 @@ class TaskRepository(
             .forEach { code ->
                 runCatching {
                     updateMatchingDocs(
-                        sharedChecklistsCol().document(code).collection("items").getPreferringNonEmptyCache().documents
+                        sharedChecklistsCol().document(code).collection("items").getPreferringNonEmptyCache().documents,
+                        false,
+                        "shared_checklists/$code/items"
                     )
                 }
             }

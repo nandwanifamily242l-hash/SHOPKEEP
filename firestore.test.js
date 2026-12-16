@@ -733,5 +733,184 @@ test("Email-restricted shared_bills allow only owner and verified listed emails,
   await assertSucceeds(aliceDb.collection("shared_checklists").doc("SHOP-VIEWONLY").delete());
 });
 
+test("User profile merge requires matching uid and int updatedAt; checklist_categories requires createdAt int", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
 
+  // Setting categoryOrder without uid fails, while with uid + updatedAt succeeds
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set(
+      {
+        categoryOrder: ["Urgent", "General Stock"],
+        updatedAt: 8000,
+      },
+      { merge: true }
+    )
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set(
+      {
+        uid: ALICE_UID,
+        categoryOrder: ["Urgent", "General Stock"],
+        updatedAt: 8000,
+      },
+      { merge: true }
+    )
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set(
+      {
+        uid: ALICE_UID,
+        categoryOrder: ["General Stock", "Urgent"],
+        updatedAt: 8010,
+      },
+      { merge: true }
+    )
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).set(
+      {
+        uid: ALICE_UID,
+        categoryOrder: ["Tampered"],
+        updatedAt: 8020,
+      },
+      { merge: true }
+    )
+  );
 
+  // checklist_categories merge set fails without createdAt, succeeds with createdAt + required fields
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("checklist_categories").doc("cat1").set(
+      {
+        name: "Festive",
+        isHidden: false,
+        sortOrder: 1,
+        updatedAt: 8030,
+        userId: ALICE_UID,
+      },
+      { merge: true }
+    )
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("checklist_categories").doc("cat1").set(
+      {
+        name: "Festive",
+        isHidden: false,
+        sortOrder: 1,
+        createdAt: 8030,
+        updatedAt: 8030,
+        userId: ALICE_UID,
+      },
+      { merge: true }
+    )
+  );
+});
+
+test("Shared board members can edit categories and items, while non-members cannot modify restricted board categories or items", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("shared_checklists").doc("SHOP-RESTR").set({
+      shareCode: "SHOP-RESTR",
+      title: "Restricted Stock Board",
+      ownerId: ALICE_UID,
+      ownerName: "Alice",
+      memberIds: [ALICE_UID],
+      categories: ["Urgent", "Daily"],
+      isPublicEditable: false,
+      createdAt: 9000,
+      updatedAt: 9000,
+    })
+  );
+
+  // Non-member cannot modify categories or create items on restricted board
+  await assertFails(
+    bobDb.collection("shared_checklists").doc("SHOP-RESTR").update({
+      categories: ["Urgent", "Daily", "Unauthorized"],
+      updatedAt: 9010,
+    })
+  );
+  await assertFails(
+    bobDb.collection("shared_checklists").doc("SHOP-RESTR").collection("items").doc("item1").set({
+      title: "Sneak Item",
+      category: "Urgent",
+      isChecked: false,
+      createdAt: 9010,
+    })
+  );
+
+  // After owner adds Bob to memberIds, Bob can edit categories & items
+  await assertSucceeds(
+    aliceDb.collection("shared_checklists").doc("SHOP-RESTR").update({
+      memberIds: [ALICE_UID, BOB_UID],
+      updatedAt: 9020,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("shared_checklists").doc("SHOP-RESTR").update({
+      categories: ["Urgent", "Daily", "Evening"],
+      updatedAt: 9030,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("shared_checklists").doc("SHOP-RESTR").collection("items").doc("item1").set({
+      title: "Approved Item",
+      category: "Evening",
+      isChecked: false,
+      createdAt: 9035,
+    })
+  );
+});
+
+test("Owner can manage gallery_uploads ledger records while unauthenticated and cross-user access fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const validRecord = {
+    photoId: "autosync_1",
+    sourceUri: "content://com.android.externalstorage.documents/tree/primary%3ASarees/document/IMG_001.jpg",
+    sourceName: "IMG_001",
+    albumName: "Sarees",
+    treeUri: "content://com.android.externalstorage.documents/tree/primary%3ASarees",
+    fileHash: "abc123filehash",
+    imageHash: "def456imagehash",
+    sizeBytes: 42000,
+    lastModified: 1700000100,
+    uploadedAt: 1700000200,
+    updatedAt: 1700000200,
+    userId: ALICE_UID,
+  };
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gallery_uploads").doc("gfile_abc123").set(validRecord)
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gallery_uploads").where("updatedAt", ">", 0).get()
+  );
+
+  // Update when source file is renamed on phone
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gallery_uploads").doc("gfile_abc123").set({
+      ...validRecord,
+      sourceUri: "content://com.android.externalstorage.documents/tree/primary%3ASarees/document/44B-TANA_TAN.jpg",
+      sourceName: "44B-TANA_TAN",
+      updatedAt: 1700000300,
+    })
+  );
+
+  // Unauthenticated and cross-user denied
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("gallery_uploads").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("gallery_uploads").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("gallery_uploads").doc("gfile_abc123").set({
+      ...validRecord,
+      userId: BOB_UID,
+    })
+  );
+});

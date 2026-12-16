@@ -328,4 +328,124 @@ class AlbumAutoSyncAndDefaultSortTest {
             visible
         )
     }
+
+    @Test
+    fun compareNaturally_ordersZeroPrefixedCodesBeforeOnePrefixedCodes() {
+        val titles = listOf(
+            "12-ZP-14-MATESHWARI",
+            "040-LYCRA(PARWALI)",
+            "2-BORDER",
+            "10-BADSHAH-195",
+            "040-00.00.00",
+            "12-ZP-14-CARAT",
+            "00-LOW.",
+            "040-BG BHAI FADD WALI"
+        )
+        val sorted = titles.sortedWith { a, b -> CategorySortHelper.compareNaturally(a, b) }
+        assertEquals(
+            listOf(
+                "00-LOW.",
+                "040-00.00.00",
+                "040-BG BHAI FADD WALI",
+                "040-LYCRA(PARWALI)",
+                "2-BORDER",
+                "10-BADSHAH-195",
+                "12-ZP-14-CARAT",
+                "12-ZP-14-MATESHWARI"
+            ),
+            sorted
+        )
+    }
+
+    @Test
+    fun renamedPhoneGalleryPhoto_skipsByFileOrImageHash_andPreservesUserEditedShopDetails() {
+        val treeUri = "content://com.android.externalstorage.documents/tree/primary%3A4.HIGH%20RANGE"
+        val rule = AlbumSyncRule(
+            treeUri = treeUri,
+            albumName = "4.HIGH RANGE SAREES",
+            partyName = "Default Party",
+            tags = "default",
+            skipPreviouslyUploaded = true
+        )
+        val renamedUri = "$treeUri/document/44B-TANA_TAN_RENAMED.jpg"
+
+        // Renamed file on phone changes both URI and displayName, but raw fileHash matches cloud ledger
+        assertTrue(
+            AlbumAutoSyncManager.shouldSkipPreviouslyUploaded(
+                rule = rule,
+                uriStr = renamedUri,
+                displayName = "44B-TANA_TAN_RENAMED",
+                lastModified = 1900000000L,
+                sizeBytes = 64000L,
+                syncedUris = emptySet(),
+                syncedFingerprints = emptySet(),
+                cachedIds = emptySet(),
+                cachedImageUris = emptySet(),
+                uid = "user_1",
+                fileHash = "sha256_file_abc",
+                knownFileHashes = setOf("sha256_file_abc")
+            )
+        )
+
+        // Renamed file from legacy pre-hash upload still skips once encoded imageHash matches Firestore photo
+        assertTrue(
+            AlbumAutoSyncManager.shouldSkipPreviouslyUploaded(
+                rule = rule,
+                uriStr = renamedUri,
+                displayName = "44B-TANA_TAN_RENAMED",
+                lastModified = 1900000000L,
+                sizeBytes = 64000L,
+                syncedUris = emptySet(),
+                syncedFingerprints = emptySet(),
+                cachedIds = emptySet(),
+                cachedImageUris = emptySet(),
+                uid = "user_1",
+                imageHash = "sha256_img_xyz",
+                knownImageHashes = setOf("sha256_img_xyz")
+            )
+        )
+
+        // If merged/re-synced for any reason, user's renamed title/price/party/notes are never overwritten
+        val existingRenamed = AreaPhoto(
+            id = "autosync_existing",
+            title = "44B-TANA TAN(GULSHAN SAREES)-06.775.06.01.2026",
+            sharedName = "44B Special",
+            partyName = "Gulshan Sarees",
+            price = "1450",
+            purchase = "950",
+            category = "4.HIGH RANGE SAREES",
+            tags = "bridal, zari",
+            notes = "Best seller shelf 2",
+            imageUri = "$treeUri/document/IMG_001.jpg",
+            imageBase64 = "existingBase64",
+            createdAt = 1700000000L,
+            updatedAt = 1700000500L,
+            userId = "user_1"
+        )
+        val merged = AlbumAutoSyncManager.mergeAutoSyncedAreaPhotoPreservingEdits(
+            existing = existingRenamed,
+            deterministicId = "autosync_existing",
+            uid = "user_1",
+            fallbackTitle = "IMG_001",
+            resolvedCategory = "4.HIGH RANGE SAREES",
+            rule = rule,
+            uriStr = "$treeUri/document/IMG_001.jpg",
+            sourceName = "IMG_001",
+            rawFileHash = "sha256_file_abc",
+            encodedImageHash = "sha256_img_xyz",
+            fittedBase64 = "newBase64",
+            sizeBytes = 64000L,
+            lastModified = 1700000000L,
+            now = 1800000000L
+        )
+        assertEquals("44B-TANA TAN(GULSHAN SAREES)-06.775.06.01.2026", merged.title)
+        assertEquals("44B Special", merged.sharedName)
+        assertEquals("Gulshan Sarees", merged.partyName)
+        assertEquals("1450", merged.price)
+        assertEquals("950", merged.purchase)
+        assertEquals("Best seller shelf 2", merged.notes)
+        assertEquals("existingBase64", merged.imageBase64)
+        assertEquals("sha256_file_abc", merged.sourceFileHash)
+        assertEquals("sha256_img_xyz", merged.sourceImageHash)
+    }
 }

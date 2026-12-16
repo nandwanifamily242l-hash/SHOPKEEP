@@ -81,6 +81,13 @@ sealed class FirestoreError(val message: String, val cause: Throwable? = null) {
             val fsException = unwrapFirestoreException(throwable)
             val currentUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
 
+            if (throwable is SecurityException && fsException == null) {
+                logFirestoreError(throwable, operationType, path)
+                val msg = throwable.message?.takeIf { it.isNotBlank() }
+                    ?: "Permission denied for ${currentUser?.email ?: "this account"}."
+                return PermissionDenied(msg, throwable)
+            }
+
             if (fsException != null && fsException.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                 logFirestoreError(throwable, operationType, path)
             }
@@ -91,8 +98,10 @@ sealed class FirestoreError(val message: String, val cause: Throwable? = null) {
                         Unauthenticated(throwable)
                     } else {
                         val accountLabel = currentUser.email?.takeIf { it.isNotBlank() } ?: "this account"
+                        val scopeHint = describePermissionScope(path)
+                        val scopeText = if (scopeHint != null) " ($scopeHint)" else ""
                         PermissionDenied(
-                            "Permission denied by cloud rules for $accountLabel. Please try again or check access.",
+                            "Permission denied by cloud rules for $accountLabel$scopeText. Please check access or board permissions.",
                             throwable
                         )
                     }
@@ -105,6 +114,21 @@ sealed class FirestoreError(val message: String, val cause: Throwable? = null) {
                 else -> {
                     val msg = fsException?.localizedMessage ?: throwable.localizedMessage ?: ""
                     when {
+                        msg.contains("permission_denied", ignoreCase = true) ||
+                            msg.contains("Missing or insufficient permissions", ignoreCase = true) -> {
+                            if (currentUser == null) {
+                                Unauthenticated(throwable)
+                            } else {
+                                logFirestoreError(throwable, operationType, path)
+                                val accountLabel = currentUser.email?.takeIf { it.isNotBlank() } ?: "this account"
+                                val scopeHint = describePermissionScope(path)
+                                val scopeText = if (scopeHint != null) " ($scopeHint)" else ""
+                                PermissionDenied(
+                                    "Permission denied by cloud rules for $accountLabel$scopeText. Please check access or board permissions.",
+                                    throwable
+                                )
+                            }
+                        }
                         msg.contains("quota", ignoreCase = true) ||
                             msg.contains("resource_exhausted", ignoreCase = true) -> QuotaExceeded(throwable)
                         currentUser == null &&
@@ -113,6 +137,33 @@ sealed class FirestoreError(val message: String, val cause: Throwable? = null) {
                         else -> Unknown(msg, throwable)
                     }
                 }
+            }
+        }
+
+        private fun describePermissionScope(rawPath: String?): String? {
+            val clean = rawPath?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return when {
+                clean.startsWith("shared_checklists", ignoreCase = true) ->
+                    clean.removePrefix("shared_checklists/").substringBefore("/").let { code ->
+                        if (code.isNotBlank()) "Shared Board $code" else "Shared Board"
+                    }
+                clean.startsWith("shared_bills", ignoreCase = true) ->
+                    "Shared Bills"
+                clean.contains("/photos", ignoreCase = true) ->
+                    "Shop Photos"
+                clean.contains("/checklist_items", ignoreCase = true) ->
+                    "Stock Checklist"
+                clean.contains("/checklist_categories", ignoreCase = true) ->
+                    "Checklist Categories"
+                clean.contains("/bill_categories", ignoreCase = true) ->
+                    "Bill Categories"
+                clean.contains("/bills", ignoreCase = true) ->
+                    "Bills"
+                clean.contains("/tasks", ignoreCase = true) ->
+                    "Shop Notes"
+                clean.contains("/areas", ignoreCase = true) ->
+                    "Shop Zones"
+                else -> clean
             }
         }
 

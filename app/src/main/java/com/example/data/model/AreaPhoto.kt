@@ -23,6 +23,12 @@ data class AreaPhoto(
     val imageBase64: String = "",
     val extraImagesBase64: List<String> = emptyList(),
     val mediaType: String = "IMAGE",
+    val sourceUri: String = "",
+    val sourceName: String = "",
+    val sourceFileHash: String = "",
+    val sourceImageHash: String = "",
+    val sourceSizeBytes: Long = 0L,
+    val sourceLastModified: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val userId: String = ""
@@ -30,3 +36,21 @@ data class AreaPhoto(
     fun allImagesBase64(): List<String> =
         (listOf(imageBase64) + extraImagesBase64).map { it.trim() }.filter { it.isNotBlank() }
 }
+
+@Keep
+@IgnoreExtraProperties
+data class GalleryUploadRecord(
+    @DocumentId val id: String = "",
+    val photoId: String = "",
+    val sourceUri: String = "",
+    val sourceName: String = "",
+    val albumName: String = "",
+    val treeUri: String = "",
+    val fileHash: String = "",
+    val imageHash: String = "",
+    val sizeBytes: Long = 0L,
+    val lastModified: Long = 0L,
+    val uploadedAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val userId: String = ""
+)

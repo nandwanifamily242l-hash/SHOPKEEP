@@ -60,7 +60,11 @@ data class DraftMultiPhoto(
     val id: String,
     val base64: String,
     val cacheUri: String = "",
-    val displayName: String = ""
+    val displayName: String = "",
+    val sourceUri: String = "",
+    val sourceFileHash: String = "",
+    val sizeBytes: Long = 0L,
+    val lastModified: Long = 0L
 )
 
 @Composable
@@ -71,7 +75,8 @@ fun MultiPhotoUploadDialog(
     initialCategory: String,
     showQuantityField: Boolean = true,
     showProfitPercentageField: Boolean = false,
-    allowSeparateEntriesToggle: Boolean = false,
+    allowSeparateEntriesToggle: Boolean = true,
+    defaultSaveAsSingleEntry: Boolean = false,
     onAddMoreClick: () -> Unit,
     onRemovePhoto: (String) -> Unit,
     onSaveAll: (baseTitle: String, quantity: String, category: String, notes: String) -> Unit = { _, _, _, _ -> },
@@ -105,7 +110,9 @@ fun MultiPhotoUploadDialog(
     var piecesLeftDate by remember { mutableStateOf("") }
     var piecesLeftHistory by remember { mutableStateOf<List<PiecesLeftEntry>>(emptyList()) }
     var editingPhotoTarget by remember { mutableStateOf<DraftMultiPhoto?>(null) }
-    var saveAsSingleEntry by remember(allowSeparateEntriesToggle) { mutableStateOf(true) }
+    var saveAsSingleEntry by remember(allowSeparateEntriesToggle, defaultSaveAsSingleEntry) {
+        mutableStateOf(if (allowSeparateEntriesToggle) defaultSaveAsSingleEntry else false)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -220,6 +227,8 @@ fun MultiPhotoUploadDialog(
                     }
                     if (photos.isNotEmpty()) {
                         val hintText = when {
+                            photos.size > 1 && !saveAsSingleEntry ->
+                                "Each of the ${photos.size} photos will be saved as a separate product. Blank Name keeps each photo's name."
                             photos.size > 1 && saveAsSingleEntry ->
                                 "All ${photos.size} photos will be saved inside 1 product. Tap any photo to crop or edit."
                             onUpdatePhoto != null ->
@@ -230,12 +239,12 @@ fun MultiPhotoUploadDialog(
                             Text(
                                 text = hintText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (photos.size > 1 && saveAsSingleEntry) {
+                                color = if (photos.size > 1) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
-                                fontWeight = if (photos.size > 1 && saveAsSingleEntry) FontWeight.Medium else FontWeight.Normal
+                                fontWeight = if (photos.size > 1) FontWeight.Medium else FontWeight.Normal
                             )
                         }
                     }
@@ -247,16 +256,16 @@ fun MultiPhotoUploadDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             FilterChip(
+                                selected = !saveAsSingleEntry,
+                                onClick = { saveAsSingleEntry = false },
+                                label = { Text("Separate (${photos.size} products)") },
+                                modifier = Modifier.testTag("multi_photo_mode_separate")
+                            )
+                            FilterChip(
                                 selected = saveAsSingleEntry,
                                 onClick = { saveAsSingleEntry = true },
                                 label = { Text("1 Product (${photos.size} photos)") },
                                 modifier = Modifier.testTag("multi_photo_mode_single")
-                            )
-                            FilterChip(
-                                selected = !saveAsSingleEntry,
-                                onClick = { saveAsSingleEntry = false },
-                                label = { Text("Separate (${photos.size} items)") },
-                                modifier = Modifier.testTag("multi_photo_mode_separate")
                             )
                         }
                     }
@@ -305,10 +314,10 @@ fun MultiPhotoUploadDialog(
                     onEditTag = onEditTag,
                     onAddCategory = onAddCategory,
                     onEditCategory = onEditCategory,
-                    nameLabel = if (saveAsSingleEntry) {
-                        "1. Product Name (optional)"
-                    } else {
+                    nameLabel = if (photos.size > 1 && !saveAsSingleEntry) {
                         "1. Name (optional, blank keeps photo names)"
+                    } else {
+                        "1. Product Name (optional)"
                     },
                     quantity = quantity,
                     onQuantityChange = if (showQuantityField) {

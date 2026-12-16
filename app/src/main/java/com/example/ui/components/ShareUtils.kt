@@ -695,6 +695,24 @@ object ShareUtils {
         context.startActivity(Intent.createChooser(intent, "Share Interactive Checklist"))
     }
 
+    fun exportInventoryCsvFile(
+        context: Context,
+        title: String,
+        csvContent: String
+    ) {
+        val dir = File(context.cacheDir, "inventory").apply { mkdirs() }
+        val file = File(dir, "shopkeep_inventory_sheet_${System.currentTimeMillis()}.csv")
+        file.writeText(csvContent, Charsets.UTF_8)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/csv"
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Export Inventory Sheet (CSV)"))
+    }
+
     private fun escapeHtml(text: String): String = text
         .replace("&", "&amp;")
         .replace("<", "&lt;")

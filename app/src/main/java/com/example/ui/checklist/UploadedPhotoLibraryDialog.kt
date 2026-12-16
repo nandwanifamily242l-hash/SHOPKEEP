@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.model.DEFAULT_SHARED_BOARD_CATEGORIES
 import com.example.data.model.SharedChecklist
 import com.example.ui.components.ImageUtils
 import com.example.ui.components.LibraryPhotoEntry
@@ -87,6 +88,7 @@ fun UploadedPhotoLibraryDialog(
     photoCategories: List<String>,
     defaultTargetBoardKey: String,
     defaultTargetCategory: String? = null,
+    defaultSharedCategories: List<String> = DEFAULT_SHARED_BOARD_CATEGORIES,
     isLoadingLibrary: Boolean,
     sortOrder: LibrarySortOrder? = null,
     onSortOrderChange: ((LibrarySortOrder) -> Unit)? = null,
@@ -153,6 +155,7 @@ fun UploadedPhotoLibraryDialog(
                     photoCategories = photoCategories,
                     defaultTargetBoardKey = defaultTargetBoardKey,
                     defaultTargetCategory = defaultTargetCategory,
+                    defaultSharedCategories = defaultSharedCategories,
                     isLoadingLibrary = isLoadingLibrary,
                     sortOrder = sortOrder,
                     onSortOrderChange = onSortOrderChange,
@@ -176,6 +179,7 @@ fun UploadedPhotoLibraryBrowser(
     photoCategories: List<String>,
     defaultTargetBoardKey: String = UploadedPhotoLibrary.TARGET_PERSONAL_STOCK,
     defaultTargetCategory: String? = null,
+    defaultSharedCategories: List<String> = DEFAULT_SHARED_BOARD_CATEGORIES,
     isLoadingLibrary: Boolean = false,
     sortOrder: LibrarySortOrder? = null,
     onSortOrderChange: ((LibrarySortOrder) -> Unit)? = null,
@@ -578,6 +582,7 @@ fun UploadedPhotoLibraryBrowser(
             photoCategories = photoCategories,
             defaultTargetBoardKey = defaultTargetBoardKey,
             defaultTargetCategory = defaultTargetCategory,
+            defaultSharedCategories = defaultSharedCategories,
             onConfirm = { boardKey, overrideCategory, customNotes ->
                 val transferred = pendingTransferEntries
                 pendingTransferEntries = emptyList()
@@ -749,6 +754,7 @@ private fun ChooseDestinationBoardDialog(
     photoCategories: List<String>,
     defaultTargetBoardKey: String,
     defaultTargetCategory: String?,
+    defaultSharedCategories: List<String>,
     onConfirm: (targetBoardKey: String, overrideCategory: String?, customNotes: String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -772,7 +778,13 @@ private fun ChooseDestinationBoardDialog(
     }
     var customNotes by remember { mutableStateOf("") }
 
-    val availableCategoriesForTarget = remember(selectedTargetKey, sharedBoards, personalCategories, photoCategories) {
+    val availableCategoriesForTarget = remember(
+        selectedTargetKey,
+        sharedBoards,
+        personalCategories,
+        photoCategories,
+        defaultSharedCategories
+    ) {
         when (selectedTargetKey) {
             UploadedPhotoLibrary.TARGET_PERSONAL_STOCK -> personalCategories
             UploadedPhotoLibrary.TARGET_SHOP_PHOTOS -> photoCategories
@@ -780,7 +792,7 @@ private fun ChooseDestinationBoardDialog(
                 sharedBoards.firstOrNull { it.shareCode.equals(selectedTargetKey, ignoreCase = true) }
                     ?.categories
                     .orEmpty()
-                    .ifEmpty { listOf("Beverages", "Dairy & Cold", "Snacks", "Supplies") }
+                    .ifEmpty { defaultSharedCategories }
             }
         }
     }

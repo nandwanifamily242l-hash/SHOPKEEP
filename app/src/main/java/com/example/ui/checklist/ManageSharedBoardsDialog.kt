@@ -54,6 +54,8 @@ fun ManageSharedBoardsDialog(
     onRenameBoard: (shareCode: String, newTitle: String) -> Unit,
     onDeleteBoard: (shareCode: String) -> Unit,
     onSortBoardsAtoZ: (() -> Unit)? = null,
+    defaultCategoriesCount: Int = 0,
+    onEditDefaultCategories: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var renameTarget by remember { mutableStateOf<SharedChecklist?>(null) }
@@ -97,6 +99,22 @@ fun ManageSharedBoardsDialog(
                         ) {
                             Text("A → Z")
                         }
+                    }
+                }
+
+                if (onEditDefaultCategories != null) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onEditDefaultCategories()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("manage_boards_default_categories_button")
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Default Board Categories ($defaultCategoriesCount)")
                     }
                 }
 
@@ -246,6 +264,7 @@ fun ManageSharedBoardsDialog(
                         }
                         renameTarget = null
                     },
+                    enabled = updatedTitle.trim().isNotEmpty(),
                     modifier = Modifier.testTag("confirm_rename_board_button")
                 ) { Text("Save") }
             },

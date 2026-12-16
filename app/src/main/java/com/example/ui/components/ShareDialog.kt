@@ -52,11 +52,13 @@ fun ShareLinkReadyDialog(
     onTogglePublicEditable: (Boolean) -> Unit = {},
     onToggleHideItemName: ((Boolean) -> Unit)? = null,
     onSetAsPublicDefault: (() -> Unit)? = null,
+    onRenameBoard: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     var baseUrl by remember { mutableStateOf(ShareUtils.getWebBaseUrl(context)) }
     var showEditHostDialog by remember { mutableStateOf(false) }
+    var showRenameBoardDialog by remember { mutableStateOf(false) }
 
     val publicUrl = ShareUtils.buildPublicLandingUrl(baseUrl)
     val boardSpecificUrl = ShareUtils.buildLiveWebUrl(board.shareCode, baseUrl)
@@ -114,11 +116,19 @@ fun ShareLinkReadyDialog(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
+                            if (onRenameBoard != null) {
+                                IconButton(
+                                    onClick = { showRenameBoardDialog = true },
+                                    modifier = Modifier.testTag("share_dialog_rename_board_button")
+                                ) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = "Rename Live Board")
+                                }
+                            }
                             IconButton(
                                 onClick = { showEditHostDialog = true },
                                 modifier = Modifier.testTag("edit_web_host_button")
                             ) {
-                                Icon(Icons.Rounded.Edit, contentDescription = "Change GitHub Pages or Web URL")
+                                Icon(Icons.Rounded.Language, contentDescription = "Change GitHub Pages or Web URL")
                             }
                         }
                         Text(
@@ -317,6 +327,45 @@ fun ShareLinkReadyDialog(
             },
             dismissButton = {
                 TextButton(onClick = { showEditHostDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showRenameBoardDialog && onRenameBoard != null) {
+        var boardTitleInput by remember(board.shareCode, board.title) { mutableStateOf(board.title) }
+        AlertDialog(
+            onDismissRequest = { showRenameBoardDialog = false },
+            title = { Text("Rename Live Board", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = boardTitleInput,
+                    onValueChange = { boardTitleInput = it },
+                    label = { Text("Live Board Name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("share_dialog_rename_board_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = boardTitleInput.trim()
+                        if (trimmed.isNotEmpty() && trimmed != board.title) {
+                            onRenameBoard(trimmed)
+                        }
+                        showRenameBoardDialog = false
+                    },
+                    enabled = boardTitleInput.trim().isNotEmpty(),
+                    modifier = Modifier.testTag("share_dialog_confirm_rename_board_button")
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameBoardDialog = false }) {
                     Text("Cancel")
                 }
             }
