@@ -1689,17 +1689,40 @@ class TaskRepository(
         }
     }
 
-    suspend fun refreshSharedBoardFromCloud(shareCode: String): Result<Int> = runCatching {
+    private fun monotonicSharedTimestamp(uid: String, shareCode: String, minFloor: Long = 0L): Long {
+        val normalized = shareCode.trim().uppercase()
+        val wmKey = "shared_items_wm_$normalized"
+        val existingWm = if (uid.isNotBlank()) getWatermark(uid, wmKey) else 0L
+        val next = maxOf(System.currentTimeMillis(), existingWm + 1L, minFloor + 1L)
+        if (uid.isNotBlank()) {
+            setWatermark(uid, wmKey, next)
+        }
+        return next
+    }
+
+    suspend fun refreshSharedBoardFromCloud(
+        shareCode: String,
+        forceFullSync: Boolean = false
+    ): Result<Int> = runCatching {
         val uid = auth.currentUser?.uid ?: "anon"
         val normalized = shareCode.trim().uppercase()
         require(normalized.isNotBlank()) { "Share code cannot be blank" }
-        val itemsCol = sharedChecklistsCol().document(normalized).collection("items")
+        val boardRef = sharedChecklistsCol().document(normalized)
+        val itemsCol = boardRef.collection("items")
         val wmKey = "shared_items_wm_$normalized"
+        val removedWmKey = "shared_items_removed_$normalized"
+        val boardSnap = runCatching {
+            boardRef.get(if (forceFullSync) Source.SERVER else Source.DEFAULT).await()
+        }.getOrNull()
+        val serverRemovedAt = boardSnap?.getLong("lastRemovedAt") ?: 0L
+        val localRemovedAt = if (uid.isNotBlank()) getWatermark(uid, removedWmKey) else 0L
+        val needsFullSync = forceFullSync || (serverRemovedAt > 0L && serverRemovedAt > localRemovedAt)
+
         val watermark = getWatermark(uid, wmKey)
         val cachedSnap = if (appContext != null) {
             runCatching { itemsCol.get(Source.CACHE).await() }.getOrNull()
         } else null
-        if (watermark > 0L && cachedSnap != null && !cachedSnap.isEmpty) {
+        if (!needsFullSync && watermark > 0L && cachedSnap != null && !cachedSnap.isEmpty) {
             val deltaSnap = itemsCol
                 .whereGreaterThan("updatedAt", watermark)
                 .get(Source.DEFAULT)
@@ -1712,15 +1735,21 @@ class TaskRepository(
             localSharedItemsRefreshTrigger.tryEmit(normalized)
             runCatching { itemsCol.get(Source.CACHE).await().size() }.getOrElse { cachedSnap.size() }
         } else {
+            val source = if (forceFullSync || needsFullSync) Source.SERVER else Source.DEFAULT
             val snap = itemsCol
                 .orderBy("createdAt", Query.Direction.DESCENDING)
-                .get(Source.DEFAULT)
+                .get(source)
                 .await()
             val maxTs = snap.documents.mapNotNull { doc ->
                 doc.toObjectSafe<SharedChecklistItem>()?.let { maxOf(it.updatedAt, it.createdAt) }
             }.maxOrNull() ?: System.currentTimeMillis()
-            setWatermark(uid, wmKey, maxTs.coerceAtLeast(1L))
-            setKnownEmptyFlag(uid, wmKey, snap.isEmpty)
+            if (uid.isNotBlank()) {
+                setWatermark(uid, wmKey, maxTs.coerceAtLeast(1L))
+                setKnownEmptyFlag(uid, wmKey, snap.isEmpty)
+                if (serverRemovedAt > 0L) {
+                    setWatermark(uid, removedWmKey, serverRemovedAt)
+                }
+            }
             localSharedItemsRefreshTrigger.tryEmit(normalized)
             snap.size()
         }
@@ -2036,9 +2065,13 @@ class TaskRepository(
         val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
         val code = resolveTargetBoardCode(shareCode)
         val id = item.id.ifBlank { UUID.randomUUID().toString() }
-        val now = System.currentTimeMillis()
         val boardRef = sharedChecklistsCol().document(code)
         ensureBoardMembershipForWrite(boardRef, user.uid)
+        val itemRef = boardRef.collection("items").document(id)
+        val cachedItemUpdatedAt = if (item.id.isNotBlank() && appContext != null) {
+            runCatching { itemRef.get(Source.CACHE).await().getLong("updatedAt") ?: 0L }.getOrDefault(0L)
+        } else 0L
+        val now = monotonicSharedTimestamp(user.uid, code, maxOf(item.updatedAt, cachedItemUpdatedAt))
         val allImgs = item.allImagesBase64()
         val primaryImg = allImgs.firstOrNull().orEmpty()
         val extraImgs = allImgs.drop(1)
@@ -2066,7 +2099,8 @@ class TaskRepository(
             "createdAt" to if (item.id.isBlank()) now else item.createdAt,
             "updatedAt" to now
         )
-        boardRef.collection("items").document(id).set(payload).await()
+        itemRef.set(payload).await()
+        localSharedItemsRefreshTrigger.tryEmit(code)
         runCatching { boardRef.update("updatedAt", now).await() }
         id
     }
@@ -2075,7 +2109,7 @@ class TaskRepository(
         val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
         val code = resolveTargetBoardCode(shareCode)
         if (items.isEmpty()) return@runCatching 0
-        val baseTime = System.currentTimeMillis()
+        val baseTime = monotonicSharedTimestamp(user.uid, code)
         val boardRef = sharedChecklistsCol().document(code)
         ensureBoardMembershipForWrite(boardRef, user.uid)
         var savedCount = 0
@@ -2116,11 +2150,15 @@ class TaskRepository(
             }
             batch.commit().await()
         }
+        val finalTs = baseTime + savedCount
+        setWatermark(user.uid, "shared_items_wm_$code", finalTs)
+        setKnownEmptyFlag(user.uid, "shared_items_wm_$code", false)
+        localSharedItemsRefreshTrigger.tryEmit(code)
         val distinctCategories = items
             .map { it.category.trim().ifBlank { "Supplies" }.take(100) }
             .distinctBy { it.lowercase() }
         val boardUpdates = mutableMapOf<String, Any>(
-            "updatedAt" to baseTime + savedCount
+            "updatedAt" to finalTs
         )
         if (distinctCategories.isNotEmpty()) {
             boardUpdates["categories"] = FieldValue.arrayUnion(*distinctCategories.toTypedArray())
@@ -2248,9 +2286,13 @@ class TaskRepository(
         val code = resolveTargetBoardCode(shareCode)
         val boardRef = sharedChecklistsCol().document(code)
         val itemRef = boardRef.collection("items").document(itemId)
+        val cachedItemUpdatedAt = if (appContext != null) {
+            runCatching { itemRef.get(Source.CACHE).await().getLong("updatedAt") ?: 0L }.getOrDefault(0L)
+        } else 0L
+        val now = monotonicSharedTimestamp(uid, code, cachedItemUpdatedAt)
         val updates = mapOf(
             "isChecked" to isChecked,
-            "updatedAt" to System.currentTimeMillis()
+            "updatedAt" to now
         )
         try {
             itemRef.update(updates).await()
@@ -2280,8 +2322,17 @@ class TaskRepository(
             FirestoreError.logFirestoreError(t, OperationType.DELETE, "shared_checklists/$code/items/$itemId")
             throw t
         }
+        val now = monotonicSharedTimestamp(uid, code)
+        setWatermark(uid, "shared_items_removed_$code", now)
         localSharedItemsRefreshTrigger.tryEmit(code)
-        runCatching { boardRef.update("updatedAt", System.currentTimeMillis()).await() }
+        runCatching {
+            boardRef.update(
+                mapOf(
+                    "updatedAt" to now,
+                    "lastRemovedAt" to now
+                )
+            ).await()
+        }
     }
 
     suspend fun moveSharedItemsCategory(
@@ -2300,7 +2351,7 @@ class TaskRepository(
         val boardRef = sharedChecklistsCol().document(code)
         ensureBoardMembershipForWrite(boardRef, user.uid)
 
-        val now = System.currentTimeMillis()
+        val now = monotonicSharedTimestamp(user.uid, code)
         val updates = mutableMapOf<String, Any>(
             "category" to trimmedTarget,
             "updatedAt" to now
@@ -2316,6 +2367,7 @@ class TaskRepository(
             }
             batch.commit().await()
         }
+        localSharedItemsRefreshTrigger.tryEmit(code)
         runCatching {
             boardRef.update(
                 mapOf(
@@ -2347,7 +2399,7 @@ class TaskRepository(
         ensureBoardMembershipForWrite(targetBoardRef, user.uid)
 
         val cleanOverrideCat = targetCategory?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
-        val baseTime = System.currentTimeMillis()
+        val baseTime = monotonicSharedTimestamp(user.uid, targetCode)
         var movedCount = 0
         val targetCategoriesAdded = mutableSetOf<String>()
 
@@ -2416,14 +2468,26 @@ class TaskRepository(
             throw t
         }
 
-        val now = baseTime + movedCount
-        val targetUpdates = mutableMapOf<String, Any>("updatedAt" to now)
+        val targetNow = baseTime + movedCount
+        setWatermark(user.uid, "shared_items_wm_$targetCode", targetNow)
+        setKnownEmptyFlag(user.uid, "shared_items_wm_$targetCode", false)
+        val sourceNow = monotonicSharedTimestamp(user.uid, sourceCode)
+        setWatermark(user.uid, "shared_items_removed_$sourceCode", sourceNow)
+
+        val targetUpdates = mutableMapOf<String, Any>("updatedAt" to targetNow)
         val distinctAddedCats = targetCategoriesAdded.distinctBy { it.lowercase() }
         if (distinctAddedCats.isNotEmpty()) {
             targetUpdates["categories"] = FieldValue.arrayUnion(*distinctAddedCats.toTypedArray())
         }
         runCatching { targetBoardRef.update(targetUpdates).await() }
-        runCatching { sourceBoardRef.update("updatedAt", now).await() }
+        runCatching {
+            sourceBoardRef.update(
+                mapOf(
+                    "updatedAt" to sourceNow,
+                    "lastRemovedAt" to sourceNow
+                )
+            ).await()
+        }
         localSharedItemsRefreshTrigger.tryEmit(sourceCode)
         localSharedItemsRefreshTrigger.tryEmit(targetCode)
         movedCount
@@ -2438,7 +2502,7 @@ class TaskRepository(
         val boardRef = sharedChecklistsCol().document(code)
         ensureBoardMembershipForWrite(boardRef, user.uid)
 
-        val now = System.currentTimeMillis()
+        val now = monotonicSharedTimestamp(user.uid, code)
         val updates = mapOf<String, Any>(
             "isChecked" to false,
             "updatedAt" to now
@@ -2462,7 +2526,7 @@ class TaskRepository(
         if (cleanedIds.isEmpty()) return@runCatching
         val boardRef = sharedChecklistsCol().document(code)
         ensureBoardMembershipForWrite(boardRef, user.uid)
-        val now = System.currentTimeMillis()
+        val now = monotonicSharedTimestamp(user.uid, code)
         cleanedIds.withIndex().chunked(350).forEach { chunk ->
             val batch = firestore.batch()
             chunk.forEach { (idx, id) ->
@@ -2473,6 +2537,7 @@ class TaskRepository(
             }
             batch.commit().await()
         }
+        localSharedItemsRefreshTrigger.tryEmit(code)
         runCatching { boardRef.update("updatedAt", now).await() }
     }
 
@@ -2500,7 +2565,7 @@ class TaskRepository(
         val matchingItems = allItemsSnap.documents.filter { doc ->
             doc.getString("category")?.trim()?.equals(trimmedOld, ignoreCase = true) == true
         }
-        val now = System.currentTimeMillis()
+        val now = monotonicSharedTimestamp(uid, code)
         try {
             boardRef.update(mapOf("categories" to updatedCats, "updatedAt" to now)).await()
             matchingItems.chunked(350).forEach { chunk ->
@@ -2532,6 +2597,7 @@ class TaskRepository(
             FirestoreError.logFirestoreError(t, OperationType.UPDATE, "shared_checklists/$code")
             throw t
         }
+        localSharedItemsRefreshTrigger.tryEmit(code)
     }
 
     suspend fun deleteSharedCategory(
@@ -2564,9 +2630,18 @@ class TaskRepository(
         val matchingItems = allItemsSnap.documents.filter { doc ->
             doc.getString("category")?.trim()?.equals(trimmed, ignoreCase = true) == true
         }
-        val now = System.currentTimeMillis()
+        val now = monotonicSharedTimestamp(uid, code)
+        val deletingItems = targetCategory == null && matchingItems.isNotEmpty()
         try {
-            boardRef.update(mapOf("categories" to updatedCats, "updatedAt" to now)).await()
+            val boardUpdateMap = mutableMapOf<String, Any>(
+                "categories" to updatedCats,
+                "updatedAt" to now
+            )
+            if (deletingItems) {
+                boardUpdateMap["lastRemovedAt"] = now
+                setWatermark(uid, "shared_items_removed_$code", now)
+            }
+            boardRef.update(boardUpdateMap).await()
             matchingItems.chunked(350).forEach { chunk ->
                 val batch = firestore.batch()
                 chunk.forEach { doc ->
@@ -2689,13 +2764,37 @@ class TaskRepository(
                     batch.commit().await()
                 }
                 boardRef.delete().await()
+                cachePrefs()?.edit()?.remove("${uid}_public_dir_sig")?.apply()
                 val pointerRef = sharedChecklistsCol().document(PUBLIC_DEFAULT_BOARD_ID)
                 val pointerSnap = pointerRef.get().await()
-                if (pointerSnap.exists() &&
-                    pointerSnap.getString("activeShareCode") == code &&
-                    pointerSnap.getString("ownerId").orEmpty() == uid
-                ) {
-                    runCatching { pointerRef.delete().await() }
+                if (pointerSnap.exists() && canWriteBoardSnapshot(pointerSnap, uid)) {
+                    if (pointerSnap.getString("activeShareCode") == code) {
+                        runCatching { pointerRef.delete().await() }
+                    } else {
+                        val rawDir = pointerSnap.get("boardsDirectory") as? List<*>
+                        if (rawDir != null) {
+                            val filteredDir = rawDir.mapNotNull { entry ->
+                                val map = entry as? Map<*, *> ?: return@mapNotNull null
+                                val entryCode = map["shareCode"]?.toString()?.trim()?.uppercase().orEmpty()
+                                if (entryCode.isEmpty() || entryCode == code) return@mapNotNull null
+                                val entryTitle = map["title"]?.toString()?.trim().orEmpty().ifBlank { "Shop Checklist" }
+                                val sortOrder = (map["sortOrder"] as? Number)?.toInt() ?: 0
+                                mapOf(
+                                    "shareCode" to entryCode,
+                                    "title" to entryTitle.take(120),
+                                    "sortOrder" to sortOrder
+                                )
+                            }
+                            runCatching {
+                                pointerRef.update(
+                                    mapOf(
+                                        "boardsDirectory" to filteredDir,
+                                        "updatedAt" to System.currentTimeMillis()
+                                    )
+                                ).await()
+                            }
+                        }
+                    }
                 }
             } else {
                 boardRef.update(

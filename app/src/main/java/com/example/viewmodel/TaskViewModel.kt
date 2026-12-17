@@ -2002,7 +2002,7 @@ class TaskViewModel(
         if (_uiState.value.isRefreshingCloud) return
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshingCloud = true) }
-            repository.refreshSharedBoardFromCloud(code)
+            repository.refreshSharedBoardFromCloud(code, forceFullSync = true)
                 .onSuccess { count ->
                     _uiState.update {
                         it.copy(
