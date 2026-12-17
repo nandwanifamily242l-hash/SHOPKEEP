@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.TableChart
@@ -95,11 +96,12 @@ import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.launch
 
 enum class ShopDestination(val title: String) {
-    HOME("Shop"),
+    HOME("Home"),
     PHOTOS("Photos"),
-    CHECKLIST("Checklist"),
+    LIVE_BOARDS("Live Boards"),
     BILLS("Bills"),
     SHEET("Sheet"),
+    CHECKLIST("Checklist"),
     MATRIX("Priority Grid")
 }
 
@@ -405,13 +407,14 @@ private fun AuthenticatedShopKeepContent(
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var currentDestination by rememberSaveable { mutableStateOf(ShopDestination.HOME) }
+    var openShareDialogInLiveBoards by rememberSaveable { mutableStateOf(false) }
     var showAiDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(uiState.navigateToSharedTabEvent) {
         if (uiState.navigateToSharedTabEvent > 0) {
-            currentDestination = ShopDestination.CHECKLIST
+            currentDestination = ShopDestination.LIVE_BOARDS
             viewModel.consumeSharedTabNavigation()
         }
     }
@@ -438,11 +441,12 @@ private fun AuthenticatedShopKeepContent(
     }
 
     val bottomTabs = listOf(
-        Triple(ShopDestination.HOME, "Shop", Icons.Rounded.Home),
+        Triple(ShopDestination.HOME, "Home", Icons.Rounded.Home),
         Triple(ShopDestination.PHOTOS, "Photos", Icons.Rounded.PhotoLibrary),
-        Triple(ShopDestination.CHECKLIST, "Checklist", Icons.Rounded.CheckBox),
+        Triple(ShopDestination.LIVE_BOARDS, "Live Boards", Icons.Rounded.Groups),
         Triple(ShopDestination.BILLS, "Bills", Icons.AutoMirrored.Rounded.ReceiptLong),
-        Triple(ShopDestination.SHEET, "Sheet", Icons.Rounded.TableChart)
+        Triple(ShopDestination.SHEET, "Sheet", Icons.Rounded.TableChart),
+        Triple(ShopDestination.CHECKLIST, "Checklist", Icons.Rounded.CheckBox)
     )
 
     Scaffold(
@@ -510,7 +514,8 @@ private fun AuthenticatedShopKeepContent(
                         label = {
                             Text(
                                 text = label,
-                                fontSize = 11.sp,
+                                fontSize = 9.5.sp,
+                                letterSpacing = (-0.2).sp,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -532,6 +537,7 @@ private fun AuthenticatedShopKeepContent(
                     uiState = uiState,
                     userDisplayName = user.displayName ?: "Shop Owner",
                     onOpenChecklist = { currentDestination = ShopDestination.CHECKLIST },
+                    onOpenLiveBoards = { currentDestination = ShopDestination.LIVE_BOARDS },
                     onOpenBills = { currentDestination = ShopDestination.BILLS },
                     onOpenSheet = { currentDestination = ShopDestination.SHEET },
                     onOpenPhotos = { currentDestination = ShopDestination.PHOTOS },
@@ -544,10 +550,26 @@ private fun AuthenticatedShopKeepContent(
                     onSaveZone = { id, name, desc -> viewModel.saveArea(id, name, desc) },
                     onDeleteZone = { viewModel.deleteArea(it) }
                 )
-                ShopDestination.CHECKLIST -> ChecklistScreen(
-                    uiState = uiState,
-                    viewModel = viewModel
-                )
+                ShopDestination.LIVE_BOARDS -> key("live_boards") {
+                    ChecklistScreen(
+                        uiState = uiState,
+                        viewModel = viewModel,
+                        forcedSubTab = 1,
+                        openShareDialogInitially = openShareDialogInLiveBoards,
+                        onConsumedOpenShareDialog = { openShareDialogInLiveBoards = false }
+                    )
+                }
+                ShopDestination.CHECKLIST -> key("checklist") {
+                    ChecklistScreen(
+                        uiState = uiState,
+                        viewModel = viewModel,
+                        forcedSubTab = 0,
+                        onNavigateToLiveBoards = { openShare ->
+                            openShareDialogInLiveBoards = openShare
+                            currentDestination = ShopDestination.LIVE_BOARDS
+                        }
+                    )
+                }
                 ShopDestination.BILLS -> BillsScreen(
                     uiState = uiState,
                     viewModel = viewModel

@@ -63,6 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -389,6 +390,11 @@ fun PhotosScreen(
         )
     }
 
+    LaunchedEffect(uiState.sharedChecklists, uiState.bills) {
+        viewModel.loadAllBoardsForPhotoLibrary(force = false)
+        viewModel.loadAllBillArticles(uiState.bills, force = false)
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
@@ -397,6 +403,7 @@ fun PhotosScreen(
                     onClick = {
                         appendingToAreaPhoto = null
                         viewModel.loadAllBoardsForPhotoLibrary(force = false)
+                        viewModel.loadAllBillArticles(force = false)
                         showSmartPhotoSourceDialog = true
                     },
                     modifier = Modifier.testTag("add_shop_photo_fab")

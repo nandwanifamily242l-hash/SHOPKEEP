@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.CropRotate
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -112,6 +113,7 @@ fun ChecklistPhotoNoteCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    onMove: (() -> Unit)? = null,
     onLongSelect: (() -> Unit)? = null,
     extraImagesBase64: List<String> = emptyList(),
     partyName: String = "",
@@ -301,6 +303,19 @@ fun ChecklistPhotoNoteCard(
                 footerTestTag = "photo_note_footer_$itemId",
                 onBodyClick = onEdit,
                 trailingActions = {
+                    if (onMove != null) {
+                        IconButton(
+                            onClick = onMove,
+                            modifier = Modifier.testTag("move_photo_note_$itemId")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SwapHoriz,
+                                contentDescription = "Move to another live board",
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onEdit,
                         modifier = Modifier
@@ -528,7 +543,8 @@ fun ChecklistPhotoNotePreviewDialog(
     onAddMorePhotos: (() -> Unit)? = null,
     showSelectionToggle: Boolean = true,
     sharedName: String = "",
-    showNameField: Boolean = true
+    showNameField: Boolean = true,
+    onMoveToBoard: (() -> Unit)? = null
 ) {
     val allPhotosBase64 = remember(extraImagesBase64) {
         extraImagesBase64.filter { it.isNotBlank() }
@@ -786,6 +802,19 @@ fun ChecklistPhotoNotePreviewDialog(
                                     Text(if (isSelected) "Unselect" else "Select", maxLines = 1)
                                 }
                             }
+                        }
+                    }
+                    if (onMoveToBoard != null) {
+                        OutlinedButton(
+                            onClick = onMoveToBoard,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("preview_move_to_board_button")
+                        ) {
+                            Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Move to Another Live Board", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

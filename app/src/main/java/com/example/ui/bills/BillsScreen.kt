@@ -77,6 +77,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -202,6 +203,10 @@ fun BillsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(uiState.bills) {
+        viewModel.loadAllBillArticles(uiState.bills, force = false)
+    }
 
     var selectedCategory by rememberSaveable { mutableStateOf("All") }
     var selectedParty by rememberSaveable { mutableStateOf("All") }

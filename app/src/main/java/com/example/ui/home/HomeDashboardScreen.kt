@@ -80,6 +80,7 @@ fun HomeDashboardScreen(
     uiState: ShopKeepUiState,
     userDisplayName: String,
     onOpenChecklist: () -> Unit,
+    onOpenLiveBoards: () -> Unit = onOpenChecklist,
     onOpenBills: () -> Unit = {},
     onOpenSheet: () -> Unit = {},
     onOpenPhotos: () -> Unit,
@@ -216,7 +217,7 @@ fun HomeDashboardScreen(
                             label = "Live Boards",
                             value = uiState.sharedChecklists.size.toString(),
                             modifier = Modifier.weight(1f),
-                            onClick = onOpenChecklist
+                            onClick = onOpenLiveBoards
                         )
                     }
                 }

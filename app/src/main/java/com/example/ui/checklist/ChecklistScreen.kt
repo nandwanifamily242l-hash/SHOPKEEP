@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RemoveDone
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -126,13 +128,18 @@ import java.util.UUID
 @Composable
 fun ChecklistScreen(
     uiState: ShopKeepUiState,
-    viewModel: TaskViewModel
+    viewModel: TaskViewModel,
+    forcedSubTab: Int? = null,
+    openShareDialogInitially: Boolean = false,
+    onConsumedOpenShareDialog: (() -> Unit)? = null,
+    onNavigateToLiveBoards: ((openShareDialog: Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selectedSubTab by rememberSaveable { mutableIntStateOf(0) } // 0 = My Stock, 1 = Shared Live
-    LaunchedEffect(uiState.navigateToSharedTabEvent) {
-        if (uiState.navigateToSharedTabEvent > 0) {
+    var selectedSubTab by rememberSaveable { mutableIntStateOf(forcedSubTab ?: 0) } // 0 = My Stock, 1 = Shared Live
+    val effectiveSubTab = forcedSubTab ?: selectedSubTab
+    LaunchedEffect(uiState.navigateToSharedTabEvent, forcedSubTab) {
+        if (forcedSubTab == null && uiState.navigateToSharedTabEvent > 0) {
             selectedSubTab = 1
             viewModel.consumeSharedTabNavigation()
         }
@@ -181,6 +188,12 @@ fun ChecklistScreen(
     var renamingBoardTarget by remember { mutableStateOf<SharedChecklist?>(null) }
     var showAddSharedItemDialog by remember { mutableStateOf(false) }
     var showShareDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(openShareDialogInitially) {
+        if (openShareDialogInitially) {
+            showShareDialog = true
+            onConsumedOpenShareDialog?.invoke()
+        }
+    }
     var showPhotoLibraryDialog by remember { mutableStateOf(false) }
 
     var isPersonalMultiSelectMode by rememberSaveable { mutableStateOf(false) }
@@ -188,6 +201,8 @@ fun ChecklistScreen(
     var isSharedMultiSelectMode by rememberSaveable { mutableStateOf(false) }
     var multiSelectedSharedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBulkMoveCategoryForShared by remember { mutableStateOf<Boolean?>(null) }
+    var moveSharedItemsBoardTarget by remember { mutableStateOf<List<SharedChecklistItem>?>(null) }
+    var moveSharedItemsUsedCheckedSelection by remember { mutableStateOf(false) }
     var unmarkCategoryConfirmTarget by remember { mutableStateOf<UnmarkCategoryConfirmation?>(null) }
 
     val uploadedLibraryEntries = remember(
@@ -484,10 +499,10 @@ fun ChecklistScreen(
     }
 
     BackHandler(
-        enabled = (selectedSubTab == 0 && isPersonalMultiSelectMode) ||
-            (selectedSubTab == 1 && isSharedMultiSelectMode)
+        enabled = (effectiveSubTab == 0 && isPersonalMultiSelectMode) ||
+            (effectiveSubTab == 1 && isSharedMultiSelectMode)
     ) {
-        if (selectedSubTab == 0) {
+        if (effectiveSubTab == 0) {
             isPersonalMultiSelectMode = false
             multiSelectedPersonalIds = emptySet()
         } else {
@@ -501,7 +516,7 @@ fun ChecklistScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
-                    if (selectedSubTab == 0) {
+                    if (effectiveSubTab == 0) {
                         editingPersonalItem = null
                         draftPersonalPhotos = emptyList()
                         draftPersonalPhotoTitle = ""
@@ -518,7 +533,10 @@ fun ChecklistScreen(
                 },
                 modifier = Modifier.testTag("checklist_fab")
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = "Add checklist item")
+                Icon(
+                    Icons.Rounded.Add,
+                    contentDescription = if (effectiveSubTab == 0) "Add checklist item" else "Add shared board or item"
+                )
             }
         }
     ) { innerPadding ->
@@ -527,27 +545,29 @@ fun ChecklistScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            TabRow(selectedTabIndex = selectedSubTab) {
-                Tab(
-                    selected = selectedSubTab == 0,
-                    onClick = { selectedSubTab = 0 },
-                    modifier = Modifier.height(38.dp),
-                    text = { Text("My Stock Lists", style = MaterialTheme.typography.labelLarge) }
-                )
-                Tab(
-                    selected = selectedSubTab == 1,
-                    onClick = { selectedSubTab = 1 },
-                    modifier = Modifier.height(38.dp),
-                    text = { Text("Shared Live Boards", style = MaterialTheme.typography.labelLarge) }
-                )
+            if (forcedSubTab == null) {
+                TabRow(selectedTabIndex = selectedSubTab) {
+                    Tab(
+                        selected = selectedSubTab == 0,
+                        onClick = { selectedSubTab = 0 },
+                        modifier = Modifier.height(38.dp),
+                        text = { Text("My Stock Lists", style = MaterialTheme.typography.labelLarge) }
+                    )
+                    Tab(
+                        selected = selectedSubTab == 1,
+                        onClick = { selectedSubTab = 1 },
+                        modifier = Modifier.height(38.dp),
+                        text = { Text("Shared Live Boards", style = MaterialTheme.typography.labelLarge) }
+                    )
+                }
             }
             if (isPreparingPhotos) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            val showStickyPersonalBar = selectedSubTab == 0 &&
+            val showStickyPersonalBar = effectiveSubTab == 0 &&
                 (isPersonalMultiSelectMode || selectedPersonalPhotoCount > 0)
-            val showStickySharedBar = selectedSubTab == 1 &&
+            val showStickySharedBar = effectiveSubTab == 1 &&
                 (isSharedMultiSelectMode || selectedSharedPhotoCount > 0)
             if (showStickyPersonalBar || showStickySharedBar) {
                 val isSharedBar = showStickySharedBar
@@ -560,77 +580,166 @@ fun ChecklistScreen(
                         .fillMaxWidth()
                         .testTag(if (isSharedBar) "shared_selection_sticky_bar" else "personal_selection_sticky_bar")
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = when {
-                                    activeCount > 0 -> "$activeCount photo(s) selected"
-                                    else -> "Tap photos to select"
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            if (isMultiMode && activeCount == 0) {
-                                Text(
-                                    text = "Select multiple photos to move categories",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
-                                )
+                    if (isSharedBar) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = when {
+                                            activeCount > 0 -> "$activeCount photo(s) selected"
+                                            else -> "Tap photos to select"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    if (isMultiMode && activeCount == 0) {
+                                        Text(
+                                            text = "Select photos to move category or board",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        if (isSharedMultiSelectMode) {
+                                            isSharedMultiSelectMode = false
+                                            multiSelectedSharedIds = emptySet()
+                                        } else {
+                                            viewModel.unselectAllSharedPhotos()
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .testTag("unselect_all_shared_photos_button")
+                                ) {
+                                    Text(if (isMultiMode) "Done" else "Unselect")
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Button(
+                                    onClick = { showBulkMoveCategoryForShared = true },
+                                    enabled = activeCount > 0,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .testTag("shared_bulk_change_category_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Folder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Category", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
+                                FilledTonalButton(
+                                    onClick = {
+                                        val selectedList = uiState.activeSharedItems.filter {
+                                            it.id in effectiveSharedSelectedIds
+                                        }
+                                        if (selectedList.isNotEmpty()) {
+                                            moveSharedItemsUsedCheckedSelection = !isSharedMultiSelectMode
+                                            moveSharedItemsBoardTarget = selectedList
+                                        }
+                                    },
+                                    enabled = activeCount > 0,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .testTag("shared_bulk_move_board_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SwapHoriz,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Move Board", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
                             }
                         }
-                        Button(
-                            onClick = { showBulkMoveCategoryForShared = isSharedBar },
-                            enabled = activeCount > 0,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    } else {
+                        Row(
                             modifier = Modifier
-                                .height(34.dp)
-                                .testTag(if (isSharedBar) "shared_bulk_change_category_button" else "personal_bulk_change_category_button")
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Folder,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text("Change Category", style = MaterialTheme.typography.labelMedium)
-                        }
-                        TextButton(
-                            onClick = {
-                                if (isSharedBar) {
-                                    if (isSharedMultiSelectMode) {
-                                        isSharedMultiSelectMode = false
-                                        multiSelectedSharedIds = emptySet()
-                                    } else {
-                                        viewModel.unselectAllSharedPhotos()
-                                    }
-                                } else {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when {
+                                        activeCount > 0 -> "$activeCount photo(s) selected"
+                                        else -> "Tap photos to select"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                if (isMultiMode && activeCount == 0) {
+                                    Text(
+                                        text = "Select multiple photos to move categories",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = { showBulkMoveCategoryForShared = false },
+                                enabled = activeCount > 0,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("personal_bulk_change_category_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Folder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Change Category", style = MaterialTheme.typography.labelMedium)
+                            }
+                            TextButton(
+                                onClick = {
                                     if (isPersonalMultiSelectMode) {
                                         isPersonalMultiSelectMode = false
                                         multiSelectedPersonalIds = emptySet()
                                     } else {
                                         viewModel.unselectAllChecklistPhotos()
                                     }
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .height(34.dp)
-                                .testTag(if (isSharedBar) "unselect_all_shared_photos_button" else "unselect_all_photos_button")
-                        ) {
-                            Text(if (isMultiMode) "Done" else "Unselect")
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("unselect_all_photos_button")
+                            ) {
+                                Text(if (isMultiMode) "Done" else "Unselect")
+                            }
                         }
                     }
                 }
             }
 
-            if (selectedSubTab == 0) {
+            if (effectiveSubTab == 0) {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -755,8 +864,12 @@ fun ChecklistScreen(
                                     selected = true,
                                     onClick = {
                                         viewModel.publishPersonalListToPublicBoard {
-                                            selectedSubTab = 1
-                                            showShareDialog = true
+                                            if (forcedSubTab != null && onNavigateToLiveBoards != null) {
+                                                onNavigateToLiveBoards(true)
+                                            } else {
+                                                selectedSubTab = 1
+                                                showShareDialog = true
+                                            }
                                         }
                                     },
                                     leadingIcon = {
@@ -1688,6 +1801,10 @@ fun ChecklistScreen(
                                                         draftSharedPhotos = photoItem.allImagesBase64()
                                                         showAddSharedItemDialog = true
                                                     },
+                                                    onMove = {
+                                                        moveSharedItemsUsedCheckedSelection = photoItem.isChecked
+                                                        moveSharedItemsBoardTarget = listOf(photoItem)
+                                                    },
                                                     onDelete = { viewModel.deleteSharedItem(photoItem.id) },
                                                     modifier = cardModifier,
                                                     partyName = photoItem.partyName,
@@ -1816,6 +1933,10 @@ fun ChecklistScreen(
                                                         editingSharedItem = photoItem
                                                         draftSharedPhotos = photoItem.allImagesBase64()
                                                         showAddSharedItemDialog = true
+                                                    },
+                                                    onMove = {
+                                                        moveSharedItemsUsedCheckedSelection = photoItem.isChecked
+                                                        moveSharedItemsBoardTarget = listOf(photoItem)
                                                     },
                                                     onDelete = { viewModel.deleteSharedItem(photoItem.id) },
                                                     modifier = cardModifier,
@@ -2526,6 +2647,23 @@ fun ChecklistScreen(
                         sharedNameTestTag = "shared_item_shared_name_input",
                         categoryTestTag = "shared_item_category_input"
                     )
+                    val movingItem = editingSharedItem
+                    if (movingItem != null) {
+                        OutlinedButton(
+                            onClick = {
+                                moveSharedItemsUsedCheckedSelection = movingItem.isChecked
+                                resetSharedItemDialog()
+                                moveSharedItemsBoardTarget = listOf(movingItem)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("edit_shared_move_board_button")
+                        ) {
+                            Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Move to Another Live Board")
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -2734,6 +2872,11 @@ fun ChecklistScreen(
                     draftSharedPhotos = latest.allImagesBase64()
                     previewSharedPhotoItem = null
                     showAddSharedItemDialog = true
+                },
+                onMoveToBoard = {
+                    moveSharedItemsUsedCheckedSelection = latest.isChecked
+                    previewSharedPhotoItem = null
+                    moveSharedItemsBoardTarget = listOf(latest)
                 }
             )
         } else {
@@ -2990,7 +3133,11 @@ fun ChecklistScreen(
     }
 
     if (showPhotoLibraryDialog) {
-        val defaultTargetKey = if (selectedSubTab == 1 && uiState.activeSharedCode != null) {
+        LaunchedEffect(Unit) {
+            viewModel.loadAllBoardsForPhotoLibrary(force = false)
+            viewModel.loadAllBillArticles(force = false)
+        }
+        val defaultTargetKey = if (effectiveSubTab == 1 && uiState.activeSharedCode != null) {
             uiState.activeSharedCode!!
         } else {
             UploadedPhotoLibrary.TARGET_PERSONAL_STOCK
@@ -3267,6 +3414,267 @@ fun ChecklistScreen(
             )
         } else {
             showBulkMoveCategoryForShared = null
+        }
+    }
+
+    moveSharedItemsBoardTarget?.let { itemsToMove ->
+        val sourceCode = uiState.activeSharedCode?.trim()?.uppercase().orEmpty()
+        LaunchedEffect(sourceCode) {
+            viewModel.loadAllBoardsForPhotoLibrary(force = false)
+        }
+        val otherBoards = remember(uiState.sharedChecklists, sourceCode, uiState.sharedBoardSortOption) {
+            viewModel.sortedSharedBoards(
+                uiState.sharedChecklists.filterNot { it.shareCode.equals(sourceCode, ignoreCase = true) },
+                uiState.sharedBoardSortOption
+            )
+        }
+        var selectedTargetCode by remember(otherBoards, sourceCode) {
+            mutableStateOf(otherBoards.firstOrNull()?.shareCode.orEmpty())
+        }
+        var newBoardNameInput by remember(sourceCode, itemsToMove.size) { mutableStateOf("") }
+        var targetCategoryOverride by remember(sourceCode, itemsToMove.size) { mutableStateOf("") }
+        var unmarkAfterBoardMove by remember(sourceCode, moveSharedItemsUsedCheckedSelection) {
+            mutableStateOf(moveSharedItemsUsedCheckedSelection)
+        }
+
+        val selectedDestBoard = otherBoards.firstOrNull {
+            it.shareCode.equals(selectedTargetCode, ignoreCase = true)
+        }
+        val destCategories = remember(selectedDestBoard, uiState.sharedBoardItemsCache, newBoardNameInput) {
+            if (newBoardNameInput.isNotBlank()) {
+                uiState.defaultSharedCategories
+            } else if (selectedDestBoard != null) {
+                val itemCats = uiState.sharedBoardItemsCache[selectedDestBoard.shareCode]
+                    .orEmpty()
+                    .map { it.category }
+                (selectedDestBoard.categories + itemCats)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinctBy { it.lowercase() }
+                    .sortedBy { it.lowercase() }
+            } else {
+                emptyList()
+            }
+        }
+        val canConfirmMove = newBoardNameInput.trim().isNotEmpty() || selectedTargetCode.isNotBlank()
+
+        if (itemsToMove.isNotEmpty()) {
+            AlertDialog(
+                onDismissRequest = { moveSharedItemsBoardTarget = null },
+                title = {
+                    Text(
+                        text = "Move to Live Board (${itemsToMove.size} photo${if (itemsToMove.size == 1) "" else "s"})",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (otherBoards.isNotEmpty()) {
+                            Text(
+                                text = "Choose destination Live Board:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 180.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                otherBoards.forEach { board ->
+                                    val isChosen = newBoardNameInput.isBlank() &&
+                                        selectedTargetCode.equals(board.shareCode, ignoreCase = true)
+                                    val boardItemCount = uiState.sharedBoardItemsCache[board.shareCode]?.size
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isChosen) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isChosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                selectedTargetCode = board.shareCode
+                                                newBoardNameInput = ""
+                                            }
+                                            .testTag("move_board_target_${board.shareCode}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = board.title.ifBlank { board.shareCode },
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = if (isChosen) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (isChosen) {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = buildString {
+                                                        append(board.shareCode)
+                                                        if (boardItemCount != null) {
+                                                            append(" • $boardItemCount item")
+                                                            if (boardItemCount != 1) append("s")
+                                                        }
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (isChosen) {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    }
+                                                )
+                                            }
+                                            if (isChosen) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "You do not have another Live Board yet. Enter a name below to create a new Live Board and move the selected item(s) there.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = newBoardNameInput,
+                            onValueChange = { newBoardNameInput = it },
+                            label = {
+                                Text(
+                                    if (otherBoards.isNotEmpty()) "Or create new Live Board"
+                                    else "New Live Board name"
+                                )
+                            },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("move_board_new_board_input")
+                        )
+
+                        OutlinedTextField(
+                            value = targetCategoryOverride,
+                            onValueChange = { targetCategoryOverride = it },
+                            label = { Text("Category on destination board (optional)") },
+                            placeholder = { Text("Leave blank to keep current category") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("move_board_category_override_input")
+                        )
+
+                        if (destCategories.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = targetCategoryOverride.isBlank(),
+                                    onClick = { targetCategoryOverride = "" },
+                                    label = { Text("Keep current") }
+                                )
+                                destCategories.forEach { cat ->
+                                    FilterChip(
+                                        selected = targetCategoryOverride.equals(cat, ignoreCase = true),
+                                        onClick = { targetCategoryOverride = cat },
+                                        label = { Text(cat) }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (moveSharedItemsUsedCheckedSelection) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { unmarkAfterBoardMove = !unmarkAfterBoardMove }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = unmarkAfterBoardMove,
+                                    onCheckedChange = { unmarkAfterBoardMove = it }
+                                )
+                                Text(
+                                    text = "Unmark photos after moving",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val ids = itemsToMove.map { it.id }
+                            val catOverride = targetCategoryOverride.trim().ifBlank { null }
+                            val cleanNewBoard = newBoardNameInput.trim()
+                            if (cleanNewBoard.isNotEmpty()) {
+                                viewModel.createSharedBoardAndMoveItems(
+                                    newBoardTitle = cleanNewBoard,
+                                    itemIds = ids,
+                                    targetCategory = catOverride,
+                                    unmarkAfterMove = unmarkAfterBoardMove
+                                )
+                            } else if (selectedTargetCode.isNotBlank()) {
+                                viewModel.moveSharedItemsToBoard(
+                                    itemIds = ids,
+                                    targetBoardCode = selectedTargetCode,
+                                    targetCategory = catOverride,
+                                    unmarkAfterMove = unmarkAfterBoardMove
+                                )
+                            }
+                            isSharedMultiSelectMode = false
+                            multiSelectedSharedIds = emptySet()
+                            moveSharedItemsBoardTarget = null
+                        },
+                        enabled = canConfirmMove,
+                        modifier = Modifier.testTag("confirm_move_to_board_button")
+                    ) {
+                        Text("Move (${itemsToMove.size})")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { moveSharedItemsBoardTarget = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        } else {
+            moveSharedItemsBoardTarget = null
         }
     }
 

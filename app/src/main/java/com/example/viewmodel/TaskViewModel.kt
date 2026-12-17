@@ -154,6 +154,7 @@ class TaskViewModel(
     private var pendingAlbumSyncFollowUp: Boolean = false
     private var pendingAlbumSyncTreeUri: String? = null
     private var lastQuotaErrorBannerAtMs: Long = 0L
+    private var lastSilentAutoSyncStartedAtMs: Long = 0L
 
     init {
         viewModelScope.launch {
@@ -361,7 +362,6 @@ class TaskViewModel(
                         } else if (!activeStillExists && boards.isEmpty()) {
                             selectSharedChecklist(null)
                         }
-                        loadAllBoardsForPhotoLibrary(force = false)
                         viewModelScope.launch {
                             repository.syncPublicBoardsDirectory(boards)
                         }
@@ -372,7 +372,6 @@ class TaskViewModel(
                     .catch { handleFlowError(it, "users/$uid/bills", "Bills") }
                     .collect { bills ->
                         _uiState.update { it.copy(bills = bills) }
-                        loadAllBillArticles(bills, force = false)
                     }
             },
             viewModelScope.launch {
@@ -1622,24 +1621,48 @@ class TaskViewModel(
     }
 
     fun unselectAllChecklistPhotos() {
+        val targetIds = _uiState.value.checklistItems
+            .filter { !it.isDeleted && it.imageBase64.isNotBlank() && it.isChecked }
+            .map { it.id }
+        if (targetIds.isEmpty()) return
+        val targetSet = targetIds.toSet()
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            state.copy(
+                checklistItems = state.checklistItems.map { item ->
+                    if (item.id in targetSet) item.copy(isChecked = false, updatedAt = now) else item
+                }
+            )
+        }
         viewModelScope.launch {
-            val selectedPhotos = _uiState.value.checklistItems.filter {
-                !it.isDeleted && it.imageBase64.isNotBlank() && it.isChecked
-            }
-            selectedPhotos.forEach { item ->
-                repository.upsertChecklistItem(item.copy(isChecked = false))
-                    .onFailure { t ->
-                        reportActionError(t, "users/self/checklist_items")
-                    }
-            }
+            repository.unmarkChecklistItems(targetIds)
+                .onFailure { t ->
+                    reportActionError(t, "users/self/checklist_items", OperationType.UPDATE)
+                }
         }
     }
 
     fun toggleChecklistItem(item: ChecklistItem) {
+        val nextChecked = !item.isChecked
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            state.copy(
+                checklistItems = state.checklistItems.map {
+                    if (it.id == item.id) it.copy(isChecked = nextChecked, updatedAt = now) else it
+                }
+            )
+        }
         viewModelScope.launch {
-            repository.upsertChecklistItem(item.copy(isChecked = !item.isChecked))
+            repository.toggleChecklistItemChecked(item.id, nextChecked)
                 .onFailure { t ->
-                    reportActionError(t, "users/self/checklist_items")
+                    _uiState.update { state ->
+                        state.copy(
+                            checklistItems = state.checklistItems.map {
+                                if (it.id == item.id) it.copy(isChecked = item.isChecked) else it
+                            }
+                        )
+                    }
+                    reportActionError(t, "users/self/checklist_items", OperationType.UPDATE)
                 }
         }
     }
@@ -2318,25 +2341,55 @@ class TaskViewModel(
     }
 
     fun unselectAllSharedPhotos() {
-        val code = _uiState.value.activeSharedCode ?: return
+        val code = _uiState.value.activeSharedCode?.trim()?.uppercase() ?: return
+        val targetIds = _uiState.value.activeSharedItems
+            .filter { it.imageBase64.isNotBlank() && it.isChecked }
+            .map { it.id }
+        if (targetIds.isEmpty()) return
+        val targetSet = targetIds.toSet()
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            val updatedItems = state.activeSharedItems.map { item ->
+                if (item.id in targetSet) item.copy(isChecked = false, updatedAt = now) else item
+            }
+            state.copy(
+                activeSharedItems = updatedItems,
+                sharedBoardItemsCache = state.sharedBoardItemsCache + (code to updatedItems)
+            )
+        }
         viewModelScope.launch {
-            val selectedPhotos = _uiState.value.activeSharedItems.filter {
-                it.imageBase64.isNotBlank() && it.isChecked
-            }
-            selectedPhotos.forEach { item ->
-                repository.upsertSharedItem(code, item.copy(isChecked = false))
-                    .onFailure { t ->
-                        reportActionError(t, "shared_checklists/$code/items", OperationType.UPDATE)
-                    }
-            }
+            repository.unmarkSharedItems(code, targetIds)
+                .onFailure { t ->
+                    reportActionError(t, "shared_checklists/$code/items", OperationType.UPDATE)
+                }
         }
     }
 
     fun toggleSharedItem(item: SharedChecklistItem) {
-        val code = _uiState.value.activeSharedCode ?: return
+        val code = _uiState.value.activeSharedCode?.trim()?.uppercase() ?: return
+        val nextChecked = !item.isChecked
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            val updatedItems = state.activeSharedItems.map {
+                if (it.id == item.id) it.copy(isChecked = nextChecked, updatedAt = now) else it
+            }
+            state.copy(
+                activeSharedItems = updatedItems,
+                sharedBoardItemsCache = state.sharedBoardItemsCache + (code to updatedItems)
+            )
+        }
         viewModelScope.launch {
-            repository.upsertSharedItem(code, item.copy(isChecked = !item.isChecked))
+            repository.toggleSharedItemChecked(code, item.id, nextChecked)
                 .onFailure { t ->
+                    _uiState.update { state ->
+                        val revertedItems = state.activeSharedItems.map {
+                            if (it.id == item.id) it.copy(isChecked = item.isChecked) else it
+                        }
+                        state.copy(
+                            activeSharedItems = revertedItems,
+                            sharedBoardItemsCache = state.sharedBoardItemsCache + (code to revertedItems)
+                        )
+                    }
                     reportActionError(t, "shared_checklists/$code/items", OperationType.UPDATE)
                 }
         }
@@ -2420,6 +2473,163 @@ class TaskViewModel(
             repository.moveSharedItemsCategory(code, cleanIds.toList(), cleanCat, unmarkAfterMove)
                 .onFailure { t ->
                     reportActionError(t, "shared_checklists/$code/items", OperationType.UPDATE)
+                }
+        }
+    }
+
+    fun moveSharedItemsToBoard(
+        itemIds: List<String>,
+        targetBoardCode: String,
+        targetCategory: String? = null,
+        unmarkAfterMove: Boolean = false
+    ) {
+        val sourceCode = _uiState.value.activeSharedCode?.trim()?.uppercase() ?: return
+        val destCode = targetBoardCode.trim().uppercase()
+        if (destCode.isEmpty() || destCode == sourceCode) return
+
+        val cleanIds = itemIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (cleanIds.isEmpty()) return
+
+        val snapshotItems = _uiState.value.activeSharedItems
+        val itemsToMove = snapshotItems.filter { it.id in cleanIds }
+        if (itemsToMove.isEmpty()) return
+
+        val cleanTargetCat = targetCategory?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
+        val destBoard = _uiState.value.sharedChecklists.firstOrNull {
+            it.shareCode.equals(destCode, ignoreCase = true)
+        }
+        val destTitle = destBoard?.title?.ifBlank { destCode } ?: destCode
+        val now = System.currentTimeMillis()
+        val movedPreviewCopies = itemsToMove.map { item ->
+            item.copy(
+                category = cleanTargetCat ?: item.category.ifBlank { "Supplies" },
+                isChecked = if (unmarkAfterMove) false else item.isChecked,
+                updatedAt = now
+            )
+        }
+
+        _uiState.update { state ->
+            val remainingSource = state.activeSharedItems.filterNot { it.id in cleanIds }
+            val existingDestCache = state.sharedBoardItemsCache[destCode].orEmpty()
+            val addedCats = movedPreviewCopies.map { it.category }.distinctBy { it.lowercase() }
+            val updatedBoards = state.sharedChecklists.map { board ->
+                if (board.shareCode.equals(destCode, ignoreCase = true)) {
+                    board.copy(
+                        categories = (board.categories + addedCats)
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinctBy { it.lowercase() },
+                        updatedAt = now
+                    )
+                } else {
+                    board
+                }
+            }
+            state.copy(
+                sharedChecklists = updatedBoards,
+                activeSharedItems = remainingSource,
+                sharedBoardItemsCache = state.sharedBoardItemsCache +
+                    (sourceCode to remainingSource) +
+                    (destCode to (movedPreviewCopies + existingDestCache)),
+                statusBanner = "Moving ${itemsToMove.size} item(s) to \"$destTitle\"..."
+            )
+        }
+
+        viewModelScope.launch {
+            repository.moveSharedItemsToBoard(
+                sourceShareCode = sourceCode,
+                targetShareCode = destCode,
+                items = itemsToMove,
+                targetCategory = cleanTargetCat,
+                unmarkAfterMove = unmarkAfterMove
+            ).onSuccess { count ->
+                _uiState.update { state ->
+                    state.copy(statusBanner = "Moved $count item(s) to \"$destTitle\"")
+                }
+            }.onFailure { t ->
+                _uiState.update { state ->
+                    val restored = if (state.activeSharedCode.equals(sourceCode, ignoreCase = true)) {
+                        snapshotItems
+                    } else {
+                        state.activeSharedItems
+                    }
+                    state.copy(
+                        activeSharedItems = restored,
+                        sharedBoardItemsCache = state.sharedBoardItemsCache + (sourceCode to snapshotItems)
+                    )
+                }
+                reportActionError(t, "shared_checklists/$destCode/items", OperationType.WRITE)
+            }
+        }
+    }
+
+    fun createSharedBoardAndMoveItems(
+        newBoardTitle: String,
+        itemIds: List<String>,
+        targetCategory: String? = null,
+        unmarkAfterMove: Boolean = false
+    ) {
+        val cleanTitle = newBoardTitle.trim().take(120)
+        val sourceCode = _uiState.value.activeSharedCode?.trim()?.uppercase() ?: return
+        val cleanIds = itemIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (cleanTitle.isEmpty() || cleanIds.isEmpty()) return
+
+        val snapshotItems = _uiState.value.activeSharedItems
+        val itemsToMove = snapshotItems.filter { it.id in cleanIds }
+        if (itemsToMove.isEmpty()) return
+
+        val cleanTargetCat = targetCategory?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
+        val initialCats = DefaultSharedCategoryHelper.normalize(
+            _uiState.value.defaultSharedCategories + listOfNotNull(cleanTargetCat) + itemsToMove.map { it.category }
+        )
+
+        viewModelScope.launch {
+            repository.createSharedChecklist(cleanTitle, initialCategories = initialCats)
+                .onSuccess { newCode ->
+                    val now = System.currentTimeMillis()
+                    val movedCopies = itemsToMove.map { item ->
+                        item.copy(
+                            category = cleanTargetCat ?: item.category.ifBlank { "Supplies" },
+                            isChecked = if (unmarkAfterMove) false else item.isChecked,
+                            updatedAt = now
+                        )
+                    }
+                    _uiState.update { state ->
+                        val remainingSource = state.activeSharedItems.filterNot { it.id in cleanIds }
+                        state.copy(
+                            activeSharedItems = remainingSource,
+                            sharedBoardItemsCache = state.sharedBoardItemsCache +
+                                (sourceCode to remainingSource) +
+                                (newCode to movedCopies)
+                        )
+                    }
+                    repository.moveSharedItemsToBoard(
+                        sourceShareCode = sourceCode,
+                        targetShareCode = newCode,
+                        items = itemsToMove,
+                        targetCategory = cleanTargetCat,
+                        unmarkAfterMove = unmarkAfterMove
+                    ).onSuccess { count ->
+                        _uiState.update {
+                            it.copy(statusBanner = "Moved $count item(s) to new board \"$cleanTitle\"")
+                        }
+                    }.onFailure { t ->
+                        _uiState.update { state ->
+                            val restored = if (state.activeSharedCode.equals(sourceCode, ignoreCase = true)) {
+                                snapshotItems
+                            } else {
+                                state.activeSharedItems
+                            }
+                            state.copy(
+                                activeSharedItems = restored,
+                                sharedBoardItemsCache = state.sharedBoardItemsCache + (sourceCode to snapshotItems)
+                            )
+                        }
+                        reportActionError(t, "shared_checklists/$newCode/items", OperationType.WRITE)
+                    }
+                }
+                .onFailure { t ->
+                    reportActionError(t, "shared_checklists", OperationType.CREATE)
                 }
         }
     }
@@ -3634,6 +3844,8 @@ class TaskViewModel(
         )
 
     companion object {
+        private const val SILENT_AUTO_SYNC_COOLDOWN_MS = 5L * 60L * 1000L
+
         internal fun computeVisiblePhotoCategories(
             defaultCategories: List<String>,
             customCategories: List<String>,
@@ -3910,6 +4122,10 @@ class TaskViewModel(
         val rules = AlbumAutoSyncManager.getRules(appContext)
         if (rules.isEmpty()) return
         if (targetTreeUri == null && rules.none { it.autoSyncEnabled }) return
+        if (silent && targetTreeUri == null) {
+            val now = System.currentTimeMillis()
+            if (now - lastSilentAutoSyncStartedAtMs < SILENT_AUTO_SYNC_COOLDOWN_MS) return
+        }
         if (_uiState.value.isSyncingAlbums) {
             if (!silent) {
                 currentAlbumSyncReportErrors = true
@@ -3924,6 +4140,9 @@ class TaskViewModel(
             return
         }
 
+        if (silent && targetTreeUri == null) {
+            lastSilentAutoSyncStartedAtMs = System.currentTimeMillis()
+        }
         currentAlbumSyncReportErrors = !silent
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingAlbums = true) }

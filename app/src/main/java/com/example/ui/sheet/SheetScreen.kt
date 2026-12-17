@@ -66,6 +66,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -136,6 +137,10 @@ fun SheetScreen(
     viewModel: TaskViewModel
 ) {
     val context = LocalContext.current
+    LaunchedEffect(uiState.sharedChecklists, uiState.bills) {
+        viewModel.loadAllBoardsForPhotoLibrary(force = false)
+        viewModel.loadAllBillArticles(uiState.bills, force = false)
+    }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedSource by rememberSaveable { mutableStateOf<InventorySource?>(null) }
     var quickFilter by rememberSaveable { mutableStateOf(InventoryQuickFilter.ALL) }

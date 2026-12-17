@@ -1165,6 +1165,15 @@ class TaskRepository(
         ).await()
     }
 
+    suspend fun toggleChecklistItemChecked(itemId: String, isChecked: Boolean): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val now = System.currentTimeMillis()
+        checklistItemsCol(uid).document(itemId).update(
+            mapOf("isChecked" to isChecked, "updatedAt" to now)
+        ).await()
+        localChecklistRefreshTrigger.tryEmit(Unit)
+    }
+
     suspend fun reorderPersonalChecklistItems(orderedItemIds: List<String>): Result<Unit> = runCatching {
         val uid = requireUid()
         val cleanedIds = orderedItemIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -2230,6 +2239,35 @@ class TaskRepository(
         }
     }
 
+    suspend fun toggleSharedItemChecked(
+        shareCode: String,
+        itemId: String,
+        isChecked: Boolean
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val code = resolveTargetBoardCode(shareCode)
+        val boardRef = sharedChecklistsCol().document(code)
+        val itemRef = boardRef.collection("items").document(itemId)
+        val updates = mapOf(
+            "isChecked" to isChecked,
+            "updatedAt" to System.currentTimeMillis()
+        )
+        try {
+            itemRef.update(updates).await()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            val fsEx = (t as? FirebaseFirestoreException) ?: (t.cause as? FirebaseFirestoreException)
+            if (fsEx?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                ensureBoardMembershipForWrite(boardRef, uid)
+                itemRef.update(updates).await()
+            } else {
+                FirestoreError.logFirestoreError(t, OperationType.UPDATE, "shared_checklists/$code/items/$itemId")
+                throw t
+            }
+        }
+        localSharedItemsRefreshTrigger.tryEmit(code)
+    }
+
     suspend fun deleteSharedItem(shareCode: String, itemId: String): Result<Unit> = runCatching {
         val uid = requireUid()
         val code = resolveTargetBoardCode(shareCode)
@@ -2287,6 +2325,108 @@ class TaskRepository(
             ).await()
         }
         cleanIds.size
+    }
+
+    suspend fun moveSharedItemsToBoard(
+        sourceShareCode: String,
+        targetShareCode: String,
+        items: List<SharedChecklistItem>,
+        targetCategory: String? = null,
+        unmarkAfterMove: Boolean = false
+    ): Result<Int> = runCatching {
+        val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
+        val sourceCode = resolveTargetBoardCode(sourceShareCode)
+        val targetCode = resolveTargetBoardCode(targetShareCode)
+        require(sourceCode != targetCode) { "Choose a different Live Board to move photos" }
+        val validItems = items.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        if (validItems.isEmpty()) return@runCatching 0
+
+        val sourceBoardRef = sharedChecklistsCol().document(sourceCode)
+        val targetBoardRef = sharedChecklistsCol().document(targetCode)
+        ensureBoardMembershipForWrite(sourceBoardRef, user.uid)
+        ensureBoardMembershipForWrite(targetBoardRef, user.uid)
+
+        val cleanOverrideCat = targetCategory?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
+        val baseTime = System.currentTimeMillis()
+        var movedCount = 0
+        val targetCategoriesAdded = mutableSetOf<String>()
+
+        try {
+            // 1) Write copies to destination board first in chunks of 5 (safe for base64 payload limits)
+            validItems.chunked(5).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { item ->
+                    val newId = UUID.randomUUID().toString()
+                    val ts = baseTime + movedCount
+                    val allImgs = item.allImagesBase64()
+                    val primaryImg = allImgs.firstOrNull().orEmpty()
+                    val extraImgs = allImgs.drop(1)
+                    val resolvedCategory = (cleanOverrideCat ?: item.category.trim())
+                        .ifBlank { "Supplies" }
+                        .take(100)
+                    targetCategoriesAdded += resolvedCategory
+                    val resolvedTitle = item.title.trim()
+                        .ifBlank { if (primaryImg.isNotBlank()) "Photo Note" else "Stock Item" }
+                        .take(200)
+                    val payload = mapOf(
+                        "title" to resolvedTitle,
+                        "sharedName" to item.sharedName.trim().take(200),
+                        "partyName" to item.partyName.trim(),
+                        "price" to item.price.trim(),
+                        "purchase" to item.purchase.trim(),
+                        "quantity" to item.quantity.trim(),
+                        "category" to resolvedCategory,
+                        "tags" to item.tags.trim(),
+                        "notes" to item.notes.trim(),
+                        "piecesLeft" to item.piecesLeft.trim(),
+                        "piecesLeftDate" to item.piecesLeftDate.trim(),
+                        "piecesLeftHistory" to piecesLeftHistoryToMaps(
+                            resolvePiecesLeftHistory(item.piecesLeftHistory, item.piecesLeft, item.piecesLeftDate)
+                        ),
+                        "isChecked" to if (unmarkAfterMove) false else item.isChecked,
+                        "imageBase64" to primaryImg,
+                        "extraImagesBase64" to extraImgs,
+                        "orderIndex" to item.orderIndex,
+                        "addedByUid" to item.addedByUid.ifBlank { user.uid },
+                        "addedByName" to item.addedByName.ifBlank { user.displayName ?: "Shop Owner" },
+                        "createdAt" to if (item.createdAt > 0L) item.createdAt else ts,
+                        "updatedAt" to ts
+                    )
+                    batch.set(targetBoardRef.collection("items").document(newId), payload)
+                    movedCount++
+                }
+                batch.commit().await()
+            }
+
+            // 2) Delete from source board only after destination writes succeed
+            validItems.chunked(350).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { item ->
+                    batch.delete(sourceBoardRef.collection("items").document(item.id))
+                }
+                batch.commit().await()
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            FirestoreError.logFirestoreError(
+                t,
+                OperationType.WRITE,
+                "shared_checklists/$sourceCode->shared_checklists/$targetCode"
+            )
+            throw t
+        }
+
+        val now = baseTime + movedCount
+        val targetUpdates = mutableMapOf<String, Any>("updatedAt" to now)
+        val distinctAddedCats = targetCategoriesAdded.distinctBy { it.lowercase() }
+        if (distinctAddedCats.isNotEmpty()) {
+            targetUpdates["categories"] = FieldValue.arrayUnion(*distinctAddedCats.toTypedArray())
+        }
+        runCatching { targetBoardRef.update(targetUpdates).await() }
+        runCatching { sourceBoardRef.update("updatedAt", now).await() }
+        localSharedItemsRefreshTrigger.tryEmit(sourceCode)
+        localSharedItemsRefreshTrigger.tryEmit(targetCode)
+        movedCount
     }
 
     suspend fun unmarkSharedItems(shareCode: String, itemIds: List<String>): Result<Int> = runCatching {
