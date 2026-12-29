@@ -24,7 +24,6 @@ import {
   onSnapshot,
   setDoc,
   updateDoc,
-  deleteDoc,
   writeBatch,
   query,
   where,
@@ -512,8 +511,42 @@ function setLiveBadgeState(offline, labelText) {
   liveBadge.textContent = labelText || (isOfflineCacheMode ? "CACHED OFFLINE" : "LIVE SYNC");
 }
 
+function isItemDeleted(item) {
+  return item?.isDeleted === true;
+}
+
 function itemWatermarkTs(item) {
   return Math.max(toMillis(item?.updatedAt), toMillis(item?.createdAt));
+}
+
+async function softDeleteSharedItem(boardCode, item) {
+  const now = nextMonotonicTimestamp(boardCode, item);
+  const existingCreatedAt = toMillis(item?.createdAt) || now;
+  await setDoc(doc(db, "shared_checklists", boardCode, "items", item.id), {
+    title: "_deleted",
+    sharedName: "",
+    partyName: "",
+    price: "",
+    purchase: "",
+    quantity: "",
+    category: "_deleted",
+    tags: "",
+    notes: "",
+    piecesLeft: "",
+    piecesLeftDate: "",
+    piecesLeftHistory: [],
+    isChecked: false,
+    isDeleted: true,
+    imageBase64: "",
+    extraImagesBase64: [],
+    createdAt: existingCreatedAt,
+    updatedAt: now
+  });
+  // Do NOT bump lastRemovedAt: soft-delete propagates via updatedAt delta listener in 1 read per device.
+  await updateDoc(doc(db, "shared_checklists", boardCode), {
+    updatedAt: now
+  }).catch(() => {});
+  return now;
 }
 
 function maxItemsWatermark(items) {
@@ -1530,15 +1563,8 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
         if (!canManageStock()) return;
         const boardCode = activeCode;
         try {
-          await deleteDoc(doc(db, "shared_checklists", boardCode, "items", item.id));
-          const now = nextMonotonicTimestamp(boardCode, item);
-          setWebRemovedAt(boardCode, now);
-          await updateDoc(doc(db, "shared_checklists", boardCode), {
-            lastRemovedAt: now,
-            updatedAt: now
-          }).catch(() => {});
+          await softDeleteSharedItem(boardCode, item);
           boardItemsMap.delete(item.id);
-          if (boardItemsMap.size === 0) setWebKnownEmpty(`items_${boardCode}`, true);
           renderItems(Array.from(boardItemsMap.values()));
         } catch (err) {
           alert("Could not remove item: " + (err?.message || "Permission denied"));
@@ -1630,15 +1656,8 @@ function buildTextItemRow(item, { canToggle, canManage, showCategoryTag = false 
       if (!canManageStock()) return;
       const boardCode = activeCode;
       try {
-        await deleteDoc(doc(db, "shared_checklists", boardCode, "items", item.id));
-        const now = nextMonotonicTimestamp(boardCode, item);
-        setWebRemovedAt(boardCode, now);
-        await updateDoc(doc(db, "shared_checklists", boardCode), {
-          lastRemovedAt: now,
-          updatedAt: now
-        }).catch(() => {});
+        await softDeleteSharedItem(boardCode, item);
         boardItemsMap.delete(item.id);
-        if (boardItemsMap.size === 0) setWebKnownEmpty(`items_${boardCode}`, true);
         renderItems(Array.from(boardItemsMap.values()));
       } catch (err) {
         alert("Could not remove item: " + (err?.message || "Permission denied"));
@@ -2050,7 +2069,11 @@ async function openBoard(rawCode, { forceServer = false } = {}) {
           let maxSeen = watermark;
           snap.docs.forEach((docSnap) => {
             const item = { id: docSnap.id, ...docSnap.data() };
-            boardItemsMap.set(docSnap.id, item);
+            if (isItemDeleted(item)) {
+              boardItemsMap.delete(docSnap.id);
+            } else {
+              boardItemsMap.set(docSnap.id, item);
+            }
             const ts = itemWatermarkTs(item);
             if (ts > maxSeen) maxSeen = ts;
           });
@@ -2095,20 +2118,27 @@ async function openBoard(rawCode, { forceServer = false } = {}) {
           applyBoardData(code, freshBoardData);
           serverRemovedAt = toMillis(freshBoardData.lastRemovedAt);
         }
-        if (serverRemovedAt > getWebRemovedAt(code) || boardItemsMap.size === 0 || watermark <= 0) {
+        if (serverRemovedAt > getWebRemovedAt(code) || (boardItemsMap.size === 0 && !hasRawCachedDocs) || watermark <= 0) {
           const serverItemsSnap = await getDocs(itemsColRef);
           if (boardOpenSequence !== seq || activeCode !== code) return;
           if (serverRemovedAt > 0) setWebRemovedAt(code, serverRemovedAt);
           boardItemsMap.clear();
+          let maxRawTs = 0;
           serverItemsSnap.docs.forEach((d) => {
-            boardItemsMap.set(d.id, { id: d.id, ...d.data() });
+            const item = { id: d.id, ...d.data() };
+            const ts = itemWatermarkTs(item);
+            if (ts > maxRawTs) maxRawTs = ts;
+            if (!isItemDeleted(item)) {
+              boardItemsMap.set(d.id, item);
+            }
           });
+          hasRawCachedDocs = !serverItemsSnap.empty;
           if (serverItemsSnap.empty) {
             watermark = 0;
             clearWebWatermark(wmKey);
             setWebKnownEmpty(wmKey, true);
           } else {
-            watermark = maxItemsWatermark(Array.from(boardItemsMap.values())) || Date.now();
+            watermark = maxRawTs || Date.now();
             setWebWatermark(wmKey, watermark);
             setWebKnownEmpty(wmKey, false);
           }
@@ -2118,7 +2148,11 @@ async function openBoard(rawCode, { forceServer = false } = {}) {
           let maxSeen = watermark;
           deltaSnap.docs.forEach((d) => {
             const item = { id: d.id, ...d.data() };
-            boardItemsMap.set(d.id, item);
+            if (isItemDeleted(item)) {
+              boardItemsMap.delete(d.id);
+            } else {
+              boardItemsMap.set(d.id, item);
+            }
             const ts = itemWatermarkTs(item);
             if (ts > maxSeen) maxSeen = ts;
           });
@@ -2126,7 +2160,10 @@ async function openBoard(rawCode, { forceServer = false } = {}) {
             watermark = maxSeen;
             setWebWatermark(wmKey, watermark);
           }
-          setWebKnownEmpty(wmKey, boardItemsMap.size === 0);
+          if (deltaSnap.size > 0) {
+            hasRawCachedDocs = true;
+            setWebKnownEmpty(wmKey, false);
+          }
         }
         await idbMirrorSet(`board_items_${code}`, Array.from(boardItemsMap.values()));
         setLiveBadgeState(false, "LIVE SYNC");
@@ -2176,6 +2213,8 @@ async function openBoard(rawCode, { forceServer = false } = {}) {
       // Ignore cache miss
     }
 
+    let hasRawCachedDocs = false;
+    let rawCacheMaxTs = 0;
     try {
       const [cachedItemsSnap, mirroredItems] = await Promise.all([
         getDocsFromCache(itemsColRef).catch(() => null),
@@ -2184,12 +2223,24 @@ async function openBoard(rawCode, { forceServer = false } = {}) {
       if (boardOpenSequence !== seq || activeCode !== code) return;
       if (Array.isArray(mirroredItems) && mirroredItems.length > 0) {
         mirroredItems.forEach((it) => {
-          if (it && it.id) boardItemsMap.set(it.id, it);
+          if (it && it.id) {
+            const ts = itemWatermarkTs(it);
+            if (ts > rawCacheMaxTs) rawCacheMaxTs = ts;
+            if (!isItemDeleted(it)) boardItemsMap.set(it.id, it);
+          }
         });
       }
       if (cachedItemsSnap && !cachedItemsSnap.empty) {
+        hasRawCachedDocs = true;
         cachedItemsSnap.docs.forEach((d) => {
-          boardItemsMap.set(d.id, { id: d.id, ...d.data() });
+          const item = { id: d.id, ...d.data() };
+          const ts = itemWatermarkTs(item);
+          if (ts > rawCacheMaxTs) rawCacheMaxTs = ts;
+          if (isItemDeleted(item)) {
+            boardItemsMap.delete(d.id);
+          } else {
+            boardItemsMap.set(d.id, item);
+          }
         });
       }
       if (boardItemsMap.size > 0) {
@@ -2251,10 +2302,9 @@ async function openBoard(rawCode, { forceServer = false } = {}) {
     // 3. Reconcile from server on explicit Refresh, removal marker mismatch, or cold cache
     const knownEmpty = !forceServer && isWebKnownEmpty(wmKey);
 
-    if (boardItemsMap.size > 0) {
-      const cacheMaxTs = maxItemsWatermark(Array.from(boardItemsMap.values()));
-      if (cacheMaxTs > watermark) {
-        watermark = cacheMaxTs;
+    if (hasRawCachedDocs || boardItemsMap.size > 0) {
+      if (rawCacheMaxTs > watermark) {
+        watermark = rawCacheMaxTs;
         setWebWatermark(wmKey, watermark);
       } else if (watermark <= 0) {
         watermark = 1;
@@ -2266,7 +2316,7 @@ async function openBoard(rawCode, { forceServer = false } = {}) {
     const boardRemovedAtKnown = toMillis(currentBoardData?.lastRemovedAt);
     const needsRemovalReconcile = boardRemovedAtKnown > getWebRemovedAt(code);
 
-    if (forceServer || needsRemovalReconcile || (watermark <= 0 && !knownEmpty) || (boardItemsMap.size === 0 && !knownEmpty)) {
+    if (forceServer || needsRemovalReconcile || (watermark <= 0 && !knownEmpty) || (boardItemsMap.size === 0 && !hasRawCachedDocs && !knownEmpty)) {
       await syncDeltaFromServer({ reattachDelta: false });
     }
 

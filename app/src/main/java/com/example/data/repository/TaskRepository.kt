@@ -1800,7 +1800,7 @@ class TaskRepository(
                     }
                     val items = snapshot?.documents?.mapNotNull { doc ->
                         doc.toObjectSafe<SharedChecklistItem>()?.copy(id = doc.id)
-                    } ?: emptyList()
+                    }?.filter { !it.isDeleted } ?: emptyList()
                     trySend(items)
                 }
             awaitClose { listener.remove() }
@@ -1848,7 +1848,7 @@ class TaskRepository(
             }
         }
 
-        trySend(currentMap.values.sortedByDescending { it.createdAt })
+        trySend(currentMap.values.filter { !it.isDeleted }.sortedByDescending { it.createdAt })
 
         val refreshJob = launch {
             localSharedItemsRefreshTrigger.collect { changedCode ->
@@ -1865,7 +1865,7 @@ class TaskRepository(
                                 currentMap[doc.id] = item
                             }
                         }
-                        trySend(currentMap.values.sortedByDescending { it.createdAt })
+                        trySend(currentMap.values.filter { !it.isDeleted }.sortedByDescending { it.createdAt })
                     }
                 }
             }
@@ -1896,7 +1896,7 @@ class TaskRepository(
                         setWatermark(uid, wmKey, watermark)
                     }
                     setKnownEmptyFlag(uid, wmKey, false)
-                    trySend(currentMap.values.sortedByDescending { it.createdAt })
+                    trySend(currentMap.values.filter { !it.isDeleted }.sortedByDescending { it.createdAt })
                 }
             }
         awaitClose {
@@ -1915,6 +1915,35 @@ class TaskRepository(
         }
         return next
     }
+
+    /**
+     * Builds a tiny soft-delete tombstone that satisfies firestore.rules isValidSharedItem()
+     * while wiping bulky photo/text payloads. Propagates via updatedAt delta listeners in 1 read
+     * per device instead of bumping lastRemovedAt and forcing a full-board re-read.
+     */
+    private fun buildSharedItemTombstone(
+        now: Long,
+        existingCreatedAt: Long = 0L
+    ): Map<String, Any> = mapOf(
+        "title" to "_deleted",
+        "sharedName" to "",
+        "partyName" to "",
+        "price" to "",
+        "purchase" to "",
+        "quantity" to "",
+        "category" to "_deleted",
+        "tags" to "",
+        "notes" to "",
+        "piecesLeft" to "",
+        "piecesLeftDate" to "",
+        "piecesLeftHistory" to emptyList<Map<String, Any>>(),
+        "isChecked" to false,
+        "isDeleted" to true,
+        "imageBase64" to "",
+        "extraImagesBase64" to emptyList<String>(),
+        "createdAt" to if (existingCreatedAt > 0L) existingCreatedAt else now,
+        "updatedAt" to now
+    )
 
     suspend fun refreshSharedBoardFromCloud(
         shareCode: String,
@@ -1949,7 +1978,9 @@ class TaskRepository(
             setWatermark(uid, wmKey, maxOf(watermark, maxNewTs).coerceAtLeast(1L))
             setKnownEmptyFlag(uid, wmKey, false)
             localSharedItemsRefreshTrigger.tryEmit(normalized)
-            runCatching { itemsCol.get(Source.CACHE).await().size() }.getOrElse { cachedSnap.size() }
+            runCatching {
+                itemsCol.get(Source.CACHE).await().documents.count { it.getBoolean("isDeleted") != true }
+            }.getOrElse { cachedSnap.documents.count { it.getBoolean("isDeleted") != true } }
         } else {
             val source = if (forceFullSync || needsFullSync) Source.SERVER else Source.DEFAULT
             val snap = itemsCol
@@ -1967,7 +1998,7 @@ class TaskRepository(
                 }
             }
             localSharedItemsRefreshTrigger.tryEmit(normalized)
-            snap.size()
+            snap.documents.count { it.getBoolean("isDeleted") != true }
         }
     }
 
@@ -2431,7 +2462,7 @@ class TaskRepository(
                             (board.updatedAt > 0L && cachedTs == board.updatedAt && (cachedItems.isNotEmpty() || knownEmpty)) ||
                                 (cachedTs == 0L && cachedItems.isNotEmpty())
                             )
-                        if (cacheValid) {
+                        val rawItems = if (cacheValid) {
                             cachedItems
                         } else if (cachedItems.isNotEmpty()) {
                             val maxCachedItemTs = cachedItems.maxOf { maxOf(it.updatedAt, it.createdAt) }
@@ -2502,6 +2533,7 @@ class TaskRepository(
                             }
                             fetched
                         }
+                        rawItems.filter { !it.isDeleted }
                     }.getOrElse { emptyList() }
                     code to items
                 }
@@ -2546,24 +2578,24 @@ class TaskRepository(
         val uid = requireUid()
         val code = resolveTargetBoardCode(shareCode)
         val boardRef = sharedChecklistsCol().document(code)
+        val itemRef = boardRef.collection("items").document(itemId)
         ensureBoardMembershipForWrite(boardRef, uid)
+        val cachedSnap = if (appContext != null) {
+            runCatching { itemRef.get(Source.CACHE).await() }.getOrNull()
+        } else null
+        val existingCreatedAt = cachedSnap?.getLong("createdAt") ?: 0L
+        val cachedUpdatedAt = cachedSnap?.getLong("updatedAt") ?: 0L
+        val now = monotonicSharedTimestamp(uid, code, cachedUpdatedAt)
         try {
-            boardRef.collection("items").document(itemId).delete().await()
+            itemRef.set(buildSharedItemTombstone(now, existingCreatedAt)).await()
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             FirestoreError.logFirestoreError(t, OperationType.DELETE, "shared_checklists/$code/items/$itemId")
             throw t
         }
-        val now = monotonicSharedTimestamp(uid, code)
-        setWatermark(uid, "shared_items_removed_$code", now)
         localSharedItemsRefreshTrigger.tryEmit(code)
         runCatching {
-            boardRef.update(
-                mapOf(
-                    "updatedAt" to now,
-                    "lastRemovedAt" to now
-                )
-            ).await()
+            boardRef.update("updatedAt", now).await()
         }
     }
 
@@ -2682,14 +2714,22 @@ class TaskRepository(
                 batch.commit().await()
             }
 
-            // 2) Delete from source board only after destination writes succeed
+            // 2) Soft-delete from source board only after destination writes succeed (1 read per device)
+            val sourceBaseTs = monotonicSharedTimestamp(user.uid, sourceCode)
+            var sourceWriteOffset = 0L
             validItems.chunked(350).forEach { chunk ->
                 val batch = firestore.batch()
                 chunk.forEach { item ->
-                    batch.delete(sourceBoardRef.collection("items").document(item.id))
+                    val delTs = sourceBaseTs + sourceWriteOffset++
+                    batch.set(
+                        sourceBoardRef.collection("items").document(item.id),
+                        buildSharedItemTombstone(delTs, item.createdAt)
+                    )
                 }
                 batch.commit().await()
             }
+            val finalSourceTs = maxOf(sourceBaseTs, sourceBaseTs + sourceWriteOffset - 1L)
+            setWatermark(user.uid, "shared_items_wm_$sourceCode", finalSourceTs)
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             FirestoreError.logFirestoreError(
@@ -2703,8 +2743,7 @@ class TaskRepository(
         val targetNow = baseTime + movedCount
         setWatermark(user.uid, "shared_items_wm_$targetCode", targetNow)
         setKnownEmptyFlag(user.uid, "shared_items_wm_$targetCode", false)
-        val sourceNow = monotonicSharedTimestamp(user.uid, sourceCode)
-        setWatermark(user.uid, "shared_items_removed_$sourceCode", sourceNow)
+        val sourceNow = getWatermark(user.uid, "shared_items_wm_$sourceCode").coerceAtLeast(System.currentTimeMillis())
 
         val targetUpdates = mutableMapOf<String, Any>("updatedAt" to targetNow)
         val distinctAddedCats = targetCategoriesAdded.distinctBy { it.lowercase() }
@@ -2712,14 +2751,7 @@ class TaskRepository(
             targetUpdates["categories"] = FieldValue.arrayUnion(*distinctAddedCats.toTypedArray())
         }
         runCatching { targetBoardRef.update(targetUpdates).await() }
-        runCatching {
-            sourceBoardRef.update(
-                mapOf(
-                    "updatedAt" to sourceNow,
-                    "lastRemovedAt" to sourceNow
-                )
-            ).await()
-        }
+        runCatching { sourceBoardRef.update("updatedAt", sourceNow).await() }
         localSharedItemsRefreshTrigger.tryEmit(sourceCode)
         localSharedItemsRefreshTrigger.tryEmit(targetCode)
         movedCount
@@ -2860,26 +2892,22 @@ class TaskRepository(
 
         val allItemsSnap = boardRef.collection("items").getPreferringNonEmptyCache()
         val matchingItems = allItemsSnap.documents.filter { doc ->
-            doc.getString("category")?.trim()?.equals(trimmed, ignoreCase = true) == true
+            doc.getBoolean("isDeleted") != true &&
+                doc.getString("category")?.trim()?.equals(trimmed, ignoreCase = true) == true
         }
         val now = monotonicSharedTimestamp(uid, code)
-        val deletingItems = targetCategory == null && matchingItems.isNotEmpty()
         try {
             val boardUpdateMap = mutableMapOf<String, Any>(
                 "categories" to updatedCats,
                 "updatedAt" to now
             )
-            if (deletingItems) {
-                boardUpdateMap["lastRemovedAt"] = now
-                setWatermark(uid, "shared_items_removed_$code", now)
-            }
             boardRef.update(boardUpdateMap).await()
             matchingItems.chunked(350).forEach { chunk ->
                 val batch = firestore.batch()
                 chunk.forEach { doc ->
+                    val created = doc.getLong("createdAt")
                     if (targetCategory != null) {
                         val rawTitle = doc.getString("title")?.trim().orEmpty()
-                        val created = doc.getLong("createdAt")
                         val isChecked = doc.getBoolean("isChecked")
                         if (rawTitle.isEmpty() || rawTitle.length > 200 || created == null || isChecked == null) {
                             batch.set(
@@ -2897,7 +2925,7 @@ class TaskRepository(
                             batch.update(doc.reference, mapOf("category" to targetCategory, "updatedAt" to now))
                         }
                     } else {
-                        batch.delete(doc.reference)
+                        batch.set(doc.reference, buildSharedItemTombstone(now, created ?: 0L))
                     }
                 }
                 batch.commit().await()

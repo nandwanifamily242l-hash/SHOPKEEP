@@ -113,6 +113,9 @@ data class SharedChecklistItem(
     @get:PropertyName("isChecked")
     @PropertyName("isChecked")
     val isChecked: Boolean = false,
+    @get:PropertyName("isDeleted")
+    @PropertyName("isDeleted")
+    val isDeleted: Boolean = false,
     val imageBase64: String = "",
     val extraImagesBase64: List<String> = emptyList(),
     val orderIndex: Int = 0,
