@@ -49,9 +49,12 @@ import com.example.ui.components.PhotoPickerSortOrder
 import com.example.ui.components.UploadedPhotoLibrary
 import com.example.ui.components.parseCommaSeparatedTokens
 import com.example.ui.components.replaceCommaToken
+import com.example.widget.LiveBoardWidgetProvider
+import com.example.widget.LiveBoardWidgetStore
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -105,8 +108,10 @@ data class ShopKeepUiState(
     val albumSyncRules: List<AlbumSyncRule> = emptyList(),
     val isSyncingAlbums: Boolean = false,
     val isRefreshingCloud: Boolean = false,
+    val photoMigration: com.example.ui.components.PhotoMigrationUiState = com.example.ui.components.PhotoMigrationUiState(),
     val albumSyncError: String? = null,
     val pendingDeepLinkShareCode: String? = null,
+    val pendingDeepLinkShareItemId: String? = null,
     val pendingDeepLinkBillShareCode: String? = null,
     val navigateToSharedTabEvent: Int = 0,
     val navigateToBillsTabEvent: Int = 0,
@@ -148,6 +153,8 @@ class TaskViewModel(
     private var syncJobs: List<Job> = emptyList()
     private var sharedBoardJob: Job? = null
     private var sharedItemsJob: Job? = null
+    private var widgetSyncJob: Job? = null
+    private var widgetNotesSyncJob: Job? = null
     private var billArticlesJob: Job? = null
     private val activeBillArticleWriteIds = mutableSetOf<String>()
     private var currentAlbumSyncReportErrors: Boolean = false
@@ -318,6 +325,7 @@ class TaskViewModel(
                     .catch { handleFlowError(it, "users/$uid/tasks", "Shop Notes") }
                     .collect { tasks ->
                         _uiState.update { it.copy(tasks = tasks, isLoading = false) }
+                        scheduleWidgetNotesSync()
                     }
             },
             viewModelScope.launch {
@@ -365,6 +373,7 @@ class TaskViewModel(
                         viewModelScope.launch {
                             repository.syncPublicBoardsDirectory(boards)
                         }
+                        scheduleWidgetSnapshotSync()
                     }
             },
             viewModelScope.launch {
@@ -430,6 +439,10 @@ class TaskViewModel(
         syncJobs = emptyList()
         sharedBoardJob?.cancel()
         sharedItemsJob?.cancel()
+        widgetSyncJob?.cancel()
+        widgetSyncJob = null
+        widgetNotesSyncJob?.cancel()
+        widgetNotesSyncJob = null
         billArticlesJob?.cancel()
         billArticlesJob = null
         activeBillArticleWriteIds.clear()
@@ -439,15 +452,58 @@ class TaskViewModel(
         _uiState.value = applySortPrefsToState(ShopKeepUiState(), persistedSortPrefs)
     }
 
-    fun setPendingDeepLinkCode(rawCodeOrUrl: String?) {
+    private fun scheduleWidgetSnapshotSync() {
+        widgetSyncJob?.cancel()
+        widgetSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(600)
+            val state = _uiState.value
+            val boards = state.sharedChecklists
+            val itemsMap = state.sharedBoardItemsCache.toMutableMap()
+            val activeCode = state.activeSharedCode?.trim()?.uppercase()
+            if (!activeCode.isNullOrBlank()) {
+                itemsMap[activeCode] = state.activeSharedItems
+            }
+            runCatching {
+                LiveBoardWidgetStore.syncBoardsToDisk(appContext, boards, itemsMap)
+                LiveBoardWidgetProvider.refreshAllWidgetsFromCache(appContext)
+            }
+        }
+    }
+
+    private fun scheduleWidgetNotesSync() {
+        widgetNotesSyncJob?.cancel()
+        widgetNotesSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(450)
+            val tasks = _uiState.value.tasks
+            runCatching {
+                LiveBoardWidgetStore.syncNotesToDisk(appContext, tasks)
+                LiveBoardWidgetProvider.refreshAllWidgetsFromCache(appContext)
+            }
+        }
+    }
+
+    fun setPendingDeepLinkCode(rawCodeOrUrl: String?, itemId: String? = null) {
         if (rawCodeOrUrl.isNullOrBlank()) return
         val extracted = repository.extractShareCode(rawCodeOrUrl)
         if (extracted.isBlank()) return
+        val cleanItemId = itemId?.trim()?.takeIf { it.isNotEmpty() }
         if (FirebaseAuth.getInstance().currentUser != null) {
+            if (cleanItemId != null) {
+                _uiState.update { it.copy(pendingDeepLinkShareItemId = cleanItemId) }
+            }
             joinSharedChecklist(extracted)
         } else {
-            _uiState.update { it.copy(pendingDeepLinkShareCode = extracted) }
+            _uiState.update {
+                it.copy(
+                    pendingDeepLinkShareCode = extracted,
+                    pendingDeepLinkShareItemId = cleanItemId
+                )
+            }
         }
+    }
+
+    fun consumePendingDeepLinkItemId() {
+        _uiState.update { it.copy(pendingDeepLinkShareItemId = null) }
     }
 
     fun setPendingDeepLinkBillCode(rawCodeOrUrl: String?) {
@@ -1752,6 +1808,147 @@ class TaskViewModel(
         }
     }
 
+    fun moveChecklistPhotosToPhotosAlbum(
+        itemIds: List<String>,
+        targetAlbum: String
+    ) {
+        val cleanIds = itemIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val cleanAlbum = targetAlbum.trim().take(100)
+        if (cleanIds.isEmpty() || cleanAlbum.isEmpty()) return
+
+        val snapshotItems = _uiState.value.checklistItems
+        val itemsToMove = snapshotItems.filter {
+            it.id in cleanIds && !it.isDeleted && it.allImagesBase64().isNotEmpty()
+        }
+        if (itemsToMove.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Select checklist items that have photos to move") }
+            return
+        }
+
+        // Ensure the target album (new or existing) is registered and visible in Photos tab
+        updateSortPreference(SortFieldKey.CUSTOM_PHOTO_CATEGORIES) { prefs ->
+            prefs.copy(
+                customPhotoCategories = cleanDistinctOptions(prefs.customPhotoCategories + cleanAlbum),
+                hiddenPhotoCategories = prefs.hiddenPhotoCategories.filterNot { it.equals(cleanAlbum, ignoreCase = true) }
+            )
+        }
+        touchedSortFields.add(SortFieldKey.HIDDEN_PHOTO_CATEGORIES)
+
+        val moveIdSet = itemsToMove.map { it.id }.toSet()
+        _uiState.update { state ->
+            state.copy(
+                checklistItems = state.checklistItems.filterNot { it.id in moveIdSet },
+                statusBanner = "Moving ${itemsToMove.size} photo(s) to Photos • \"$cleanAlbum\"..."
+            )
+        }
+
+        viewModelScope.launch {
+            repository.moveChecklistItemsToPhotosAlbum(itemsToMove, cleanAlbum)
+                .onSuccess { count ->
+                    _uiState.update { state ->
+                        state.copy(statusBanner = "Moved $count photo(s) to Photos • \"$cleanAlbum\"")
+                    }
+                }
+                .onFailure { t ->
+                    _uiState.update { state ->
+                        state.copy(checklistItems = snapshotItems)
+                    }
+                    reportActionError(t, "users/self/photos")
+                }
+        }
+    }
+
+    fun movePhotosToChecklistCategory(
+        photoIds: List<String>,
+        targetCategory: String
+    ) {
+        val cleanIds = photoIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val cleanCat = targetCategory.trim().take(100)
+        if (cleanIds.isEmpty() || cleanCat.isEmpty()) return
+
+        val snapshotPhotos = _uiState.value.photos
+        val photosToMove = snapshotPhotos.filter {
+            it.id in cleanIds && it.allImagesBase64().isNotEmpty()
+        }
+        if (photosToMove.isEmpty()) return
+
+        val now = System.currentTimeMillis()
+        val moveIdSet = photosToMove.map { it.id }.toSet()
+        _uiState.update { state ->
+            val hasCategory = state.customCategories.any {
+                it.name.trim().equals(cleanCat, ignoreCase = true) && !it.isHidden
+            }
+            val updatedCats = if (hasCategory) {
+                state.customCategories.map {
+                    if (it.name.trim().equals(cleanCat, ignoreCase = true)) it.copy(isHidden = false) else it
+                }
+            } else {
+                state.customCategories + ChecklistCategory(
+                    id = cleanCat.lowercase(),
+                    name = cleanCat,
+                    isHidden = false,
+                    createdAt = now
+                )
+            }
+            state.copy(
+                photos = state.photos.filterNot { it.id in moveIdSet },
+                customCategories = updatedCats,
+                statusBanner = "Moving ${photosToMove.size} photo(s) to Checklist • \"$cleanCat\"..."
+            )
+        }
+
+        viewModelScope.launch {
+            repository.movePhotosToChecklistCategory(photosToMove, cleanCat)
+                .onSuccess { count ->
+                    _uiState.update { state ->
+                        state.copy(statusBanner = "Moved $count photo(s) to Checklist • \"$cleanCat\"")
+                    }
+                }
+                .onFailure { t ->
+                    _uiState.update { state ->
+                        state.copy(photos = snapshotPhotos)
+                    }
+                    reportActionError(t, "users/self/checklist_items")
+                }
+        }
+    }
+
+    fun movePhotosToAlbum(
+        photoIds: List<String>,
+        targetAlbum: String
+    ) {
+        val cleanIds = photoIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val cleanAlbum = targetAlbum.trim().take(100)
+        if (cleanIds.isEmpty() || cleanAlbum.isEmpty()) return
+
+        val snapshotPhotos = _uiState.value.photos
+        updateSortPreference(SortFieldKey.CUSTOM_PHOTO_CATEGORIES) { prefs ->
+            prefs.copy(
+                customPhotoCategories = cleanDistinctOptions(prefs.customPhotoCategories + cleanAlbum),
+                hiddenPhotoCategories = prefs.hiddenPhotoCategories.filterNot { it.equals(cleanAlbum, ignoreCase = true) }
+            )
+        }
+        touchedSortFields.add(SortFieldKey.HIDDEN_PHOTO_CATEGORIES)
+
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            state.copy(
+                photos = state.photos.map { photo ->
+                    if (photo.id in cleanIds) photo.copy(category = cleanAlbum, updatedAt = now) else photo
+                },
+                statusBanner = "Moved ${cleanIds.size} photo(s) to album \"$cleanAlbum\""
+            )
+        }
+
+        viewModelScope.launch {
+            repository.movePhotosToAlbum(cleanIds.toList(), cleanAlbum)
+                .onFailure { t ->
+                    _uiState.update { it.copy(photos = snapshotPhotos) }
+                    reportActionError(t, "users/self/photos")
+                }
+        }
+    }
+
     fun deleteChecklistItem(itemId: String, permanent: Boolean = false) {
         viewModelScope.launch {
             repository.deleteChecklistItem(itemId, permanent)
@@ -1912,11 +2109,12 @@ class TaskViewModel(
                             sharedBoardItemsCache = state.sharedBoardItemsCache + (code to items)
                         )
                     }
+                    scheduleWidgetSnapshotSync()
                 }
         }
     }
 
-    fun loadAllBoardsForPhotoLibrary(force: Boolean = false) {
+    fun loadAllBoardsForPhotoLibrary(force: Boolean = false, forceServer: Boolean = false) {
         if (FirebaseAuth.getInstance().currentUser == null) return
         val boards = _uiState.value.sharedChecklists
         if (boards.isEmpty()) return
@@ -1935,7 +2133,7 @@ class TaskViewModel(
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingLibrary = true) }
-            repository.fetchAllSharedBoardItems(boardsToFetch, forceServer = force)
+            repository.fetchAllSharedBoardItems(boardsToFetch, forceServer = forceServer)
                 .onSuccess { fetchedMap ->
                     _uiState.update { state ->
                         val curActiveCode = state.activeSharedCode?.trim()?.uppercase()
@@ -1949,6 +2147,7 @@ class TaskViewModel(
                             isLoadingLibrary = false
                         )
                     }
+                    scheduleWidgetSnapshotSync()
                 }
                 .onFailure {
                     _uiState.update { it.copy(isLoadingLibrary = false) }
@@ -1968,8 +2167,8 @@ class TaskViewModel(
                 repository.refreshSharedBoardFromCloud(code)
             }
             if (includeLibrary) {
-                loadAllBoardsForPhotoLibrary(force = true)
-                loadAllBillArticles(force = true)
+                loadAllBoardsForPhotoLibrary(force = true, forceServer = false)
+                loadAllBillArticles(force = true, forceServer = false)
             }
             val firstErrorPair = listOfNotNull(
                 photosRes.exceptionOrNull()?.let { it to "users/photos" },
@@ -1997,12 +2196,72 @@ class TaskViewModel(
         }
     }
 
+    fun startImageKitMigration() {
+        if (_uiState.value.photoMigration.isRunning) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    photoMigration = com.example.ui.components.PhotoMigrationUiState(
+                        isRunning = true,
+                        progress = com.example.data.remote.PhotoMigrationProgress(phase = "Scanning photos...")
+                    )
+                )
+            }
+            val result = repository.migratePhotosToImageKit { progress ->
+                _uiState.update { state ->
+                    state.copy(
+                        photoMigration = state.photoMigration.copy(
+                            isRunning = true,
+                            progress = progress
+                        )
+                    )
+                }
+            }
+            result.onSuccess { summary ->
+                _uiState.update {
+                    it.copy(
+                        photoMigration = com.example.ui.components.PhotoMigrationUiState(
+                            isRunning = false,
+                            result = summary
+                        ),
+                        statusBanner = if (summary.migratedPhotos > 0) {
+                            "Moved ${summary.migratedPhotos} photo(s) to ImageKit CDN"
+                        } else {
+                            "All photos are already using ImageKit"
+                        }
+                    )
+                }
+                scheduleWidgetSnapshotSync()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        photoMigration = com.example.ui.components.PhotoMigrationUiState(
+                            isRunning = false,
+                            error = err.message ?: "Migration failed. Please try again."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearImageKitMigrationResult() {
+        _uiState.update {
+            it.copy(
+                photoMigration = com.example.ui.components.PhotoMigrationUiState(
+                    isRunning = it.photoMigration.isRunning,
+                    progress = it.photoMigration.progress
+                )
+            )
+        }
+    }
+
     fun refreshActiveSharedBoard() {
         val code = _uiState.value.activeSharedCode?.trim()?.takeIf { it.isNotBlank() } ?: return
         if (_uiState.value.isRefreshingCloud) return
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshingCloud = true) }
-            repository.refreshSharedBoardFromCloud(code, forceFullSync = true)
+            repository.refreshSharedBoardFromCloud(code, forceFullSync = false)
                 .onSuccess { count ->
                     _uiState.update {
                         it.copy(
@@ -3005,7 +3264,11 @@ class TaskViewModel(
     }
 
     // --- BILLS & BILL ARTICLE THUMBNAILS ---
-    fun loadAllBillArticles(bills: List<ShopBill> = _uiState.value.bills, force: Boolean = false) {
+    fun loadAllBillArticles(
+        bills: List<ShopBill> = _uiState.value.bills,
+        force: Boolean = false,
+        forceServer: Boolean = false
+    ) {
         if (FirebaseAuth.getInstance().currentUser == null) return
         if (bills.isEmpty()) {
             billArticlesJob?.cancel()
@@ -3042,7 +3305,7 @@ class TaskViewModel(
         billArticlesJob?.cancel()
         billArticlesJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingBills = true) }
-            repository.fetchAllBillArticles(billsToFetch, forceServer = force)
+            repository.fetchAllBillArticles(billsToFetch, forceServer = forceServer)
                 .onSuccess { fetched ->
                     _uiState.update { state ->
                         val merged = state.billArticlesByBillId.toMutableMap()

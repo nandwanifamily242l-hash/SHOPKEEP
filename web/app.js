@@ -18,10 +18,8 @@ import {
   doc,
   getDoc,
   getDocFromCache,
-  getDocFromServer,
   getDocs,
   getDocsFromCache,
-  getDocsFromServer,
   collection,
   onSnapshot,
   setDoc,
@@ -52,7 +50,7 @@ const PUBLIC_DIR_STORAGE_KEY = "shopkeep_web_public_dir_v1";
 const PUBLIC_DIR_CHECKED_AT_KEY = "shopkeep_web_public_dir_checked_at_v1";
 const OWNED_BOARDS_PREFIX = "shopkeep_web_owned_boards_v1_";
 const OWNED_BOARDS_CHECKED_PREFIX = "shopkeep_web_owned_checked_v1_";
-const DIRECTORY_SYNC_TTL_MS = 15 * 1000;
+const DIRECTORY_SYNC_TTL_MS = 10 * 60 * 1000;
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -932,12 +930,34 @@ function hasPhoto(item) {
   return b64.length > 0 || url.length > 0 || extras;
 }
 
+function isSafeImageSrc(raw) {
+  const clean = String(raw || "").trim();
+  if (!clean) return false;
+  return (
+    clean.startsWith("https://") ||
+    clean.startsWith("http://") ||
+    clean.startsWith("data:image/")
+  );
+}
+
+function withImageKitThumb(url, widthPx = 480, quality = 75) {
+  const clean = String(url || "").trim();
+  if (!clean || !clean.includes("ik.imagekit.io") || clean.includes("tr=")) return clean;
+  const sep = clean.includes("?") ? "&" : "?";
+  return `${clean}${sep}tr=w-${widthPx},q-${quality}`;
+}
+
 function resolvePhotoSrc(item) {
   const rawB64 = (item.imageBase64 || "").trim();
   if (rawB64.length > 0) {
-    return rawB64.startsWith("data:") ? rawB64 : `data:image/jpeg;base64,${rawB64}`;
+    if (rawB64.startsWith("https://") || rawB64.startsWith("http://") || rawB64.startsWith("data:image/")) {
+      return rawB64;
+    }
+    if (rawB64.startsWith("data:") || rawB64.includes("://")) return "";
+    return `data:image/jpeg;base64,${rawB64}`;
   }
-  return (item.imageUrl || "").trim();
+  const url = (item.imageUrl || "").trim();
+  return isSafeImageSrc(url) ? url : "";
 }
 
 function resolveAllPhotoSrcs(item) {
@@ -947,10 +967,11 @@ function resolveAllPhotoSrcs(item) {
   if (Array.isArray(item?.extraImagesBase64)) {
     item.extraImagesBase64.forEach((raw) => {
       const clean = String(raw || "").trim();
-      if (clean) {
-        list.push(clean.startsWith("data:") || clean.startsWith("http://") || clean.startsWith("https://")
-          ? clean
-          : `data:image/jpeg;base64,${clean}`);
+      if (!clean) return;
+      if (clean.startsWith("https://") || clean.startsWith("http://") || clean.startsWith("data:image/")) {
+        list.push(clean);
+      } else if (!clean.startsWith("data:") && !clean.includes("://")) {
+        list.push(`data:image/jpeg;base64,${clean}`);
       }
     });
   }
@@ -1120,10 +1141,11 @@ async function subscribeToOwnedBoards(uid, { forceServer = false } = {}) {
       renderBoardSwitcher();
     }
     const lastCheck = getLastOwnedCheckAt(uid);
-    if (!forceServer && ownedBoardsSessionFetchedUid === uid && ownedBoards.length > 0 && lastCheck > 0 && (Date.now() - lastCheck) < DIRECTORY_SYNC_TTL_MS) {
+    if (!forceServer && ownedBoards.length > 0 && lastCheck > 0 && (Date.now() - lastCheck) < DIRECTORY_SYNC_TTL_MS) {
+      ownedBoardsSessionFetchedUid = uid;
       return;
     }
-    const serverSnap = await getDocsFromServer(ownedQuery).catch(() => getDocs(ownedQuery));
+    const serverSnap = await getDocs(ownedQuery);
     ownedBoards = parseSnap(serverSnap);
     ownedBoardsSessionFetchedUid = uid;
     saveOwnedBoardsLocal(uid, ownedBoards);
@@ -1279,14 +1301,15 @@ function buildPhotoGridElement(list, { showCategoryBadge = false, canToggle, can
     thumbWrap.className = "photo-note-thumb-wrap";
     const allSrcs = resolveAllPhotoSrcs(item);
     const img = document.createElement("img");
-    img.src = allSrcs[0] || resolvePhotoSrc(item);
+    const fullPrimarySrc = allSrcs[0] || resolvePhotoSrc(item);
+    img.src = withImageKitThumb(fullPrimarySrc, 480, 75);
     img.alt = displayTitle;
     img.loading = "lazy";
     img.style.cursor = "pointer";
     img.addEventListener("click", () => {
       if (photoLightbox && lightboxImg && lightboxTitle) {
         setLightboxScale(1);
-        lightboxImg.src = img.src;
+        lightboxImg.src = fullPrimarySrc;
         renderLightboxThumbs(allSrcs);
         lightboxTitle.textContent = resolveSharedItemTitle(item);
         const renderItemLightboxFields = (targetItem) => {
@@ -1948,7 +1971,7 @@ async function openBoard(rawCode, { forceServer = false } = {}) {
         }
       }
       if (!defaultData || forceServer) {
-        const defaultServerSnap = await getDocFromServer(defaultRef).catch(() => getDoc(defaultRef));
+        const defaultServerSnap = await getDoc(defaultRef);
         defaultData = defaultServerSnap && defaultServerSnap.exists() ? defaultServerSnap.data() : null;
         if (defaultData) savePublicDirLocal(defaultData);
       }
@@ -2059,35 +2082,51 @@ async function openBoard(rawCode, { forceServer = false } = {}) {
       );
     };
 
-    const reconcileFromServer = async ({ reattachDelta = false } = {}) => {
+    const syncDeltaFromServer = async ({ reattachDelta = false } = {}) => {
       if (reconcileInFlight) return;
       reconcileInFlight = true;
       try {
-        const [freshBoardSnap, serverItemsSnap] = await Promise.all([
-          getDocFromServer(boardRef).catch(() => getDoc(boardRef)),
-          getDocsFromServer(itemsColRef).catch(() => getDocs(itemsColRef))
-        ]);
+        // Check board metadata first (1 read) to catch deletions/moves before choosing delta vs full sync
+        const freshBoardSnap = await getDoc(boardRef);
         if (boardOpenSequence !== seq || activeCode !== code) return;
         const freshBoardData = freshBoardSnap && freshBoardSnap.exists() ? freshBoardSnap.data() : null;
+        let serverRemovedAt = 0;
         if (freshBoardData) {
           applyBoardData(code, freshBoardData);
-          const serverRemovedAt = toMillis(freshBoardData.lastRemovedAt);
-          if (serverRemovedAt > 0) {
-            setWebRemovedAt(code, serverRemovedAt);
-          }
+          serverRemovedAt = toMillis(freshBoardData.lastRemovedAt);
         }
-        boardItemsMap.clear();
-        serverItemsSnap.docs.forEach((d) => {
-          boardItemsMap.set(d.id, { id: d.id, ...d.data() });
-        });
-        if (serverItemsSnap.empty) {
-          watermark = 0;
-          clearWebWatermark(wmKey);
-          setWebKnownEmpty(wmKey, true);
+        if (serverRemovedAt > getWebRemovedAt(code) || boardItemsMap.size === 0 || watermark <= 0) {
+          const serverItemsSnap = await getDocs(itemsColRef);
+          if (boardOpenSequence !== seq || activeCode !== code) return;
+          if (serverRemovedAt > 0) setWebRemovedAt(code, serverRemovedAt);
+          boardItemsMap.clear();
+          serverItemsSnap.docs.forEach((d) => {
+            boardItemsMap.set(d.id, { id: d.id, ...d.data() });
+          });
+          if (serverItemsSnap.empty) {
+            watermark = 0;
+            clearWebWatermark(wmKey);
+            setWebKnownEmpty(wmKey, true);
+          } else {
+            watermark = maxItemsWatermark(Array.from(boardItemsMap.values())) || Date.now();
+            setWebWatermark(wmKey, watermark);
+            setWebKnownEmpty(wmKey, false);
+          }
         } else {
-          watermark = maxItemsWatermark(Array.from(boardItemsMap.values())) || Date.now();
-          setWebWatermark(wmKey, watermark);
-          setWebKnownEmpty(wmKey, false);
+          const deltaSnap = await getDocs(query(itemsColRef, where("updatedAt", ">", watermark)));
+          if (boardOpenSequence !== seq || activeCode !== code) return;
+          let maxSeen = watermark;
+          deltaSnap.docs.forEach((d) => {
+            const item = { id: d.id, ...d.data() };
+            boardItemsMap.set(d.id, item);
+            const ts = itemWatermarkTs(item);
+            if (ts > maxSeen) maxSeen = ts;
+          });
+          if (maxSeen > watermark) {
+            watermark = maxSeen;
+            setWebWatermark(wmKey, watermark);
+          }
+          setWebKnownEmpty(wmKey, boardItemsMap.size === 0);
         }
         await idbMirrorSet(`board_items_${code}`, Array.from(boardItemsMap.values()));
         setLiveBadgeState(false, "LIVE SYNC");
@@ -2173,7 +2212,7 @@ async function openBoard(rawCode, { forceServer = false } = {}) {
         if (data && !snap.metadata?.fromCache) {
           const serverRemovedAt = toMillis(data.lastRemovedAt);
           if (serverRemovedAt > getWebRemovedAt(code)) {
-            reconcileFromServer({ reattachDelta: true });
+            syncDeltaFromServer({ reattachDelta: true });
           }
         }
       },
@@ -2228,7 +2267,7 @@ async function openBoard(rawCode, { forceServer = false } = {}) {
     const needsRemovalReconcile = boardRemovedAtKnown > getWebRemovedAt(code);
 
     if (forceServer || needsRemovalReconcile || (watermark <= 0 && !knownEmpty) || (boardItemsMap.size === 0 && !knownEmpty)) {
-      await reconcileFromServer({ reattachDelta: false });
+      await syncDeltaFromServer({ reattachDelta: false });
     }
 
     if (boardOpenSequence !== seq || activeCode !== code) return;
@@ -2307,9 +2346,11 @@ if (refreshBoardBtn) {
   refreshBoardBtn.addEventListener("click", () => {
     if (!activeCode) return;
     openBoard(activeCode, { forceServer: true });
-    subscribeToPublicDirectory(false, { bypassThrottle: true });
+    if (!unsubDefault) {
+      subscribeToPublicDirectory(false, { bypassThrottle: false });
+    }
     if (currentUser?.uid) {
-      subscribeToOwnedBoards(currentUser.uid, { forceServer: true });
+      subscribeToOwnedBoards(currentUser.uid, { forceServer: false });
     }
   });
 }
@@ -2382,7 +2423,7 @@ async function subscribeToPublicDirectory(autoOpenDefault = true, { bypassThrott
 
   if (bypassThrottle) {
     try {
-      const serverSnap = await getDocFromServer(defaultRef);
+      const serverSnap = await getDoc(defaultRef);
       if (serverSnap.exists()) {
         handlePublicDirectoryData(serverSnap.data(), autoOpenDefault);
       } else if (!cachePopulated) {
@@ -2440,9 +2481,9 @@ if (retryLoadBtn) {
     const code = extractInitialShareCodeFromUrl();
     if (code) {
       openBoard(code, { forceServer: true });
-      subscribeToPublicDirectory(false, { bypassThrottle: true });
+      subscribeToPublicDirectory(false, { bypassThrottle: false });
     } else {
-      subscribeToPublicDirectory(true, { bypassThrottle: true });
+      subscribeToPublicDirectory(true, { bypassThrottle: false });
     }
   });
 }
@@ -3181,7 +3222,8 @@ function renderLightboxPiecesHistory(container, { item, canManage = false, onSav
 function resolveBillPhotoSrc(base64OrUrl) {
   const raw = String(base64OrUrl || "").trim();
   if (!raw) return "";
-  if (raw.startsWith("data:") || raw.startsWith("http://") || raw.startsWith("https://")) return raw;
+  if (raw.startsWith("https://") || raw.startsWith("http://") || raw.startsWith("data:image/")) return raw;
+  if (raw.startsWith("data:") || raw.includes("://")) return "";
   return `data:image/jpeg;base64,${raw}`;
 }
 
@@ -3939,7 +3981,7 @@ function renderReorderModalRows() {
     if (hasPhoto(item)) {
       const img = document.createElement("img");
       img.className = "reorder-thumb";
-      img.src = resolvePhotoSrc(item);
+      img.src = withImageKitThumb(resolvePhotoSrc(item), 160, 72);
       img.alt = displayTitle;
       row.appendChild(img);
     }
@@ -4087,7 +4129,7 @@ function renderReorderAlbumRows() {
     row.appendChild(badge);
 
     if (photoItem) {
-      const thumbSrc = resolveAllPhotoSrcs(photoItem)[0] || resolvePhotoSrc(photoItem);
+      const thumbSrc = withImageKitThumb(resolveAllPhotoSrcs(photoItem)[0] || resolvePhotoSrc(photoItem), 160, 72);
       if (thumbSrc) {
         const img = document.createElement("img");
         img.className = "reorder-thumb";

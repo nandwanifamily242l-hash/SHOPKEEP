@@ -139,7 +139,7 @@ fun MultiPhotoUploadDialog(
                             rowPhotos.forEachIndexed { colIdx, photo ->
                                 val photoNum = rowIdx * 3 + colIdx + 1
                                 val bmp: Bitmap? = remember(photo.base64) {
-                                    ImageUtils.decodeBitmapFromBase64(photo.base64)
+                                    ImageUtils.decodeThumbnailFromBase64(photo.base64, maxDimension = 240)
                                 }
                                 Box(
                                     modifier = Modifier

@@ -146,7 +146,9 @@ private object CrashRecorder {
 class MainActivity : ComponentActivity() {
 
     private var deepLinkParam by mutableStateOf<String?>(null)
+    private var deepLinkItemId by mutableStateOf<String?>(null)
     private var billDeepLinkParam by mutableStateOf<String?>(null)
+    private var openNotesEvent by mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -157,8 +159,18 @@ class MainActivity : ComponentActivity() {
         // Step 1: Configure App Check before UI or any Firebase calls
         configureAppCheck(this, intent)
 
-        billDeepLinkParam = extractBillShareParam(intent)
-        deepLinkParam = if (billDeepLinkParam == null) extractShareParam(intent) else null
+        if (isNotesDeepLink(intent)) {
+            openNotesEvent++
+        } else {
+            billDeepLinkParam = extractBillShareParam(intent)
+            if (billDeepLinkParam == null) {
+                deepLinkParam = extractShareParam(intent)
+                deepLinkItemId = extractShareItemId(intent)
+            } else {
+                deepLinkParam = null
+                deepLinkItemId = null
+            }
+        }
         val previousCrash = CrashRecorder.consumeLastCrash(this)
 
         setContent {
@@ -166,9 +178,14 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     ShopKeepAppRoot(
                         incomingShareCode = deepLinkParam,
+                        incomingShareItemId = deepLinkItemId,
                         incomingBillShareCode = billDeepLinkParam,
+                        openNotesEvent = openNotesEvent,
                         previousCrashTrace = previousCrash,
-                        onConsumedDeepLink = { deepLinkParam = null },
+                        onConsumedDeepLink = {
+                            deepLinkParam = null
+                            deepLinkItemId = null
+                        },
                         onConsumedBillDeepLink = { billDeepLinkParam = null }
                     )
                 }
@@ -176,15 +193,38 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        com.example.ui.components.ImageUtils.trimMemory(level)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (isNotesDeepLink(intent)) {
+            openNotesEvent++
+            return
+        }
         val billCode = extractBillShareParam(intent)
         if (billCode != null) {
             billDeepLinkParam = billCode
+            deepLinkItemId = null
         } else {
             deepLinkParam = extractShareParam(intent)
+            deepLinkItemId = extractShareItemId(intent)
         }
+    }
+
+    private fun extractShareItemId(intent: Intent?): String? {
+        val data = intent?.data ?: return null
+        return data.getQueryParameter("itemId")?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun isNotesDeepLink(intent: Intent?): Boolean {
+        val data = intent?.data ?: return false
+        return (data.scheme.equals("shopkeep", ignoreCase = true) ||
+            data.scheme.equals("homekeep", ignoreCase = true)) &&
+            data.host.equals("notes", ignoreCase = true)
     }
 
     private fun extractBillShareParam(intent: Intent?): String? {
@@ -225,6 +265,9 @@ class MainActivity : ComponentActivity() {
         if (path.contains("/checklist/")) {
             return path.substringAfter("/checklist/").substringBefore("/").ifBlank { null }
         }
+        if ((data.scheme == "shopkeep" || data.scheme == "homekeep") && data.host == "notes") {
+            return null
+        }
         if ((data.scheme == "shopkeep" || data.scheme == "homekeep") && data.host == "checklist") {
             return data.lastPathSegment?.takeIf { it.isNotBlank() }
         }
@@ -238,7 +281,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun ShopKeepAppRoot(
     incomingShareCode: String?,
+    incomingShareItemId: String? = null,
     incomingBillShareCode: String? = null,
+    openNotesEvent: Int = 0,
     previousCrashTrace: String? = null,
     onConsumedDeepLink: () -> Unit,
     onConsumedBillDeepLink: () -> Unit = {}
@@ -305,9 +350,9 @@ fun ShopKeepAppRoot(
                 key = activeUser.uid,
                 factory = TaskViewModel.Factory(repository, context)
             )
-            LaunchedEffect(activeUser.uid, incomingShareCode) {
+            LaunchedEffect(activeUser.uid, incomingShareCode, incomingShareItemId) {
                 if (!incomingShareCode.isNullOrBlank()) {
-                    userViewModel.setPendingDeepLinkCode(incomingShareCode)
+                    userViewModel.setPendingDeepLinkCode(incomingShareCode, incomingShareItemId)
                     onConsumedDeepLink()
                 }
             }
@@ -320,6 +365,7 @@ fun ShopKeepAppRoot(
             AuthenticatedShopKeepContent(
                 user = activeUser,
                 viewModel = userViewModel,
+                openNotesEvent = openNotesEvent,
                 onSignedOut = {
                     currentUser = null
                 }
@@ -366,6 +412,7 @@ fun ShopKeepAppRoot(
 private fun AuthenticatedShopKeepContent(
     user: FirebaseUser,
     viewModel: TaskViewModel,
+    openNotesEvent: Int = 0,
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -411,6 +458,12 @@ private fun AuthenticatedShopKeepContent(
     var showAiDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(openNotesEvent) {
+        if (openNotesEvent > 0) {
+            currentDestination = ShopDestination.HOME
+        }
+    }
 
     LaunchedEffect(uiState.navigateToSharedTabEvent) {
         if (uiState.navigateToSharedTabEvent > 0) {

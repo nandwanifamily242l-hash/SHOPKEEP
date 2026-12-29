@@ -424,10 +424,10 @@ fun ImageFooterDetails(
                         }
 
                         if (trailingActions != null) {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.Center
                             ) {
                                 trailingActions()
                             }

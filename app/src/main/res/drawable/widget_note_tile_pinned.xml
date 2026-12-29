@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="4dp" android:gravity="start|fill_vertical">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/widget_note_pinned_border" />
+            <corners
+                android:bottomLeftRadius="8dp"
+                android:topLeftRadius="8dp" />
+        </shape>
+    </item>
+    <item android:left="3dp">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/widget_note_pinned_bg" />
+            <corners
+                android:bottomLeftRadius="2dp"
+                android:bottomRightRadius="8dp"
+                android:topLeftRadius="2dp"
+                android:topRightRadius="8dp" />
+            <stroke
+                android:width="1.2dp"
+                android:color="@color/widget_note_pinned_border" />
+        </shape>
+    </item>
+</layer-list>

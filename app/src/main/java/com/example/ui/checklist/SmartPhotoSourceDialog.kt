@@ -29,12 +29,14 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.PhotoAlbum
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,11 +47,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,6 +74,8 @@ import com.example.ui.components.DeviceAlbumBrowser
 import com.example.ui.components.ImageUtils
 import com.example.ui.components.LibraryPhotoEntry
 import com.example.ui.components.LibrarySortOrder
+import com.example.ui.components.NativeGalleryApp
+import com.example.ui.components.NativeGalleryPicker
 import com.example.ui.components.PhotoPickerSortOrder
 import com.example.ui.components.PickerPhotoItem
 import com.example.ui.components.UploadedPhotoLibrary
@@ -88,6 +94,7 @@ fun SmartPhotoSourceDialog(
     onSortOrderChange: ((PhotoPickerSortOrder) -> Unit)? = null,
     onOpenFileSearchPicker: () -> Unit,
     onOpenGalleryPicker: () -> Unit,
+    onOpenNativeGalleryApp: ((NativeGalleryApp?) -> Unit)? = null,
     onLaunchLinkAlbumFolder: () -> Unit,
     onConfirmPickedPhotos: (List<PickerPhotoItem>) -> Unit,
     onDismiss: () -> Unit
@@ -149,16 +156,17 @@ fun SmartPhotoSourceDialog(
 
     val filteredLibraryEntries = remember(
         uploadedLibraryPhotos,
+        uniqueLibraryEntries,
         librarySourceKey,
         searchQuery,
         librarySortOrder
     ) {
         UploadedPhotoLibrary.filterAndSort(
-            entries = uploadedLibraryPhotos,
+            entries = if (librarySourceKey == LibraryPhotoEntry.SOURCE_ALL) uniqueLibraryEntries else uploadedLibraryPhotos,
             sourceFilterKey = librarySourceKey,
             searchQuery = searchQuery,
             sortOrder = librarySortOrder,
-            deduplicateInAll = true
+            deduplicateInAll = false
         )
     }
 
@@ -166,11 +174,10 @@ fun SmartPhotoSourceDialog(
         UploadedPhotoLibrary.toPickerPhotoItems(filteredLibraryEntries)
     }
 
-    val allPhotos = remember(devicePhotos, savedItems, uploadedLibraryPhotos) {
+    val allPhotos = remember(devicePhotos, savedItems, uniqueLibraryEntries) {
         val savedIds = savedItems.map { it.id }.toSet()
-        val extraLibraryItems = UploadedPhotoLibrary.toPickerPhotoItems(
-            UploadedPhotoLibrary.deduplicateEntries(uploadedLibraryPhotos)
-        ).filterNot { it.id in savedIds }
+        val extraLibraryItems = UploadedPhotoLibrary.toPickerPhotoItems(uniqueLibraryEntries)
+            .filterNot { it.id in savedIds }
         devicePhotos + savedItems + extraLibraryItems
     }
 
@@ -238,6 +245,128 @@ fun SmartPhotoSourceDialog(
                         Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Gallery", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+
+                if (onOpenNativeGalleryApp != null) {
+                    val galleryApps = remember(context) {
+                        NativeGalleryPicker.discoverGalleryApps(context)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Open Photos / Gallery App Directly (with Albums):",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (galleryApps.isEmpty()) {
+                            FilledTonalButton(
+                                onClick = { onOpenNativeGalleryApp(null) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("picker_native_gallery_chooser")
+                            ) {
+                                Icon(Icons.Rounded.PhotoAlbum, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Open Photos App (Albums)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        } else if (galleryApps.size == 1) {
+                            val app = galleryApps.first()
+                            val iconBmp = remember(app.packageName) {
+                                NativeGalleryPicker.loadAppIconBitmap(context, app.packageName)?.asImageBitmap()
+                            }
+                            FilledTonalButton(
+                                onClick = { onOpenNativeGalleryApp(app) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("picker_native_gallery_${app.packageName}")
+                            ) {
+                                if (iconBmp != null) {
+                                    Image(
+                                        bitmap = iconBmp,
+                                        contentDescription = app.label,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.PhotoAlbum, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "${app.label} (Albums)",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                galleryApps.forEachIndexed { idx, app ->
+                                    val iconBmp = remember(app.packageName) {
+                                        NativeGalleryPicker.loadAppIconBitmap(context, app.packageName)?.asImageBitmap()
+                                    }
+                                    if (idx == 0) {
+                                        FilledTonalButton(
+                                            onClick = { onOpenNativeGalleryApp(app) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("picker_native_gallery_${app.packageName}")
+                                        ) {
+                                            if (iconBmp != null) {
+                                                Image(
+                                                    bitmap = iconBmp,
+                                                    contentDescription = app.label,
+                                                    modifier = Modifier
+                                                        .size(20.dp)
+                                                        .clip(CircleShape)
+                                                )
+                                            } else {
+                                                Icon(Icons.Rounded.PhotoAlbum, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            }
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "${app.label} (Albums)",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = { onOpenNativeGalleryApp(app) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("picker_native_gallery_${app.packageName}")
+                                        ) {
+                                            if (iconBmp != null) {
+                                                Image(
+                                                    bitmap = iconBmp,
+                                                    contentDescription = app.label,
+                                                    modifier = Modifier
+                                                        .size(20.dp)
+                                                        .clip(CircleShape)
+                                                )
+                                            } else {
+                                                Icon(Icons.Rounded.PhotoAlbum, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            }
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "${app.label} (Albums)",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -610,12 +739,18 @@ private fun PickerPhotoGridCard(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else if (photo.base64.isNotBlank()) {
-                    val bmp: Bitmap? = remember(photo.base64) {
-                        ImageUtils.decodeBitmapFromBase64(photo.base64)
+                    val bmp: Bitmap? by produceState<Bitmap?>(
+                        initialValue = ImageUtils.getCachedThumbnail(photo.base64, maxDimension = 240),
+                        photo.id,
+                        photo.base64
+                    ) {
+                        value = withContext(Dispatchers.Default) {
+                            ImageUtils.decodeThumbnailFromBase64(photo.base64, maxDimension = 240)
+                        }
                     }
                     if (bmp != null) {
                         Image(
-                            bitmap = bmp.asImageBitmap(),
+                            bitmap = bmp!!.asImageBitmap(),
                             contentDescription = photo.displayName,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()

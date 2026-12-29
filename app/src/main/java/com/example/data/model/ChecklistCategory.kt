@@ -27,35 +27,92 @@ enum class ChecklistSortOption(val label: String) {
 }
 
 object CategorySortHelper {
-    private val chunkRegex = Regex("(\\d+|\\D+)")
+    private val priceNumberRegex = Regex("-?\\d+(?:\\.\\d+)?")
 
     fun compareNaturally(a: String, b: String): Int {
-        val partsA = chunkRegex.findAll(a.trim()).map { it.value }.toList()
-        val partsB = chunkRegex.findAll(b.trim()).map { it.value }.toList()
-        val limit = minOf(partsA.size, partsB.size)
-        for (i in 0 until limit) {
-            val pa = partsA[i]
-            val pb = partsB[i]
-            val isDigitsA = pa.all { it.isDigit() }
-            val isDigitsB = pb.all { it.isDigit() }
-            val cmp = if (isDigitsA && isDigitsB) {
-                val zeroA = pa.startsWith('0')
-                val zeroB = pb.startsWith('0')
+        var ia = 0
+        var endA = a.length
+        while (ia < endA && a[ia].isWhitespace()) ia++
+        while (endA > ia && a[endA - 1].isWhitespace()) endA--
+
+        var ib = 0
+        var endB = b.length
+        while (ib < endB && b[ib].isWhitespace()) ib++
+        while (endB > ib && b[endB - 1].isWhitespace()) endB--
+
+        while (ia < endA && ib < endB) {
+            val digitA = a[ia].isDigit()
+            val digitB = b[ib].isDigit()
+
+            var chunkEndA = ia + 1
+            while (chunkEndA < endA && a[chunkEndA].isDigit() == digitA) chunkEndA++
+
+            var chunkEndB = ib + 1
+            while (chunkEndB < endB && b[chunkEndB].isDigit() == digitB) chunkEndB++
+
+            val lenA = chunkEndA - ia
+            val lenB = chunkEndB - ib
+
+            val cmp = if (digitA && digitB) {
+                val zeroA = a[ia] == '0'
+                val zeroB = b[ib] == '0'
                 when {
                     zeroA && !zeroB -> -1
                     !zeroA && zeroB -> 1
-                    zeroA && zeroB -> pa.compareTo(pb)
+                    zeroA && zeroB -> compareSubstringsExact(a, ia, lenA, b, ib, lenB)
                     else -> {
-                        val lenCmp = pa.length.compareTo(pb.length)
-                        if (lenCmp != 0) lenCmp else pa.compareTo(pb)
+                        val lenCmp = lenA.compareTo(lenB)
+                        if (lenCmp != 0) lenCmp else compareSubstringsExact(a, ia, lenA, b, ib, lenB)
                     }
                 }
             } else {
-                pa.lowercase().compareTo(pb.lowercase())
+                compareSubstringsIgnoreCase(a, ia, lenA, b, ib, lenB)
             }
             if (cmp != 0) return cmp
+
+            ia = chunkEndA
+            ib = chunkEndB
         }
-        return partsA.size.compareTo(partsB.size)
+
+        return when {
+            ia < endA -> 1
+            ib < endB -> -1
+            else -> 0
+        }
+    }
+
+    private fun compareSubstringsExact(
+        a: String,
+        startA: Int,
+        lenA: Int,
+        b: String,
+        startB: Int,
+        lenB: Int
+    ): Int {
+        val minLen = minOf(lenA, lenB)
+        for (k in 0 until minLen) {
+            val diff = a[startA + k].compareTo(b[startB + k])
+            if (diff != 0) return diff
+        }
+        return lenA.compareTo(lenB)
+    }
+
+    private fun compareSubstringsIgnoreCase(
+        a: String,
+        startA: Int,
+        lenA: Int,
+        b: String,
+        startB: Int,
+        lenB: Int
+    ): Int {
+        val minLen = minOf(lenA, lenB)
+        for (k in 0 until minLen) {
+            val ca = a[startA + k].lowercaseChar()
+            val cb = b[startB + k].lowercaseChar()
+            val diff = ca.compareTo(cb)
+            if (diff != 0) return diff
+        }
+        return lenA.compareTo(lenB)
     }
 
     fun sortCategories(
@@ -84,8 +141,8 @@ object CategorySortHelper {
     }
 
     private fun parseNumericPrice(raw: String): Double? {
-        val cleaned = raw.replace(",", "").trim()
-        val match = Regex("-?\\d+(?:\\.\\d+)?").find(cleaned) ?: return null
+        val cleaned = if (raw.indexOf(',') >= 0) raw.replace(",", "").trim() else raw.trim()
+        val match = priceNumberRegex.find(cleaned) ?: return null
         return match.value.toDoubleOrNull()
     }
 

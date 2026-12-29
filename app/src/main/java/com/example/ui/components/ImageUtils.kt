@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -13,6 +14,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.LruCache
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -53,15 +55,85 @@ data class PhotoEditSpec(
 
 object ImageUtils {
 
+    private val thumbnailCacheMaxKb = (Runtime.getRuntime().maxMemory() / 1024L / 12L)
+        .toInt()
+        .coerceIn(8 * 1024, 24 * 1024)
+
+    private val thumbnailCache = object : LruCache<String, Bitmap>(thumbnailCacheMaxKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int {
+            return (value.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
+
+    private fun thumbnailCacheKey(base64: String, maxDimension: Int): String? {
+        val hash = LibraryPhotoEntry.computeContentHash(base64)
+        return if (hash.isEmpty()) null else "${hash}_$maxDimension"
+    }
+
+    fun getCachedThumbnail(base64: String, maxDimension: Int = 260): Bitmap? {
+        val key = thumbnailCacheKey(base64, maxDimension) ?: return null
+        val cached = thumbnailCache.get(key) ?: return null
+        return if (!cached.isRecycled) cached else {
+            thumbnailCache.remove(key)
+            null
+        }
+    }
+
+    fun decodeThumbnailFromBase64(base64: String, maxDimension: Int = 260): Bitmap? {
+        if (base64.isBlank()) return null
+        val key = thumbnailCacheKey(base64, maxDimension)
+        if (key != null) {
+            val cached = thumbnailCache.get(key)
+            if (cached != null && !cached.isRecycled) {
+                return cached
+            }
+        }
+        val decoded = decodeBitmapInternal(
+            base64 = base64,
+            maxDimension = maxDimension.coerceAtLeast(96),
+            preferRgb565 = true
+        ) ?: return null
+        if (key != null && !decoded.isRecycled) {
+            thumbnailCache.put(key, decoded)
+        }
+        return decoded
+    }
+
+    fun trimMemory(level: Int) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> thumbnailCache.evictAll()
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> thumbnailCache.trimToSize(thumbnailCacheMaxKb / 2)
+        }
+    }
+
+    fun clearThumbnailCache() {
+        thumbnailCache.evictAll()
+    }
+
     fun decodeBitmapFromBase64(base64: String, maxDimension: Int = 0): Bitmap? {
+        return decodeBitmapInternal(
+            base64 = base64,
+            maxDimension = maxDimension,
+            preferRgb565 = false
+        )
+    }
+
+    private fun decodeBitmapInternal(
+        base64: String,
+        maxDimension: Int,
+        preferRgb565: Boolean
+    ): Bitmap? {
         if (base64.isBlank()) return null
         return try {
-            val cleaned = if (base64.contains("base64,")) {
-                base64.substringAfter("base64,").trim()
+            val markerIdx = base64.indexOf("base64,")
+            val cleaned = if (markerIdx >= 0) {
+                base64.substring(markerIdx + 7).trim()
             } else {
                 base64.trim()
             }
+            if (cleaned.isEmpty()) return null
             val bytes = Base64.decode(cleaned, Base64.DEFAULT)
+            if (bytes.isEmpty()) return null
             if (maxDimension > 0) {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -72,10 +144,20 @@ object ImageUtils {
                 ) {
                     sampleSize *= 2
                 }
-                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    if (preferRgb565) {
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
             } else {
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                val decodeOpts = if (preferRgb565) {
+                    BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+                } else {
+                    null
+                }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
             }
         } catch (_: Throwable) {
             null

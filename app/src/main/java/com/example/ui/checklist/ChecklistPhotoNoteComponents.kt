@@ -48,12 +48,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import com.example.data.remote.ImageKitService
+import com.example.ui.components.rememberSmartBitmap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,6 +78,8 @@ import com.example.data.model.ChecklistItem
 import com.example.data.model.PiecesLeftEntry
 import com.example.data.model.SharedChecklistItem
 import com.example.ui.components.ImageUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 data class OrderedCategorySections<T>(
     val unmarkedPhotos: List<T>,
@@ -124,17 +131,20 @@ fun ChecklistPhotoNoteCard(
     tags: String = "",
     piecesLeft: String = "",
     piecesLeftDate: String = "",
-    extraBadge: String = ""
+    extraBadge: String = "",
+    moveContentDescription: String = "Move to another live board"
 ) {
     val totalPhotoCount = remember(imageBase64, extraImagesBase64) {
         (listOf(imageBase64) + extraImagesBase64).count { it.isNotBlank() }
     }
-    val bitmap = remember(imageBase64) {
-        ImageUtils.decodeBitmapFromBase64(imageBase64)
-    }
+    val bitmap by rememberSmartBitmap(
+        rawImage = imageBase64,
+        maxDimension = 260,
+        isThumbnail = true
+    )
 
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (isSelected) {
                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
@@ -143,7 +153,7 @@ fun ChecklistPhotoNoteCard(
             }
         ),
         border = BorderStroke(
-            width = if (isSelected) 2.5.dp else 1.dp,
+            width = if (isSelected) 2.dp else 1.dp,
             color = if (isSelected) {
                 MaterialTheme.colorScheme.primary
             } else {
@@ -156,7 +166,7 @@ fun ChecklistPhotoNoteCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(128.dp)
+                    .height(86.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -166,9 +176,10 @@ fun ChecklistPhotoNoteCard(
                             onLongClick = { onLongSelect?.invoke() }
                         )
                 ) {
-                if (bitmap != null) {
+                val currentBitmap = bitmap
+                if (currentBitmap != null) {
                     Image(
-                        bitmap = bitmap.asImageBitmap(),
+                        bitmap = currentBitmap.asImageBitmap(),
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -236,11 +247,11 @@ fun ChecklistPhotoNoteCard(
                         color = if (isSelected) {
                             MaterialTheme.colorScheme.primary
                         } else {
-                            Color.Black.copy(alpha = 0.40f)
+                            Color.Black.copy(alpha = 0.42f)
                         },
-                        border = BorderStroke(2.dp, Color.White),
-                        shadowElevation = 3.dp,
-                        modifier = Modifier.size(26.dp)
+                        border = BorderStroke(1.5.dp, Color.White),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.size(22.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (isSelected) {
@@ -248,7 +259,7 @@ fun ChecklistPhotoNoteCard(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = null,
                                     tint = Color.White,
-                                    modifier = Modifier.size(17.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }
@@ -300,18 +311,21 @@ fun ChecklistPhotoNoteCard(
                 notes = notes,
                 extraBadge = extraBadge,
                 isSelected = isSelected,
+                compact = true,
                 footerTestTag = "photo_note_footer_$itemId",
                 onBodyClick = onEdit,
                 trailingActions = {
                     if (onMove != null) {
                         IconButton(
                             onClick = onMove,
-                            modifier = Modifier.testTag("move_photo_note_$itemId")
+                            modifier = Modifier
+                                .size(28.dp)
+                                .testTag("move_photo_note_$itemId")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.SwapHoriz,
-                                contentDescription = "Move to another live board",
-                                modifier = Modifier.size(18.dp),
+                                contentDescription = moveContentDescription,
+                                modifier = Modifier.size(15.dp),
                                 tint = MaterialTheme.colorScheme.secondary
                             )
                         }
@@ -319,26 +333,26 @@ fun ChecklistPhotoNoteCard(
                     IconButton(
                         onClick = onEdit,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(28.dp)
                             .testTag("edit_photo_note_$itemId")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
                             contentDescription = "Edit photo note",
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(15.dp),
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
                     IconButton(
                         onClick = onDelete,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(28.dp)
                             .testTag("delete_photo_note_$itemId")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Delete,
                             contentDescription = "Delete photo note",
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(15.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -375,7 +389,11 @@ fun ProductPhotosEditorSection(
     var selectedIdx by remember(cleanPhotos.size) { mutableIntStateOf(0) }
     val safeIdx = selectedIdx.coerceIn(0, cleanPhotos.lastIndex)
     val selectedBase64 = cleanPhotos[safeIdx]
-    val selectedBmp = remember(selectedBase64) { ImageUtils.decodeBitmapFromBase64(selectedBase64) }
+    val selectedBmp = rememberSmartBitmap(
+        rawImage = selectedBase64,
+        maxDimension = 0,
+        isThumbnail = false
+    ).value
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -422,7 +440,11 @@ fun ProductPhotosEditorSection(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 cleanPhotos.forEachIndexed { idx, b64 ->
-                    val thumbBmp = remember(b64) { ImageUtils.decodeBitmapFromBase64(b64, maxDimension = 180) }
+                    val thumbBmp = rememberSmartBitmap(
+                        rawImage = b64,
+                        maxDimension = 180,
+                        isThumbnail = true
+                    ).value
                     val isCurrent = idx == safeIdx
                     Box(
                         modifier = Modifier
@@ -544,7 +566,8 @@ fun ChecklistPhotoNotePreviewDialog(
     showSelectionToggle: Boolean = true,
     sharedName: String = "",
     showNameField: Boolean = true,
-    onMoveToBoard: (() -> Unit)? = null
+    onMoveToBoard: (() -> Unit)? = null,
+    moveToBoardLabel: String = "Move to Another Live Board"
 ) {
     val allPhotosBase64 = remember(extraImagesBase64) {
         extraImagesBase64.filter { it.isNotBlank() }
@@ -552,13 +575,13 @@ fun ChecklistPhotoNotePreviewDialog(
     var selectedPhotoIndex by remember(title, allPhotosBase64.size) { mutableIntStateOf(0) }
     val totalPhotos = 1 + allPhotosBase64.size
     val safeIndex = selectedPhotoIndex.coerceIn(0, (totalPhotos - 1).coerceAtLeast(0))
-    val activeBitmap = remember(safeIndex, bitmap, allPhotosBase64) {
-        if (safeIndex == 0) {
-            bitmap
-        } else {
-            ImageUtils.decodeBitmapFromBase64(allPhotosBase64[safeIndex - 1]) ?: bitmap
-        }
-    }
+    val extraRaw = if (safeIndex > 0) allPhotosBase64[safeIndex - 1] else ""
+    val extraBitmap by rememberSmartBitmap(
+        rawImage = extraRaw,
+        maxDimension = 0,
+        isThumbnail = false
+    )
+    val activeBitmap = if (safeIndex == 0) bitmap else (extraBitmap ?: bitmap)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -683,9 +706,13 @@ fun ChecklistPhotoNotePreviewDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             repeat(totalPhotos) { idx ->
-                                val thumbBmp = remember(idx, bitmap, allPhotosBase64) {
-                                    if (idx == 0) bitmap else ImageUtils.decodeBitmapFromBase64(allPhotosBase64[idx - 1], maxDimension = 160)
-                                }
+                                val extraThumbRaw = if (idx == 0) "" else allPhotosBase64[idx - 1]
+                                val extraThumbBmp by rememberSmartBitmap(
+                                    rawImage = extraThumbRaw,
+                                    maxDimension = 160,
+                                    isThumbnail = true
+                                )
+                                val thumbBmp = if (idx == 0) bitmap else extraThumbBmp
                                 val isActive = idx == safeIndex
                                 Box(
                                     modifier = Modifier
@@ -814,7 +841,7 @@ fun ChecklistPhotoNotePreviewDialog(
                         ) {
                             Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Move to Another Live Board", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            Text(moveToBoardLabel, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -830,15 +857,15 @@ fun ChecklistPhotoNotePreviewDialog(
 fun <T> ResponsivePhotoGrid(
     items: List<T>,
     modifier: Modifier = Modifier,
-    spacingDp: Int = 10,
+    spacingDp: Int = 6,
     itemContent: @Composable (item: T, cardModifier: Modifier) -> Unit
 ) {
     if (items.isEmpty()) return
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val columns = when {
-            maxWidth < 520.dp -> 2
-            maxWidth < 780.dp -> 3
-            else -> 4
+            maxWidth < 480.dp -> 3
+            maxWidth < 720.dp -> 4
+            else -> 5
         }
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -859,4 +886,126 @@ fun <T> ResponsivePhotoGrid(
             }
         }
     }
+}
+
+@Composable
+fun MoveToNamedGroupDialog(
+    title: String,
+    subtitle: String,
+    existingGroups: List<String>,
+    newGroupPlaceholder: String,
+    confirmButtonLabel: String,
+    onConfirm: (targetGroup: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var chosenGroup by remember(existingGroups) {
+        mutableStateOf(existingGroups.firstOrNull().orEmpty())
+    }
+    var newGroupInput by remember { mutableStateOf("") }
+    val resolvedTarget = newGroupInput.trim().ifEmpty { chosenGroup.trim() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (existingGroups.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 190.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        existingGroups.forEach { groupName ->
+                            val isChosen = newGroupInput.isBlank() &&
+                                chosenGroup.equals(groupName, ignoreCase = true)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isChosen) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isChosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        chosenGroup = groupName
+                                        newGroupInput = ""
+                                    }
+                                    .testTag("move_target_group_$groupName")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = groupName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isChosen) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (isChosen) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isChosen) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = newGroupInput,
+                    onValueChange = { newGroupInput = it },
+                    label = { Text(newGroupPlaceholder) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("move_target_new_group_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (resolvedTarget.isNotEmpty()) {
+                        onConfirm(resolvedTarget)
+                    }
+                },
+                enabled = resolvedTarget.isNotEmpty(),
+                modifier = Modifier.testTag("confirm_move_target_group_button")
+            ) {
+                Text(confirmButtonLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }

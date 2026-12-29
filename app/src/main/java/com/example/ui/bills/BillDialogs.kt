@@ -104,6 +104,7 @@ import com.example.ui.checklist.ImageMetadataFormFields
 import com.example.ui.checklist.ProductPhotosEditorSection
 import com.example.ui.checklist.formatPiecesLeftSummary
 import com.example.ui.components.ImageUtils
+import com.example.ui.components.rememberSmartBitmap
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -466,9 +467,11 @@ fun AddOrEditBillDialog(
 
     var editingDraftArticle by remember { mutableStateOf<DraftBillArticle?>(null) }
 
-    val billBitmap = remember(billImageBase64) {
-        ImageUtils.decodeBitmapFromBase64(billImageBase64)
-    }
+    val billBitmap = rememberSmartBitmap(
+        rawImage = billImageBase64,
+        maxDimension = 0,
+        isThumbnail = false
+    ).value
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -894,7 +897,11 @@ fun AddOrEditBillDialog(
     )
 
     editingDraftArticle?.let { target ->
-        val bmp = remember(target.imageBase64) { ImageUtils.decodeBitmapFromBase64(target.imageBase64) }
+        val bmp = rememberSmartBitmap(
+            rawImage = target.imageBase64,
+            maxDimension = 0,
+            isThumbnail = false
+        ).value
         ArticleMetadataEditDialog(
             dialogTitle = "Edit Article Details",
             bitmap = bmp,
@@ -919,13 +926,11 @@ fun AddOrEditBillDialog(
             onEditTag = onEditTag,
             onAddCategory = onAddCategory,
             onEditCategory = onEditCategory,
-            onCropClick = if (bmp != null) {
+            onCropClick = bmp?.let { resolvedBmp ->
                 {
-                    onCropDraftArticleClick(target, bmp)
+                    onCropDraftArticleClick(target, resolvedBmp)
                     editingDraftArticle = null
                 }
-            } else {
-                null
             },
             onSave = { meta, _ ->
                 onUpdateDraftArticle(
@@ -962,9 +967,11 @@ private fun DraftArticleThumbnailCell(
     onRemove: () -> Unit,
     thumbHeightDp: Int = 64
 ) {
-    val thumbBmp = remember(article.imageBase64) {
-        ImageUtils.decodeBitmapFromBase64(article.imageBase64, maxDimension = 240)
-    }
+    val thumbBmp = rememberSmartBitmap(
+        rawImage = article.imageBase64,
+        maxDimension = 240,
+        isThumbnail = true
+    ).value
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1099,9 +1106,11 @@ fun BillDetailDialog(
     isReadOnly: Boolean = false,
     onDismiss: () -> Unit
 ) {
-    val billBitmap = remember(bill.billImageBase64) {
-        ImageUtils.decodeBitmapFromBase64(bill.billImageBase64, maxDimension = 800)
-    }
+    val billBitmap = rememberSmartBitmap(
+        rawImage = bill.billImageBase64,
+        maxDimension = 800,
+        isThumbnail = false
+    ).value
     var showMoveMenu by remember { mutableStateOf(false) }
     var showPartyMenu by remember { mutableStateOf(false) }
     val gridColumns = if (articles.size > 6) 4 else 3
@@ -1502,9 +1511,11 @@ fun BillDetailDialog(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 rowArticles.forEach { article ->
-                                    val bmp = remember(article.imageBase64) {
-                                        ImageUtils.decodeBitmapFromBase64(article.imageBase64, maxDimension = 240)
-                                    }
+                                    val bmp = rememberSmartBitmap(
+                                        rawImage = article.imageBase64,
+                                        maxDimension = 240,
+                                        isThumbnail = true
+                                    ).value
                                     Card(
                                         shape = RoundedCornerShape(10.dp),
                                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
@@ -1650,9 +1661,11 @@ fun ArticlePreviewDialog(
     var selectedPhotoIndex by remember(article.id, allPhotosBase64.size) { mutableIntStateOf(0) }
     val safeIndex = selectedPhotoIndex.coerceIn(0, (allPhotosBase64.size - 1).coerceAtLeast(0))
     val activeBase64 = allPhotosBase64.getOrNull(safeIndex) ?: article.imageBase64
-    val bmp = remember(activeBase64) {
-        ImageUtils.decodeBitmapFromBase64(activeBase64)
-    }
+    val bmp = rememberSmartBitmap(
+        rawImage = activeBase64,
+        maxDimension = 0,
+        isThumbnail = false
+    ).value
     var isEditing by remember(article.id) { mutableStateOf(false) }
 
     if (isEditing && !isReadOnly) {
@@ -1843,7 +1856,11 @@ fun ArticlePreviewDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         allPhotosBase64.forEachIndexed { idx, b64 ->
-                            val thumbBmp = remember(b64) { ImageUtils.decodeBitmapFromBase64(b64, maxDimension = 160) }
+                            val thumbBmp = rememberSmartBitmap(
+                                rawImage = b64,
+                                maxDimension = 160,
+                                isThumbnail = true
+                            ).value
                             val isActive = idx == safeIndex
                             Box(
                                 modifier = Modifier
@@ -2207,9 +2224,11 @@ fun ReorderBillArticlesDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 orderedArticles.forEachIndexed { idx, article ->
-                    val bmp = remember(article.imageBase64) {
-                        ImageUtils.decodeBitmapFromBase64(article.imageBase64)
-                    }
+                    val bmp = rememberSmartBitmap(
+                        rawImage = article.imageBase64,
+                        maxDimension = 140,
+                        isThumbnail = true
+                    ).value
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),

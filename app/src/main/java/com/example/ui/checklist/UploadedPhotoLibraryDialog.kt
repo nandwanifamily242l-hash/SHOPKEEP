@@ -57,6 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,10 +76,13 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.DEFAULT_SHARED_BOARD_CATEGORIES
 import com.example.data.model.SharedChecklist
 import com.example.ui.components.ImageUtils
+import com.example.ui.components.rememberSmartBitmap
 import com.example.ui.components.LibraryPhotoEntry
 import com.example.ui.components.LibraryPhotoSourceType
 import com.example.ui.components.LibrarySortOrder
 import com.example.ui.components.UploadedPhotoLibrary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun UploadedPhotoLibraryDialog(
@@ -221,13 +225,13 @@ fun UploadedPhotoLibraryBrowser(
             .eachCount()
     }
 
-    val filteredEntries = remember(entries, selectedSourceKey, searchQuery, activeSortOrder) {
+    val filteredEntries = remember(entries, allUniqueEntries, selectedSourceKey, searchQuery, activeSortOrder) {
         UploadedPhotoLibrary.filterAndSort(
-            entries = entries,
+            entries = if (selectedSourceKey == LibraryPhotoEntry.SOURCE_ALL) allUniqueEntries else entries,
             sourceFilterKey = selectedSourceKey,
             searchQuery = searchQuery,
             sortOrder = activeSortOrder,
-            deduplicateInAll = true
+            deduplicateInAll = false
         )
     }
 
@@ -514,9 +518,11 @@ fun UploadedPhotoLibraryBrowser(
     }
 
     previewEntry?.let { entry ->
-        val bmp: Bitmap? = remember(entry.imageBase64) {
-            ImageUtils.decodeBitmapFromBase64(entry.imageBase64)
-        }
+        val bmp = rememberSmartBitmap(
+            rawImage = entry.imageBase64,
+            maxDimension = 0,
+            isThumbnail = false
+        ).value
         AlertDialog(
             onDismissRequest = { previewEntry = null },
             title = { Text(entry.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
@@ -645,9 +651,11 @@ private fun LibraryPhotoGridCard(
     onToggleSelect: () -> Unit,
     onPreview: () -> Unit
 ) {
-    val bmp: Bitmap? = remember(entry.imageBase64) {
-        ImageUtils.decodeBitmapFromBase64(entry.imageBase64)
-    }
+    val bmp by rememberSmartBitmap(
+        rawImage = entry.imageBase64,
+        maxDimension = 220,
+        isThumbnail = true
+    )
     Card(
         shape = RoundedCornerShape(10.dp),
         border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
@@ -670,9 +678,10 @@ private fun LibraryPhotoGridCard(
                     .height(84.dp)
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                if (bmp != null) {
+                val currentBmp = bmp
+                if (currentBmp != null) {
                     Image(
-                        bitmap = bmp.asImageBitmap(),
+                        bitmap = currentBmp.asImageBitmap(),
                         contentDescription = entry.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

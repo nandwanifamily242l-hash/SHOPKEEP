@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.CategorySortHelper
 import com.example.data.model.ChecklistItemSortOption
 import com.example.ui.components.ImageUtils
+import com.example.ui.components.rememberSmartBitmap
 
 data class ReorderableChecklistEntry(
     val id: String,
@@ -180,9 +181,11 @@ fun ReorderChecklistItemsDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     orderedEntries.forEachIndexed { idx, entry ->
-                        val bmp = remember(entry.imageBase64) {
-                            if (entry.imageBase64.isNotBlank()) ImageUtils.decodeBitmapFromBase64(entry.imageBase64) else null
-                        }
+                        val bmp = rememberSmartBitmap(
+                            rawImage = entry.imageBase64,
+                            maxDimension = 140,
+                            isThumbnail = true
+                        ).value
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),

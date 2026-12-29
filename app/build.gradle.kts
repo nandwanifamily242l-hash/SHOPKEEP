@@ -1,9 +1,23 @@
 import java.time.Duration
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.google.services)
+}
+
+val envProps = Properties().apply {
+    val envFile = rootProject.file(".env")
+    if (envFile.exists()) {
+        envFile.inputStream().use { load(it) }
+    }
+}
+
+fun envOrEmpty(key: String): String {
+    val fromFile = envProps.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
+    val raw = fromFile ?: System.getenv(key)?.trim().orEmpty()
+    return "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 }
 
 android {
@@ -18,6 +32,11 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "IMAGEKIT_URL_ENDPOINT", envOrEmpty("IMAGEKIT_URL_ENDPOINT"))
+        buildConfigField("String", "IMAGEKIT_PUBLIC_KEY", envOrEmpty("IMAGEKIT_PUBLIC_KEY"))
+        buildConfigField("String", "IMAGEKIT_AUTH_ENDPOINT", envOrEmpty("IMAGEKIT_AUTH_ENDPOINT"))
+        buildConfigField("String", "IMAGEKIT_PRIVATE_KEY", envOrEmpty("IMAGEKIT_PRIVATE_KEY"))
     }
 
     signingConfigs {

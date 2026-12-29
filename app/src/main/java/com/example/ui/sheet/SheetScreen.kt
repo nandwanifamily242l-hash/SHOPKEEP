@@ -107,6 +107,7 @@ import com.example.data.model.currentStockDateString
 import com.example.ui.checklist.PiecesLeftHistoryTable
 import com.example.ui.components.EditableOptionDropdownField
 import com.example.ui.components.ImageUtils
+import com.example.ui.components.rememberSmartBitmap
 import com.example.ui.components.ShareUtils
 import com.example.viewmodel.ShopKeepUiState
 import com.example.viewmodel.TaskViewModel
@@ -1868,11 +1869,12 @@ private fun Base64Thumbnail(
     size: Dp,
     onClick: () -> Unit
 ) {
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, base64) {
-        value = withContext(Dispatchers.Default) {
-            ImageUtils.decodeBitmapFromBase64(base64, maxDimension = 160)?.asImageBitmap()
-        }
-    }
+    val rawBmp by rememberSmartBitmap(
+        rawImage = base64,
+        maxDimension = 160,
+        isThumbnail = true
+    )
+    val bitmap = remember(rawBmp) { rawBmp?.asImageBitmap() }
     Box(
         modifier = Modifier
             .size(size)
@@ -2398,11 +2400,12 @@ private fun SheetPhotoZoomDialog(
     row: InventorySheetRow,
     onDismiss: () -> Unit
 ) {
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, row.thumbnailBase64) {
-        value = withContext(Dispatchers.Default) {
-            ImageUtils.decodeBitmapFromBase64(row.thumbnailBase64, maxDimension = 1024)?.asImageBitmap()
-        }
-    }
+    val rawBmp by rememberSmartBitmap(
+        rawImage = row.thumbnailBase64,
+        maxDimension = 1024,
+        isThumbnail = false
+    )
+    val bitmap = remember(rawBmp) { rawBmp?.asImageBitmap() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(row.displayTitle, fontWeight = FontWeight.Bold, maxLines = 2) },

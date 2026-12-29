@@ -119,8 +119,9 @@ class ScreenCompositionTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("quick_checklist_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("quick_add_note_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("add_note_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_checklist_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("add_zone_button").assertDoesNotExist()
     }
 
     @Test

@@ -1,0 +1,31 @@
+<resources>
+    <color name="widget_surface">#121826</color>
+    <color name="widget_surface_header">#1B2438</color>
+    <color name="widget_card_bg">#1B2335</color>
+    <color name="widget_border">#2B3752</color>
+    <color name="widget_primary">#8EA8FF</color>
+    <color name="widget_primary_text">#0B1C42</color>
+    <color name="widget_accent">#E86C4A</color>
+    <color name="widget_text_primary">#F2F5FA</color>
+    <color name="widget_text_secondary">#A4B1C8</color>
+    <color name="widget_pill_active_bg">#C45536</color>
+    <color name="widget_pill_active_text">#FFFFFF</color>
+    <color name="widget_pill_inactive_bg">#242F47</color>
+    <color name="widget_pill_inactive_text">#D7E1F5</color>
+    <color name="widget_placeholder_bg">#232E45</color>
+    <color name="widget_notes_strip_bg">#241D0B</color>
+    <color name="widget_notes_strip_border">#4D3D17</color>
+    <color name="widget_notes_divider">#5C4B20</color>
+    <color name="widget_notes_heading">#FFF1C9</color>
+    <color name="widget_notes_subtext">#F0C75E</color>
+    <color name="widget_note_bg">#2D240E</color>
+    <color name="widget_note_accent">#F5A623</color>
+    <color name="widget_note_pinned_bg">#362112</color>
+    <color name="widget_note_pinned_border">#FF7043</color>
+    <color name="widget_note_done_bg">#1D212B</color>
+    <color name="widget_note_done_border">#4E596E</color>
+    <color name="widget_note_done_text">#95A0B5</color>
+    <color name="widget_note_add_bg">#382C11</color>
+    <color name="widget_note_add_text">#FFD479</color>
+    <color name="widget_note_btn_bg">#3E5BA9</color>
+</resources>

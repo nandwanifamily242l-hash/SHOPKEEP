@@ -61,9 +61,23 @@ data class LibraryPhotoEntry(
         const val SOURCE_BILLS = "BILLS"
 
         fun computeContentHash(base64: String): String {
-            val clean = base64.trim()
-            if (clean.isEmpty()) return ""
-            return "${clean.length}_${clean.take(64).hashCode()}_${clean.takeLast(64).hashCode()}"
+            var start = 0
+            var end = base64.length
+            while (start < end && base64[start].isWhitespace()) start++
+            while (end > start && base64[end - 1].isWhitespace()) end--
+            val len = end - start
+            if (len <= 0) return ""
+            val headEnd = minOf(end, start + 64)
+            var headHash = 0
+            for (i in start until headEnd) {
+                headHash = 31 * headHash + base64[i].code
+            }
+            val tailStart = maxOf(start, end - 64)
+            var tailHash = 0
+            for (i in tailStart until end) {
+                tailHash = 31 * tailHash + base64[i].code
+            }
+            return "${len}_${headHash}_$tailHash"
         }
     }
 }
@@ -266,16 +280,84 @@ object UploadedPhotoLibrary {
         )
     }
 
+    fun countUniquePhotos(
+        shopPhotos: List<AreaPhoto>,
+        stockItems: List<ChecklistItem>,
+        sharedBoards: List<SharedChecklist>,
+        sharedBoardItemsByCode: Map<String, List<SharedChecklistItem>>,
+        activeSharedCode: String? = null,
+        activeSharedItems: List<SharedChecklistItem> = emptyList(),
+        bills: List<ShopBill> = emptyList(),
+        billArticlesByBillId: Map<String, List<BillArticlePhoto>> = emptyMap()
+    ): Int {
+        val hashes = HashSet<String>(1024)
+        fun record(b64: String) {
+            if (b64.isNotBlank()) {
+                val h = LibraryPhotoEntry.computeContentHash(b64)
+                if (h.isNotEmpty()) hashes.add(h)
+            }
+        }
+        val normalizedActive = activeSharedCode?.trim()?.uppercase().orEmpty()
+        sharedBoardItemsByCode.forEach { (rawCode, items) ->
+            val code = rawCode.trim().uppercase()
+            if (code.isNotBlank() && code != normalizedActive) {
+                items.forEach { item ->
+                    record(item.imageBase64)
+                    item.extraImagesBase64.forEach(::record)
+                }
+            }
+        }
+        if (normalizedActive.isNotBlank()) {
+            activeSharedItems.forEach { item ->
+                record(item.imageBase64)
+                item.extraImagesBase64.forEach(::record)
+            }
+        }
+        stockItems.forEach { item ->
+            if (!item.isDeleted) {
+                record(item.imageBase64)
+                item.extraImagesBase64.forEach(::record)
+            }
+        }
+        shopPhotos.forEach { photo ->
+            record(photo.imageBase64)
+            photo.extraImagesBase64.forEach(::record)
+        }
+        bills.forEach { bill ->
+            record(bill.billImageBase64)
+        }
+        billArticlesByBillId.values.forEach { articles ->
+            articles.forEach { art ->
+                record(art.imageBase64)
+                art.extraImagesBase64.forEach(::record)
+            }
+        }
+        return hashes.size
+    }
+
+    private fun metadataFieldCount(entry: LibraryPhotoEntry): Int {
+        var count = 0
+        if (entry.partyName.isNotBlank()) count++
+        if (entry.price.isNotBlank()) count++
+        if (entry.purchase.isNotBlank()) count++
+        if (entry.tags.isNotBlank()) count++
+        if (entry.notes.isNotBlank()) count++
+        if (entry.piecesLeft.isNotBlank()) count++
+        if (entry.piecesLeftDate.isNotBlank()) count++
+        return count
+    }
+
     fun deduplicateEntries(entries: List<LibraryPhotoEntry>): List<LibraryPhotoEntry> {
         if (entries.isEmpty()) return emptyList()
         return entries
             .groupBy { it.contentHash }
             .values
             .map { group ->
+                if (group.size == 1) return@map group[0]
                 val best = group.maxWithOrNull(
                     compareBy<LibraryPhotoEntry>(
                         { it.title.isNotBlank() && !genericTitleRegex.matches(it.title.trim()) },
-                        { listOf(it.partyName, it.price, it.purchase, it.tags, it.notes, it.piecesLeft, it.piecesLeftDate).count { f -> f.isNotBlank() } },
+                        { metadataFieldCount(it) },
                         { it.title.trim().length },
                         { it.timestamp }
                     )

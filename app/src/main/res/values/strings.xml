@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">ShopKeep</string>
+    <string name="widget_live_board_name">Live Board Photos</string>
+    <string name="widget_live_board_description">Browse live board photos category-wise and add new photos directly from your home screen.</string>
 </resources>

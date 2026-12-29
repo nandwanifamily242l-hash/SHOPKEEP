@@ -81,6 +81,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -114,8 +115,12 @@ import com.example.ui.checklist.formatPiecesLeftSummary
 import com.example.ui.components.DeviceAlbumBrowser
 import com.example.ui.components.ImageEditorDialog
 import com.example.ui.components.ImageUtils
+import com.example.ui.components.rememberSmartBitmap
+import com.example.ui.components.resolveBitmapSuspend
+import com.example.ui.components.NativeGalleryPicker
 import com.example.ui.components.PickerPhotoItem
 import com.example.ui.components.UploadedPhotoLibrary
+import com.example.ui.components.rememberNativeGalleryPickerLauncher
 import com.example.viewmodel.ShopKeepUiState
 import com.example.viewmodel.TaskViewModel
 import kotlinx.coroutines.Dispatchers
@@ -352,7 +357,9 @@ fun BillsScreen(
         scopedBillsByCategory.count { it.partyName.isBlank() }
     }
 
-    val uploadedLibraryEntries = remember(
+    val uploadedLibraryEntries by produceState(
+        initialValue = emptyList<com.example.ui.components.LibraryPhotoEntry>(),
+        showSmartPhotoSourceDialog,
         uiState.photos,
         uiState.checklistItems,
         uiState.sharedChecklists,
@@ -362,16 +369,22 @@ fun BillsScreen(
         uiState.bills,
         uiState.billArticlesByBillId
     ) {
-        UploadedPhotoLibrary.collectEntries(
-            shopPhotos = uiState.photos,
-            stockItems = uiState.checklistItems,
-            sharedBoards = uiState.sharedChecklists,
-            sharedBoardItemsByCode = uiState.sharedBoardItemsCache,
-            activeSharedCode = uiState.activeSharedCode,
-            activeSharedItems = uiState.activeSharedItems,
-            bills = uiState.bills,
-            billArticlesByBillId = uiState.billArticlesByBillId
-        )
+        if (!showSmartPhotoSourceDialog) {
+            value = emptyList()
+        } else {
+            value = withContext(Dispatchers.Default) {
+                UploadedPhotoLibrary.collectEntries(
+                    shopPhotos = uiState.photos,
+                    stockItems = uiState.checklistItems,
+                    sharedBoards = uiState.sharedChecklists,
+                    sharedBoardItemsByCode = uiState.sharedBoardItemsCache,
+                    activeSharedCode = uiState.activeSharedCode,
+                    activeSharedItems = uiState.activeSharedItems,
+                    bills = uiState.bills,
+                    billArticlesByBillId = uiState.billArticlesByBillId
+                )
+            }
+        }
     }
 
     val filteredBills = remember(
@@ -435,12 +448,14 @@ fun BillsScreen(
         when (pickTarget) {
             BillPickTarget.DRAFT_BILL_PHOTO -> {
                 val firstB64 = items.first().second
-                val bmp = ImageUtils.decodeBitmapFromBase64(firstB64)
-                if (bmp != null) {
-                    editorTarget = BillEditorTarget.DRAFT_BILL_PHOTO
-                    editorBitmap = bmp
-                } else {
-                    draftBillImageBase64 = firstB64
+                scope.launch {
+                    val bmp = resolveBitmapSuspend(context, firstB64)
+                    if (bmp != null) {
+                        editorTarget = BillEditorTarget.DRAFT_BILL_PHOTO
+                        editorBitmap = bmp
+                    } else {
+                        draftBillImageBase64 = firstB64
+                    }
                 }
             }
             BillPickTarget.DRAFT_BILL_ARTICLES -> {
@@ -554,6 +569,13 @@ fun BillsScreen(
 
     val fileSearchPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        val list = if (pickTarget == BillPickTarget.DRAFT_BILL_PHOTO) uris.take(1) else uris
+        handleSelectedUris(list)
+    }
+
+    val nativeGalleryPicker = rememberNativeGalleryPickerLauncher(
+        maxSelection = MAX_BILL_ARTICLE_PICK_SELECTION
     ) { uris ->
         val list = if (pickTarget == BillPickTarget.DRAFT_BILL_PHOTO) uris.take(1) else uris
         handleSelectedUris(list)
@@ -1876,6 +1898,14 @@ fun BillsScreen(
                     multiPhotoPicker.launch(req)
                 }
             },
+            onOpenNativeGalleryApp = { galleryApp ->
+                showSmartPhotoSourceDialog = false
+                NativeGalleryPicker.launchNativeGalleryPicker(
+                    launcher = nativeGalleryPicker,
+                    app = galleryApp,
+                    allowMultiple = !isSingle
+                )
+            },
             onLaunchLinkAlbumFolder = {
                 linkAlbumFolderLauncher.launch(null)
             },
@@ -2285,9 +2315,11 @@ private fun BillSummaryCard(
     onReorderArticles: () -> Unit = {},
     onClickArticle: (BillArticlePhoto) -> Unit
 ) {
-    val billBitmap = remember(bill.billImageBase64) {
-        ImageUtils.decodeBitmapFromBase64(bill.billImageBase64)
-    }
+    val billBitmap = rememberSmartBitmap(
+        rawImage = bill.billImageBase64,
+        maxDimension = 0,
+        isThumbnail = false
+    ).value
     var showMoveCategoryMenu by remember { mutableStateOf(false) }
     var showPartyMenu by remember { mutableStateOf(false) }
     var isBillFooterExpanded by rememberSaveable(bill.id) { mutableStateOf(true) }
@@ -2869,9 +2901,11 @@ private fun BillCardArticleThumbnail(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val thumbBmp = remember(article.imageBase64) {
-        ImageUtils.decodeBitmapFromBase64(article.imageBase64, maxDimension = 240)
-    }
+    val thumbBmp by rememberSmartBitmap(
+        rawImage = article.imageBase64,
+        maxDimension = 240,
+        isThumbnail = true
+    )
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -2893,9 +2927,10 @@ private fun BillCardArticleThumbnail(
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
-                if (thumbBmp != null) {
+                val currentThumb = thumbBmp
+                if (currentThumb != null) {
                     Image(
-                        bitmap = thumbBmp.asImageBitmap(),
+                        bitmap = currentThumb.asImageBitmap(),
                         contentDescription = article.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

@@ -84,6 +84,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -113,10 +114,14 @@ import com.example.data.model.resolvePiecesLeftHistory
 import com.example.ui.components.DeviceAlbumBrowser
 import com.example.ui.components.HtmlChecklistItem
 import com.example.ui.components.ImageEditorDialog
+import com.example.data.remote.ImageKitService
 import com.example.ui.components.ImageUtils
+import com.example.ui.components.rememberSmartBitmap
+import com.example.ui.components.NativeGalleryPicker
 import com.example.ui.components.PickerPhotoItem
 import com.example.ui.components.ShareLinkReadyDialog
 import com.example.ui.components.ShareUtils
+import com.example.ui.components.rememberNativeGalleryPickerLauncher
 import com.example.ui.components.UploadedPhotoLibrary
 import com.example.viewmodel.ShopKeepUiState
 import com.example.viewmodel.TaskViewModel
@@ -187,6 +192,25 @@ fun ChecklistScreen(
     var showManageSharedBoards by remember { mutableStateOf(false) }
     var renamingBoardTarget by remember { mutableStateOf<SharedChecklist?>(null) }
     var showAddSharedItemDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(
+        uiState.pendingDeepLinkShareItemId,
+        uiState.activeSharedItems,
+        uiState.activeSharedCode,
+        effectiveSubTab
+    ) {
+        val targetItemId = uiState.pendingDeepLinkShareItemId?.trim().orEmpty()
+        if (targetItemId.isEmpty() || effectiveSubTab != 1) return@LaunchedEffect
+        val matched = uiState.activeSharedItems.firstOrNull { it.id == targetItemId } ?: return@LaunchedEffect
+        if (matched.imageBase64.isNotBlank()) {
+            previewSharedPhotoItem = matched
+        } else {
+            editingSharedItem = matched
+            draftSharedPhotos = matched.allImagesBase64()
+            showAddSharedItemDialog = true
+        }
+        viewModel.consumePendingDeepLinkItemId()
+    }
     var showShareDialog by remember { mutableStateOf(false) }
     LaunchedEffect(openShareDialogInitially) {
         if (openShareDialogInitially) {
@@ -203,9 +227,13 @@ fun ChecklistScreen(
     var showBulkMoveCategoryForShared by remember { mutableStateOf<Boolean?>(null) }
     var moveSharedItemsBoardTarget by remember { mutableStateOf<List<SharedChecklistItem>?>(null) }
     var moveSharedItemsUsedCheckedSelection by remember { mutableStateOf(false) }
+    var movePersonalToPhotosTarget by remember { mutableStateOf<List<ChecklistItem>>(emptyList()) }
     var unmarkCategoryConfirmTarget by remember { mutableStateOf<UnmarkCategoryConfirmation?>(null) }
 
-    val uploadedLibraryEntries = remember(
+    val needLibraryEntries = showPhotoLibraryDialog || showSmartPhotoSourceDialog
+    val uploadedLibraryEntries by produceState(
+        initialValue = emptyList<com.example.ui.components.LibraryPhotoEntry>(),
+        needLibraryEntries,
         uiState.photos,
         uiState.checklistItems,
         uiState.sharedChecklists,
@@ -215,16 +243,22 @@ fun ChecklistScreen(
         uiState.bills,
         uiState.billArticlesByBillId
     ) {
-        UploadedPhotoLibrary.collectEntries(
-            shopPhotos = uiState.photos,
-            stockItems = uiState.checklistItems,
-            sharedBoards = uiState.sharedChecklists,
-            sharedBoardItemsByCode = uiState.sharedBoardItemsCache,
-            activeSharedCode = uiState.activeSharedCode,
-            activeSharedItems = uiState.activeSharedItems,
-            bills = uiState.bills,
-            billArticlesByBillId = uiState.billArticlesByBillId
-        )
+        if (!needLibraryEntries) {
+            value = emptyList()
+        } else {
+            value = withContext(Dispatchers.Default) {
+                UploadedPhotoLibrary.collectEntries(
+                    shopPhotos = uiState.photos,
+                    stockItems = uiState.checklistItems,
+                    sharedBoards = uiState.sharedChecklists,
+                    sharedBoardItemsByCode = uiState.sharedBoardItemsCache,
+                    activeSharedCode = uiState.activeSharedCode,
+                    activeSharedItems = uiState.activeSharedItems,
+                    bills = uiState.bills,
+                    billArticlesByBillId = uiState.billArticlesByBillId
+                )
+            }
+        }
     }
 
     val sortedCategories = remember(
@@ -432,6 +466,10 @@ fun ChecklistScreen(
 
     val checklistFileSearchPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> handleSelectedUris(uris) }
+
+    val checklistNativeGalleryPicker = rememberNativeGalleryPickerLauncher(
+        maxSelection = 20
     ) { uris -> handleSelectedUris(uris) }
 
     val linkAlbumFolderLauncher = rememberLauncherForActivityResult(
@@ -677,62 +715,100 @@ fun ChecklistScreen(
                             }
                         }
                     } else {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = when {
-                                        activeCount > 0 -> "$activeCount photo(s) selected"
-                                        else -> "Tap photos to select"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                if (isMultiMode && activeCount == 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Select multiple photos to move categories",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                                        text = when {
+                                            activeCount > 0 -> "$activeCount photo(s) selected"
+                                            else -> "Tap photos to select"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
+                                    if (isMultiMode && activeCount == 0) {
+                                        Text(
+                                            text = "Select photos to change category or move to Photos tab",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        if (isPersonalMultiSelectMode) {
+                                            isPersonalMultiSelectMode = false
+                                            multiSelectedPersonalIds = emptySet()
+                                        } else {
+                                            viewModel.unselectAllChecklistPhotos()
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .testTag("unselect_all_photos_button")
+                                ) {
+                                    Text(if (isMultiMode) "Done" else "Unselect")
                                 }
                             }
-                            Button(
-                                onClick = { showBulkMoveCategoryForShared = false },
-                                enabled = activeCount > 0,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier
-                                    .height(34.dp)
-                                    .testTag("personal_bulk_change_category_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Folder,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text("Change Category", style = MaterialTheme.typography.labelMedium)
-                            }
-                            TextButton(
-                                onClick = {
-                                    if (isPersonalMultiSelectMode) {
-                                        isPersonalMultiSelectMode = false
-                                        multiSelectedPersonalIds = emptySet()
-                                    } else {
-                                        viewModel.unselectAllChecklistPhotos()
-                                    }
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                modifier = Modifier
-                                    .height(34.dp)
-                                    .testTag("unselect_all_photos_button")
-                            ) {
-                                Text(if (isMultiMode) "Done" else "Unselect")
+                                Button(
+                                    onClick = { showBulkMoveCategoryForShared = false },
+                                    enabled = activeCount > 0,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .testTag("personal_bulk_change_category_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Folder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Category", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
+                                FilledTonalButton(
+                                    onClick = {
+                                        val selectedPhotos = uiState.checklistItems.filter {
+                                            !it.isDeleted &&
+                                                it.id in effectivePersonalSelectedIds &&
+                                                it.allImagesBase64().isNotEmpty()
+                                        }
+                                        if (selectedPhotos.isNotEmpty()) {
+                                            movePersonalToPhotosTarget = selectedPhotos
+                                        }
+                                    },
+                                    enabled = activeCount > 0,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .testTag("personal_bulk_move_to_photos_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SwapHoriz,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("To Photos", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -1148,6 +1224,10 @@ fun ChecklistScreen(
                                                         preselectedCategory = photoItem.category
                                                         showAddPersonalItemDialog = true
                                                     },
+                                                    onMove = {
+                                                        movePersonalToPhotosTarget = listOf(photoItem)
+                                                    },
+                                                    moveContentDescription = "Move to Photos album",
                                                     onDelete = { viewModel.deleteChecklistItem(photoItem.id, permanent = false) },
                                                     modifier = cardModifier,
                                                     partyName = photoItem.partyName,
@@ -1292,6 +1372,8 @@ fun ChecklistScreen(
                                                         showAddPersonalItemDialog = true
                                                     },
                                                     onDelete = { viewModel.deleteChecklistItem(photoItem.id, permanent = false) },
+                                                    onMove = { movePersonalToPhotosTarget = listOf(photoItem) },
+                                                    moveContentDescription = "Move to Photos album",
                                                 modifier = cardModifier,
                                                 partyName = photoItem.partyName,
                                                 price = photoItem.price,
@@ -2722,7 +2804,11 @@ fun ChecklistScreen(
 
     previewPersonalPhotoItem?.let { item ->
         val latest = uiState.checklistItems.firstOrNull { it.id == item.id } ?: item
-        val bmp = remember(latest.imageBase64) { ImageUtils.decodeBitmapFromBase64(latest.imageBase64) }
+        val bmp by rememberSmartBitmap(
+            rawImage = latest.imageBase64,
+            maxDimension = 0,
+            isThumbnail = false
+        )
         if (bmp != null) {
             val resolvedHist = resolvePiecesLeftHistory(
                 latest.piecesLeftHistory,
@@ -2734,13 +2820,13 @@ fun ChecklistScreen(
                 quantity = latest.quantity,
                 notes = latest.notes,
                 isSelected = latest.isChecked,
-                bitmap = bmp,
+                bitmap = bmp!!,
                 onToggleSelect = { viewModel.toggleChecklistItem(latest) },
                 onOpenEditor = {
                     editorForShared = false
                     editorPhotoIndex = 0
                     editorDirectSavePersonal = latest
-                    editorTargetBitmap = bmp
+                    editorTargetBitmap = bmp!!
                     previewPersonalPhotoItem = null
                 },
                 onOpenEditorAtIndex = { idx, activeBmp ->
@@ -2792,7 +2878,29 @@ fun ChecklistScreen(
                     previewPersonalPhotoItem = null
                     showAddPersonalItemDialog = true
                 },
+                onMoveToBoard = {
+                    previewPersonalPhotoItem = null
+                    movePersonalToPhotosTarget = listOf(latest)
+                },
+                moveToBoardLabel = "Move to Photos Album",
                 sharedName = latest.sharedName
+            )
+        } else if (ImageKitService.isImageUrl(latest.imageBase64)) {
+            AlertDialog(
+                onDismissRequest = { previewPersonalPhotoItem = null },
+                title = { Text(latest.title.ifBlank { "Photo Note" }) },
+                text = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(22.dp))
+                        Text("Loading photo from ImageKit...")
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { previewPersonalPhotoItem = null }) { Text("Close") }
+                }
             )
         } else {
             previewPersonalPhotoItem = null
@@ -2801,7 +2909,11 @@ fun ChecklistScreen(
 
     previewSharedPhotoItem?.let { item ->
         val latest = uiState.activeSharedItems.firstOrNull { it.id == item.id } ?: item
-        val bmp = remember(latest.imageBase64) { ImageUtils.decodeBitmapFromBase64(latest.imageBase64) }
+        val bmp by rememberSmartBitmap(
+            rawImage = latest.imageBase64,
+            maxDimension = 0,
+            isThumbnail = false
+        )
         if (bmp != null) {
             val resolvedHist = resolvePiecesLeftHistory(
                 latest.piecesLeftHistory,
@@ -2816,13 +2928,13 @@ fun ChecklistScreen(
                 quantity = latest.quantity,
                 notes = latest.notes,
                 isSelected = latest.isChecked,
-                bitmap = bmp,
+                bitmap = bmp!!,
                 onToggleSelect = { viewModel.toggleSharedItem(latest) },
                 onOpenEditor = {
                     editorForShared = true
                     editorPhotoIndex = 0
                     editorDirectSaveShared = latest
-                    editorTargetBitmap = bmp
+                    editorTargetBitmap = bmp!!
                     previewSharedPhotoItem = null
                 },
                 onOpenEditorAtIndex = { idx, activeBmp ->
@@ -2877,6 +2989,23 @@ fun ChecklistScreen(
                     moveSharedItemsUsedCheckedSelection = latest.isChecked
                     previewSharedPhotoItem = null
                     moveSharedItemsBoardTarget = listOf(latest)
+                }
+            )
+        } else if (ImageKitService.isImageUrl(latest.imageBase64)) {
+            AlertDialog(
+                onDismissRequest = { previewSharedPhotoItem = null },
+                title = { Text(latest.title.ifBlank { "Photo Note" }) },
+                text = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(22.dp))
+                        Text("Loading photo from ImageKit...")
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { previewSharedPhotoItem = null }) { Text("Close") }
                 }
             )
         } else {
@@ -3115,6 +3244,14 @@ fun ChecklistScreen(
                 showSmartPhotoSourceDialog = false
                 checklistPhotoPicker.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onOpenNativeGalleryApp = { galleryApp ->
+                showSmartPhotoSourceDialog = false
+                NativeGalleryPicker.launchNativeGalleryPicker(
+                    launcher = checklistNativeGalleryPicker,
+                    app = galleryApp,
+                    allowMultiple = true
                 )
             },
             onLaunchLinkAlbumFolder = {
@@ -3705,6 +3842,39 @@ fun ChecklistScreen(
                     Text("Cancel")
                 }
             }
+        )
+    }
+
+    if (movePersonalToPhotosTarget.isNotEmpty()) {
+        val itemsToMove = movePersonalToPhotosTarget
+        val photoAlbums = remember(
+            uiState.photos,
+            uiState.customPhotoCategories,
+            uiState.hiddenPhotoCategories,
+            uiState.photoCategorySortOption
+        ) {
+            viewModel.distinctPhotoCategories(uiState)
+        }
+        MoveToNamedGroupDialog(
+            title = "Move to Photos Album",
+            subtitle = if (itemsToMove.size == 1) {
+                "Move \"${itemsToMove.first().title}\" to an existing Photos album or create a new one:"
+            } else {
+                "Move ${itemsToMove.size} checklist photo(s) to an existing Photos album or create a new one:"
+            },
+            existingGroups = photoAlbums,
+            newGroupPlaceholder = "Or create new album (e.g. Bridal Sarees)",
+            confirmButtonLabel = "Move (${itemsToMove.size})",
+            onConfirm = { targetAlbum ->
+                viewModel.moveChecklistPhotosToPhotosAlbum(
+                    itemIds = itemsToMove.map { it.id },
+                    targetAlbum = targetAlbum
+                )
+                isPersonalMultiSelectMode = false
+                multiSelectedPersonalIds = emptySet()
+                movePersonalToPhotosTarget = emptyList()
+            },
+            onDismiss = { movePersonalToPhotosTarget = emptyList() }
         )
     }
 }

@@ -255,6 +255,19 @@ class TaskRepository(
         snap.toObjectSafe<HouseholdTask>()?.copy(id = snap.id)
     }
 
+    suspend fun fetchTasksOnce(forceServer: Boolean = false): Result<List<HouseholdTask>> = runCatching {
+        val uid = requireUid()
+        val query = tasksCol(uid).orderBy("createdAt", Query.Direction.DESCENDING)
+        val snap = if (forceServer) {
+            query.get(Source.DEFAULT).await()
+        } else {
+            query.getPreferringNonEmptyCache()
+        }
+        snap.documents.mapNotNull { doc ->
+            doc.toObjectSafe<HouseholdTask>()?.copy(id = doc.id)
+        }
+    }
+
     suspend fun deleteTask(taskId: String, permanent: Boolean = false): Result<Unit> = runCatching {
         val uid = requireUid()
         try {
@@ -715,8 +728,17 @@ class TaskRepository(
             val safeUpdatedAt = maxOf(now, photo.updatedAt + 1L)
             val safeCreatedAt = if (photo.id.isBlank() || photo.createdAt <= 0L) now else photo.createdAt
             val allImgs = photo.allImagesBase64()
-            val primaryImg = allImgs.firstOrNull().orEmpty()
-            val extraImgs = allImgs.drop(1)
+            val rawPrimary = allImgs.firstOrNull().orEmpty()
+            val primaryImg = com.example.data.remote.ImageKitService.uploadIfConfigured(
+                rawBase64OrUrl = rawPrimary,
+                folder = "/shopkeep/photos",
+                fileNamePrefix = "photo_${id.take(8)}"
+            )
+            val extraImgs = com.example.data.remote.ImageKitService.uploadBatchIfConfigured(
+                items = allImgs.drop(1),
+                folder = "/shopkeep/photos",
+                fileNamePrefix = "photo_${id.take(8)}_e"
+            )
             val resolvedSourceUri = photo.sourceUri.trim().ifBlank {
                 photo.imageUri.trim().takeIf { it.startsWith("content://") }.orEmpty()
             }
@@ -1070,8 +1092,16 @@ class TaskRepository(
         val now = System.currentTimeMillis()
         val safeUpdatedAt = maxOf(now, item.updatedAt + 1L)
         val allImgs = item.allImagesBase64()
-        val primaryImg = allImgs.firstOrNull().orEmpty()
-        val extraImgs = allImgs.drop(1)
+        val primaryImg = com.example.data.remote.ImageKitService.uploadIfConfigured(
+            rawBase64OrUrl = allImgs.firstOrNull().orEmpty(),
+            folder = "/shopkeep/checklist",
+            fileNamePrefix = "chk_${id.take(8)}"
+        )
+        val extraImgs = com.example.data.remote.ImageKitService.uploadBatchIfConfigured(
+            items = allImgs.drop(1),
+            folder = "/shopkeep/checklist",
+            fileNamePrefix = "chk_${id.take(8)}_e"
+        )
         val payload = mapOf(
             "title" to item.title.trim().ifBlank { if (primaryImg.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
             "sharedName" to item.sharedName.trim().take(200),
@@ -1112,8 +1142,16 @@ class TaskRepository(
                 val id = item.id.ifBlank { UUID.randomUUID().toString() }
                 val ts = baseTime + savedCount
                 val allImgs = item.allImagesBase64()
-                val primaryImg = allImgs.firstOrNull().orEmpty()
-                val extraImgs = allImgs.drop(1)
+                val primaryImg = com.example.data.remote.ImageKitService.uploadIfConfigured(
+                    rawBase64OrUrl = allImgs.firstOrNull().orEmpty(),
+                    folder = "/shopkeep/checklist",
+                    fileNamePrefix = "chk_${id.take(8)}"
+                )
+                val extraImgs = com.example.data.remote.ImageKitService.uploadBatchIfConfigured(
+                    items = allImgs.drop(1),
+                    folder = "/shopkeep/checklist",
+                    fileNamePrefix = "chk_${id.take(8)}_e"
+                )
                 val payload = mapOf(
                     "title" to item.title.trim().ifBlank { "Photo Note" }.take(200),
                     "sharedName" to item.sharedName.trim().take(200),
@@ -1143,6 +1181,7 @@ class TaskRepository(
             }
             batch.commit().await()
         }
+        localChecklistRefreshTrigger.tryEmit(Unit)
         savedCount
     }
 
@@ -1430,6 +1469,161 @@ class TaskRepository(
         cleanIds.size
     }
 
+    suspend fun moveChecklistItemsToPhotosAlbum(
+        items: List<ChecklistItem>,
+        targetAlbum: String
+    ): Result<Int> = runCatching {
+        val uid = requireUid()
+        val cleanAlbum = targetAlbum.trim().take(100)
+        require(cleanAlbum.isNotEmpty()) { "Album name cannot be empty" }
+        val photoItems = items.filter { it.id.isNotBlank() && it.allImagesBase64().isNotEmpty() }.distinctBy { it.id }
+        if (photoItems.isEmpty()) return@runCatching 0
+
+        val now = System.currentTimeMillis()
+        val areaPhotos = photoItems.mapIndexed { idx, item ->
+            val allImgs = item.allImagesBase64()
+            val primaryImg = allImgs.firstOrNull().orEmpty()
+            val qtyPrefix = item.quantity.trim()
+                .takeIf { it.isNotEmpty() && !item.notes.contains("Qty:", ignoreCase = true) }
+                ?.let { "Qty: $it" }
+            val mergedNotes = listOfNotNull(
+                qtyPrefix,
+                item.notes.trim().takeIf { it.isNotEmpty() }
+            ).joinToString(" • ")
+            AreaPhoto(
+                id = UUID.randomUUID().toString(),
+                title = item.title.trim().ifBlank { "Shop Photo" }.take(200),
+                sharedName = item.sharedName.trim().take(200),
+                partyName = item.partyName.trim(),
+                price = item.price.trim(),
+                purchase = item.purchase.trim(),
+                category = cleanAlbum,
+                tags = item.tags.trim(),
+                notes = mergedNotes,
+                piecesLeft = item.piecesLeft.trim(),
+                piecesLeftDate = item.piecesLeftDate.trim(),
+                piecesLeftHistory = resolvePiecesLeftHistory(
+                    item.piecesLeftHistory,
+                    item.piecesLeft,
+                    item.piecesLeftDate
+                ),
+                imageUri = "",
+                imageBase64 = primaryImg,
+                extraImagesBase64 = allImgs.drop(1),
+                sourceImageHash = if (primaryImg.isNotBlank()) ImageUtils.sha256Hex(primaryImg) else "",
+                createdAt = now + idx,
+                updatedAt = now + idx,
+                userId = uid
+            )
+        }
+
+        // Write to Photos collection first, then remove from Checklist only if destination write succeeds
+        addAreaPhotos(areaPhotos).getOrThrow()
+
+        photoItems.chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { item ->
+                batch.delete(checklistItemsCol(uid).document(item.id))
+            }
+            batch.commit().await()
+        }
+        localChecklistRefreshTrigger.tryEmit(Unit)
+        photoItems.size
+    }
+
+    suspend fun movePhotosToChecklistCategory(
+        photos: List<AreaPhoto>,
+        targetCategory: String
+    ): Result<Int> = runCatching {
+        val uid = requireUid()
+        val cleanCat = targetCategory.trim().take(100)
+        require(cleanCat.isNotEmpty()) { "Category name cannot be empty" }
+        val validPhotos = photos.filter { it.id.isNotBlank() && it.allImagesBase64().isNotEmpty() }.distinctBy { it.id }
+        if (validPhotos.isEmpty()) return@runCatching 0
+
+        val now = System.currentTimeMillis()
+        val checklistItems = validPhotos.mapIndexed { idx, photo ->
+            val allImgs = photo.allImagesBase64()
+            ChecklistItem(
+                id = UUID.randomUUID().toString(),
+                title = photo.title.trim().ifBlank { "Photo Note" }.take(200),
+                sharedName = photo.sharedName.trim().take(200),
+                partyName = photo.partyName.trim(),
+                price = photo.price.trim(),
+                purchase = photo.purchase.trim(),
+                quantity = "",
+                category = cleanCat,
+                tags = photo.tags.trim(),
+                notes = photo.notes.trim(),
+                piecesLeft = photo.piecesLeft.trim(),
+                piecesLeftDate = photo.piecesLeftDate.trim(),
+                piecesLeftHistory = resolvePiecesLeftHistory(
+                    photo.piecesLeftHistory,
+                    photo.piecesLeft,
+                    photo.piecesLeftDate
+                ),
+                isChecked = false,
+                isDeleted = false,
+                imageBase64 = allImgs.firstOrNull().orEmpty(),
+                extraImagesBase64 = allImgs.drop(1),
+                createdAt = now + idx,
+                updatedAt = now + idx,
+                userId = uid
+            )
+        }
+
+        // Write to Checklist collection first, ensure category exists/visible, then delete from Photos
+        addChecklistPhotoNotes(checklistItems).getOrThrow()
+
+        runCatching {
+            checklistCatsCol(uid).document(categoryKey(cleanCat)).set(
+                mapOf(
+                    "name" to cleanCat,
+                    "isHidden" to false,
+                    "createdAt" to now,
+                    "userId" to uid
+                ),
+                SetOptions.merge()
+            ).await()
+            checklistCatsCol(uid).document("hidden_${categoryKey(cleanCat)}").delete().await()
+        }
+
+        validPhotos.chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { photo ->
+                batch.delete(photosCol(uid).document(photo.id))
+            }
+            batch.commit().await()
+        }
+        localPhotosRefreshTrigger.tryEmit(Unit)
+        validPhotos.size
+    }
+
+    suspend fun movePhotosToAlbum(
+        photoIds: List<String>,
+        targetAlbum: String
+    ): Result<Int> = runCatching {
+        val uid = requireUid()
+        val cleanIds = photoIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val cleanAlbum = targetAlbum.trim().take(100)
+        require(cleanAlbum.isNotEmpty()) { "Album name cannot be empty" }
+        if (cleanIds.isEmpty()) return@runCatching 0
+
+        val now = System.currentTimeMillis()
+        cleanIds.chunked(350).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { id ->
+                batch.update(
+                    photosCol(uid).document(id),
+                    mapOf("category" to cleanAlbum, "updatedAt" to now)
+                )
+            }
+            batch.commit().await()
+        }
+        localPhotosRefreshTrigger.tryEmit(Unit)
+        cleanIds.size
+    }
+
     suspend fun unmarkChecklistItems(itemIds: List<String>): Result<Int> = runCatching {
         val uid = requireUid()
         val cleanIds = itemIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -1528,6 +1722,28 @@ class TaskRepository(
                 trySend(list)
             }
         awaitClose { listener.remove() }
+    }
+
+    suspend fun fetchMySharedChecklistsOnce(
+        uid: String,
+        forceServer: Boolean = false
+    ): Result<List<SharedChecklist>> = runCatching {
+        val source = if (forceServer) Source.DEFAULT else Source.CACHE
+        val query = sharedChecklistsCol().whereArrayContains("memberIds", uid)
+        val snap = if (forceServer) {
+            query.get(source).await()
+        } else {
+            query.getPreferringNonEmptyCache()
+        }
+        snap.documents.mapNotNull { doc ->
+            doc.toObjectSafe<SharedChecklist>()?.copy(id = doc.id)
+        }.filter {
+            it.id != PUBLIC_DEFAULT_BOARD_ID && it.shareCode != PUBLIC_DEFAULT_BOARD_ID
+        }.sortedWith(
+            compareBy<SharedChecklist> { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE }
+                .thenComparator { a, b -> CategorySortHelper.compareNaturally(a.title, b.title) }
+                .thenByDescending { it.updatedAt }
+        )
     }
 
     fun observeSharedChecklist(shareCode: String): Flow<SharedChecklist?> = callbackFlow {
@@ -2073,8 +2289,16 @@ class TaskRepository(
         } else 0L
         val now = monotonicSharedTimestamp(user.uid, code, maxOf(item.updatedAt, cachedItemUpdatedAt))
         val allImgs = item.allImagesBase64()
-        val primaryImg = allImgs.firstOrNull().orEmpty()
-        val extraImgs = allImgs.drop(1)
+        val primaryImg = com.example.data.remote.ImageKitService.uploadIfConfigured(
+            rawBase64OrUrl = allImgs.firstOrNull().orEmpty(),
+            folder = "/shopkeep/boards/$code",
+            fileNamePrefix = "brd_${id.take(8)}"
+        )
+        val extraImgs = com.example.data.remote.ImageKitService.uploadBatchIfConfigured(
+            items = allImgs.drop(1),
+            folder = "/shopkeep/boards/$code",
+            fileNamePrefix = "brd_${id.take(8)}_e"
+        )
         val payload = mapOf(
             "title" to item.title.trim().ifBlank { if (primaryImg.isNotBlank()) "Photo Note" else "Stock Item" }.take(200),
             "sharedName" to item.sharedName.trim().take(200),
@@ -2119,8 +2343,16 @@ class TaskRepository(
                 val id = item.id.ifBlank { UUID.randomUUID().toString() }
                 val ts = baseTime + savedCount
                 val allImgs = item.allImagesBase64()
-                val primaryImg = allImgs.firstOrNull().orEmpty()
-                val extraImgs = allImgs.drop(1)
+                val primaryImg = com.example.data.remote.ImageKitService.uploadIfConfigured(
+                    rawBase64OrUrl = allImgs.firstOrNull().orEmpty(),
+                    folder = "/shopkeep/boards/$code",
+                    fileNamePrefix = "brd_${id.take(8)}"
+                )
+                val extraImgs = com.example.data.remote.ImageKitService.uploadBatchIfConfigured(
+                    items = allImgs.drop(1),
+                    folder = "/shopkeep/boards/$code",
+                    fileNamePrefix = "brd_${id.take(8)}_e"
+                )
                 val payload = mapOf(
                     "title" to item.title.trim().ifBlank { "Photo Note" }.take(200),
                     "sharedName" to item.sharedName.trim().take(200),
@@ -3238,13 +3470,29 @@ class TaskRepository(
             "totalAmount" to bill.totalAmount.trim(),
             "tags" to bill.tags.trim(),
             "notes" to bill.notes.trim(),
-            "billImageBase64" to bill.billImageBase64,
+            "billImageBase64" to com.example.data.remote.ImageKitService.uploadIfConfigured(
+                rawBase64OrUrl = bill.billImageBase64,
+                folder = "/shopkeep/bills",
+                fileNamePrefix = "bill_${id.take(8)}"
+            ),
             "createdAt" to if (bill.id.isBlank()) now else bill.createdAt,
             "updatedAt" to now,
             "userId" to uid
         )
         billsCol(uid).document(id).set(payload).await()
         id
+    }
+
+    suspend fun migratePhotosToImageKit(
+        onProgress: (com.example.data.remote.PhotoMigrationProgress) -> Unit
+    ): Result<com.example.data.remote.PhotoMigrationResult> {
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Please sign in first."))
+        return com.example.data.remote.ImageKitMigrator.migrateAllUserPhotos(
+            firestore = firestore,
+            uid = uid,
+            onProgress = onProgress
+        )
     }
 
     suspend fun addBillArticles(billId: String, articles: List<BillArticlePhoto>): Result<List<BillArticlePhoto>> = runCatching {
@@ -3293,8 +3541,16 @@ class TaskRepository(
                     article.piecesLeftDate
                 )
                 val allImgs = article.allImagesBase64()
-                val primaryImg = allImgs.firstOrNull().orEmpty()
-                val extraImgs = allImgs.drop(1)
+                val primaryImg = com.example.data.remote.ImageKitService.uploadIfConfigured(
+                    rawBase64OrUrl = allImgs.firstOrNull().orEmpty(),
+                    folder = "/shopkeep/bills/${billId.take(12)}",
+                    fileNamePrefix = "art_${id.take(8)}"
+                )
+                val extraImgs = com.example.data.remote.ImageKitService.uploadBatchIfConfigured(
+                    items = allImgs.drop(1),
+                    folder = "/shopkeep/bills/${billId.take(12)}",
+                    fileNamePrefix = "art_${id.take(8)}_e"
+                )
                 val payload = mapOf(
                     "billId" to billId,
                     "title" to cleanTitle,
@@ -3362,8 +3618,16 @@ class TaskRepository(
             article.piecesLeftDate
         )
         val allImgs = article.allImagesBase64()
-        val primaryImg = allImgs.firstOrNull().orEmpty()
-        val extraImgs = allImgs.drop(1)
+        val primaryImg = com.example.data.remote.ImageKitService.uploadIfConfigured(
+            rawBase64OrUrl = allImgs.firstOrNull().orEmpty(),
+            folder = "/shopkeep/bills/${billId.take(12)}",
+            fileNamePrefix = "art_${id.take(8)}"
+        )
+        val extraImgs = com.example.data.remote.ImageKitService.uploadBatchIfConfigured(
+            items = allImgs.drop(1),
+            folder = "/shopkeep/bills/${billId.take(12)}",
+            fileNamePrefix = "art_${id.take(8)}_e"
+        )
         val payload = mapOf(
             "billId" to billId,
             "title" to cleanTitle,
